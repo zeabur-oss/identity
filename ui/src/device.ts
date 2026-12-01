@@ -1,0 +1,83 @@
+// Device verification page (templates/device.html): enter the code a device shows, sign in, then
+// approve or deny. The sign-in comes back with the approval ticket in the fragment, which never
+// reaches the server's logs; the page takes it out of the address and sends it in the body.
+import { call, explain, messages, type Reply, redirect, say, write } from "./webauthn"
+
+const form = document.getElementById("device") as HTMLFormElement | null
+const text = messages(form)
+let busy = false
+
+function show(ids: string[], shown: boolean): void {
+  for (const id of ids) document.getElementById(id)?.toggleAttribute("hidden", !shown)
+}
+
+function refused(reply: Reply): void {
+  say("status", "")
+  say("error", explain(reply, text))
+}
+
+/** Runs `step` unless another one runs; a step that throws shows the generic message. */
+async function once(step: () => Promise<void>): Promise<void> {
+  if (busy) return
+  busy = true
+  say("error", "")
+  try {
+    await step()
+  } catch {
+    say("error", text("msgError"))
+  } finally {
+    busy = false
+  }
+}
+
+async function enter(): Promise<void> {
+  const code = document.querySelector<HTMLInputElement>("#user-code")?.value ?? ""
+  const reply = await call("deviceCode", { user_code: code })
+  const next = redirect(reply)
+  if (next) window.location.assign(next)
+  else refused(reply)
+}
+
+async function confirm(approval: string): Promise<void> {
+  say("status", text("msgWorking"))
+  const reply = await call("deviceApproval", { approval })
+  if (!reply.ok) return refused(reply)
+  say("status", "")
+  const { client = "", audience = "", user_code = "", username = "" } = reply.body
+  const shown = { client, audience, "user-code": user_code, user: username }
+  for (const [id, value] of Object.entries(shown))
+    write(document.getElementById(`confirm-${id}`), value)
+  show(["enter-header"], false)
+  show(["confirm-header", "confirm"], true)
+  listen("approve", approval, true)
+  listen("deny", approval, false)
+}
+
+function listen(id: string, approval: string, approve: boolean): void {
+  document
+    .getElementById(id)
+    ?.addEventListener("click", () => void once(() => decide(approval, approve)))
+}
+
+async function decide(approval: string, approve: boolean): Promise<void> {
+  const reply = await call("deviceDecision", { approval, approve })
+  if (!reply.ok) return refused(reply)
+  const outcome = reply.body.approved ? "Approved" : "Denied"
+  write(document.getElementById("done-title"), text(`msg${outcome}Title`))
+  write(document.getElementById("done-body"), text(`msg${outcome}Body`))
+  show(["confirm", "confirm-header"], false)
+  show(["done"], true)
+  document.getElementById("done")?.focus()
+}
+
+const approval = new URLSearchParams(window.location.hash.slice(1)).get("approval")
+if (form && approval) {
+  history.replaceState(null, "", window.location.pathname)
+  show(["device"], false)
+  void once(() => confirm(approval))
+} else {
+  form?.addEventListener("submit", (event) => {
+    event.preventDefault()
+    void once(enter)
+  })
+}

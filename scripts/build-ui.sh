@@ -18,10 +18,10 @@ geist="$ui/node_modules/@zeabur-oss/design-system/vendor/geist"
 rm -rf "$out"
 mkdir -p "$out"
 (cd "$ui" && bun run --silent build)
-for page in login setup account; do
+for page in login setup account device; do
   bun build "$ui/src/$page.ts" --target=browser --format=esm --minify --outfile "$out/$page.js" >/dev/null
 done
-for file in app.css login.js setup.js account.js; do
+for file in app.css login.js setup.js account.js device.js; do
   brotli -q 11 -f -o "$out/$file.br" "$out/$file"
   rm "$out/$file"
 done

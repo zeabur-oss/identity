@@ -525,6 +525,61 @@ mod tests {
         assert!(!page.body.contains("name=\"token\""));
     }
 
+    /// The device page fills in the code from `verification_uri_complete`, escaped and cut short,
+    /// and never asks for the approval ticket in a form field.
+    #[tokio::test]
+    async fn device_page_prefills_the_user_code() {
+        let app = app().await;
+        let page = get(&app, "/device?user_code=WDJB-MJHT", &[]).await;
+        assert_eq!(page.status, StatusCode::OK);
+        assert_hardened(&page);
+        assert!(page.body.contains("/assets/device.js?v="));
+        assert!(page.body.contains("value=\"WDJB-MJHT\""));
+        assert!(!page.body.contains("name=\"approval\""));
+
+        let page = get(&app, "/device?user_code=%22%3E%3Cscript%3E", &[]).await;
+        assert_hardened(&page);
+        assert!(!page.body.contains("\"><script>"));
+        let long = "A".repeat(100);
+        let page = get(&app, &format!("/device?user_code={long}"), &[]).await;
+        assert!(!page.body.contains(&long));
+        let page = get(&app, "/device", &[]).await;
+        assert_eq!(page.status, StatusCode::OK);
+    }
+
+    /// The script finds every part of the page it fills in or shows by these ids.
+    #[tokio::test]
+    async fn device_page_has_what_its_script_shows() {
+        if !built() {
+            return;
+        }
+        let app = app().await;
+        let script = get(&app, "/assets/device.js", &[]).await.body;
+        let page = get(&app, "/device", &[]).await;
+        for id in [
+            "device",
+            "user-code",
+            "enter-header",
+            "confirm-header",
+            "confirm",
+            "approve",
+            "deny",
+            "done",
+            "done-title",
+            "done-body",
+        ] {
+            assert!(script.contains(id), "device.js: {id}");
+            assert!(page.body.contains(&format!("id=\"{id}\"")), "page: {id}");
+        }
+        for id in ["client", "audience", "user-code", "user"] {
+            assert!(
+                page.body.contains(&format!("id=\"confirm-{id}\"")),
+                "page: {id}"
+            );
+        }
+        assert!(script.contains("approval"));
+    }
+
     #[tokio::test]
     async fn untrusted_authorization_requests_show_an_error_page() {
         let app = app().await;
@@ -589,6 +644,7 @@ mod tests {
             (href.as_str(), "text/css"),
             ("/assets/login.js", "text/javascript"),
             ("/assets/setup.js", "text/javascript"),
+            ("/assets/device.js", "text/javascript"),
             ("/assets/Geist-Variable.woff2", "font/woff2"),
         ] {
             let asset = get(&app, path, &[]).await;

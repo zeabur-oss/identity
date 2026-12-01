@@ -10,12 +10,14 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::get;
 use zeabur_identity_core::clock::Clock;
-use zeabur_identity_core::protocol::SETUP_PATH;
+use zeabur_identity_core::protocol::{DEVICE_PATH, SETUP_PATH};
 use zeabur_identity_oauth::AuthorizationServer;
 use zeabur_identity_oauth::authorize::Flow;
 use zeabur_identity_oauth::endpoints::{FLOW_COOKIE, open_flow};
 use zeabur_identity_store::{App, Directory, GrantStore};
-use zeabur_identity_ui::pages::{AppLink, ProviderButton, login_page, page_lang, setup_page};
+use zeabur_identity_ui::pages::{
+    AppLink, ProviderButton, device_page, login_page, page_lang, setup_page,
+};
 
 use crate::cookie;
 use crate::upstream::provider::{Descriptor, Providers};
@@ -31,6 +33,7 @@ pub fn router<D: Directory, G: GrantStore, C: Clock>(
     Router::new()
         .route("/login", get(login::<D, G, C>))
         .route(SETUP_PATH, get(setup::<D, G, C>))
+        .route(DEVICE_PATH, get(device))
         .with_state((server, providers))
         .merge(zeabur_identity_ui::assets::router())
 }
@@ -79,6 +82,20 @@ async fn setup<D: Directory, G: GrantStore, C: Clock>(
         &buttons,
         &links(&apps),
     )
+}
+
+/// The longest `user_code` the page prefills; a real one has 9 characters.
+const MAX_USER_CODE: usize = 32;
+
+/// `GET /device`: the verification page (RFC 8628 §3.3), with the code from `?user_code=` in its
+/// field for the user to confirm (§3.3.1).
+async fn device(RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
+    let user_code = form_urlencoded::parse(query.as_deref().unwrap_or_default().as_bytes())
+        .find(|(key, _)| key == "user_code")
+        .map_or_else(String::new, |(_, value)| {
+            value.chars().take(MAX_USER_CODE).collect()
+        });
+    device_page(page_lang(query.as_deref(), &headers), &user_code)
 }
 
 /// The sign-in request in progress in this browser and its client's name, if any.

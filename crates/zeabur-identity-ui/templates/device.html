@@ -1,0 +1,48 @@
+{%- extends "base.html" -%}
+{%- import "ui.html" as ui -%}
+{%- import "icons.html" as icons -%}
+{%- import "ds.html" as ds -%}
+{#- The verification page of the device authorization grant (RFC 8628 §3.3), for
+    ui/src/device.ts: enter the code, sign in, then approve or deny. After the sign-in the script
+    reads the approval ticket from the fragment, shows the request and sends the decision. -#}
+{%- block title %}{{ m.device_title }}{% endblock -%}
+{%- block head %}<script type="module" src="{{ crate::assets::url("device.js") }}"></script>{% endblock -%}
+{%- block content %}
+{% call ui::card() %}
+  <div id="enter-header">{{ ui::card_header(m.device_title, m.device_body) }}</div>
+  <div id="confirm-header" hidden>{{ ui::card_header(m.device_confirm_title, m.device_confirm_body) }}</div>
+  {% call ui::card_content() %}
+  <div class="flex flex-col gap-5">
+    <div id="status" role="status" aria-live="polite" class="empty:sr-only text-[0.8125rem] leading-5 text-secondary"></div>
+    <div id="error" role="alert" class="empty:sr-only text-[0.8125rem] leading-5 text-pretty text-fail-strong"></div>
+    <noscript>{% call ui::alert(m.noscript_title, "default", "Key", live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
+    <form id="device" method="post" class="flex flex-col gap-5" novalidate
+          data-msg-error="{{ m.generic_error }}" data-msg-working="{{ m.working }}"
+          data-msg-approved-title="{{ m.device_approved_title }}" data-msg-approved-body="{{ m.device_approved_body }}"
+          data-msg-denied-title="{{ m.device_denied_title }}" data-msg-denied-body="{{ m.device_denied_body }}">
+      {% call ui::field("user-code", m.device_code_label) %}
+      <input id="user-code" name="user-code" type="text" value="{{ user_code }}" class="{{ ds::input() }} type-mono uppercase tracking-widest"
+             autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="32" required>
+      {% endcall %}
+      <button type="submit" class="{{ ds::button("default", "lg") }} w-full">{{ m.device_continue }}</button>
+    </form>
+    <div id="confirm" hidden class="flex flex-col gap-5">
+      <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm leading-5">
+        <dt class="text-secondary">{{ m.device_client }}</dt><dd id="confirm-client" class="font-medium text-main break-words"></dd>
+        <dt class="text-secondary">{{ m.device_audience }}</dt><dd id="confirm-audience" class="type-mono text-main break-all"></dd>
+        <dt class="text-secondary">{{ m.device_code_label }}</dt><dd id="confirm-user-code" class="type-mono font-medium tracking-widest text-main"></dd>
+        <dt class="text-secondary">{{ m.device_user }}</dt><dd id="confirm-user" class="text-main break-words"></dd>
+      </dl>
+      <div class="flex flex-col gap-3">
+        <button type="button" id="approve" class="{{ ds::button("default", "lg") }} w-full">{{ m.device_approve }}</button>
+        <button type="button" id="deny" class="{{ ds::button("secondary", "lg") }} w-full">{{ m.device_deny }}</button>
+      </div>
+    </div>
+    <div id="done" hidden tabindex="-1" class="flex flex-col gap-2 outline-none">
+      <p id="done-title" class="text-sm leading-5 font-medium text-main"></p>
+      <p id="done-body" class="text-[0.8125rem] leading-5 text-pretty text-secondary"></p>
+    </div>
+  </div>
+  {% endcall %}
+{% endcall %}
+{%- endblock %}

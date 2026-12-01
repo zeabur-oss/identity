@@ -127,7 +127,11 @@ mod tests {
         manager.reconcile().await.unwrap();
         let directory = MemoryDirectory::default();
         directory.put_client(Client {
-            grant_types: zeabur_identity_api::client::GrantType::DEFAULT.to_vec(),
+            grant_types: [
+                zeabur_identity_api::client::GrantType::DEFAULT.as_slice(),
+                &[zeabur_identity_api::client::GrantType::DeviceCode],
+            ]
+            .concat(),
             id: "kubectl".into(),
             display_name: None,
             kind: ClientType::Public,
@@ -405,6 +409,7 @@ mod tests {
         id_token: Option<String>,
         refresh_token: Option<String>,
         redirect_to: Option<String>,
+        approval: Option<String>,
         credential: Option<Box<Self>>,
         response: Option<Box<Self>>,
         #[serde(rename = "publicKey")]
@@ -448,6 +453,7 @@ mod tests {
                 ("access_token", &self.access_token),
                 ("id_token", &self.id_token),
                 ("refresh_token", &self.refresh_token),
+                ("approval", &self.approval),
             ];
             for (key, value) in named {
                 if let Some(secret) = value.as_deref().filter(|s| !s.is_empty()) {
@@ -464,6 +470,11 @@ mod tests {
                 Some(PublicKey::Options(options)) => options.assert_absent_from(records),
                 Some(PublicKey::Key(key)) => assert!(!records.contains(key), "publicKey leaked"),
                 None => {}
+            }
+            if let Some(location) = &self.redirect_to
+                && let Some((_, ticket)) = location.split_once("#approval=")
+            {
+                assert!(!records.contains(ticket), "approval ticket leaked");
             }
             if let Some(location) = &self.redirect_to
                 && let Some((_, query)) = location.split_once('?')
@@ -500,6 +511,7 @@ mod tests {
             "access_token",
             "id_token",
             "refresh_token",
+            "approval",
             "publicKey",
         ];
         for member in members {
@@ -3613,6 +3625,333 @@ mod tests {
                 ..right
             };
             shown_codes(&confirmed(&h, path, &session, &device, &right).await);
+        }
+    }
+
+    /// The members of a device authorization response the tests read.
+    #[derive(Deserialize)]
+    struct DeviceStarted {
+        device_code: String,
+        user_code: String,
+    }
+
+    /// An OAuth error response.
+    #[derive(Deserialize)]
+    struct OAuthError {
+        error: String,
+    }
+
+    /// The reply of `/device/approval`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct DeviceShown {
+        client: String,
+        audience: String,
+        user_code: String,
+        username: String,
+    }
+
+    /// The reply of `/device/decision`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Decided {
+        approved: bool,
+    }
+
+    #[derive(Serialize)]
+    struct UserCode<'a> {
+        user_code: &'a str,
+    }
+
+    #[derive(Serialize)]
+    struct ApprovalTicket<'a> {
+        approval: &'a str,
+    }
+
+    #[derive(Serialize)]
+    struct Decision<'a> {
+        approval: &'a str,
+        approve: bool,
+    }
+
+    /// Posts `pairs` as a form to `path`; returns the status and body.
+    async fn form(h: &Harness, path: &str, pairs: &[(&str, &str)]) -> (StatusCode, Vec<u8>) {
+        let body = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish();
+        let request = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap();
+        let response = h.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, bytes.to_vec())
+    }
+
+    /// Starts a device authorization for `kubectl`.
+    async fn start_device(h: &Harness) -> DeviceStarted {
+        let (status, body) = form(
+            h,
+            "/device_authorization",
+            &[("client_id", "kubectl"), ("scope", "openid")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    /// Polls the token endpoint as the device does.
+    async fn poll(h: &Harness, device_code: &str) -> (StatusCode, Vec<u8>) {
+        form(
+            h,
+            "/token",
+            &[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("device_code", device_code),
+                ("client_id", "kubectl"),
+            ],
+        )
+        .await
+    }
+
+    /// Enters `user_code` on the verification page and signs in with `device`; returns the
+    /// approval ticket the sign-in hands to the page.
+    async fn sign_in_for_device(h: &Harness, device: &mut Device, user_code: &str) -> String {
+        let reply = post(&h.app, "/device/code", &UserCode { user_code }, &[]).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        assert_eq!(reply.parse::<SignedIn>().redirect_to, "/login");
+        let flow = reply.cookie(FLOW_COOKIE).unwrap();
+        let options = post(&h.app, "/login/options", &Empty {}, &[]).await;
+        let ceremony = options.cookie(CEREMONY_COOKIE).unwrap();
+        let assertion = device
+            .authenticate(&origin(), options.parse(), DefaultClientData)
+            .await
+            .unwrap();
+        let reply = post(
+            &h.app,
+            "/login",
+            &Credential {
+                credential: &assertion,
+            },
+            &[(FLOW_COOKIE, &flow), (CEREMONY_COOKIE, &ceremony)],
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        let location = reply.parse::<SignedIn>().redirect_to;
+        // The ticket rides in the fragment, which neither logs nor a Referer carry.
+        location
+            .strip_prefix("/device#approval=")
+            .unwrap_or_else(|| panic!("{location}"))
+            .to_owned()
+    }
+
+    /// RFC 8628 §3.3 to §3.5: the user enters the code, signs in, sees what the device asks for
+    /// and approves; the device then gets tokens, once.
+    #[tokio::test]
+    async fn a_device_sign_in_is_approved_once_and_redeemed_once() {
+        let h = harness().await;
+        let mut device = device();
+        enrol(&h, &mut device).await;
+        let started = start_device(&h).await;
+        let (status, body) = poll(&h, &started.device_code).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_slice::<OAuthError>(&body).unwrap().error,
+            "authorization_pending"
+        );
+
+        // Case, spaces and the dash do not matter.
+        let typed = started.user_code.replace('-', " ").to_lowercase();
+        let approval = sign_in_for_device(&h, &mut device, &typed).await;
+        let ticket = ApprovalTicket {
+            approval: &approval,
+        };
+        let shown: DeviceShown = post(&h.app, "/device/approval", &ticket, &[]).await.parse();
+        assert_eq!(shown.client, "kubectl");
+        assert_eq!(shown.audience, "kubernetes");
+        assert_eq!(shown.user_code, started.user_code);
+        assert_eq!(shown.username, "admin");
+
+        let approve = Decision {
+            approval: &approval,
+            approve: true,
+        };
+        let reply = post(&h.app, "/device/decision", &approve, &[]).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        assert!(reply.parse::<Decided>().approved);
+        assert_eq!(reply.audit().field("event"), Some("oauth.device_decision"));
+        // Only the first decision counts: a second one, either way, is refused.
+        for approve in [true, false] {
+            let again = Decision {
+                approval: &approval,
+                approve,
+            };
+            let reply = post(&h.app, "/device/decision", &again, &[]).await;
+            assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                reply.kind(),
+                "urn:zeabur-identity:problem:device-request-ended"
+            );
+        }
+
+        // The device waits the interval (5 seconds) between polls.
+        h.clock.0.fetch_add(5, Ordering::SeqCst);
+        let (status, body) = poll(&h, &started.device_code).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let tokens: Tokens = serde_json::from_slice(&body).unwrap();
+        assert_eq!(tokens.claims().sub, ADMIN_UID);
+        let (status, body) = poll(&h, &started.device_code).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_slice::<OAuthError>(&body).unwrap().error,
+            "invalid_grant"
+        );
+        // After the grant is redeemed, the page can no longer show or decide on it.
+        let reply = post(&h.app, "/device/approval", &ticket, &[]).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_denied_device_sign_in_issues_nothing() {
+        let h = harness().await;
+        let mut device = device();
+        enrol(&h, &mut device).await;
+        let started = start_device(&h).await;
+        let approval = sign_in_for_device(&h, &mut device, &started.user_code).await;
+        let deny = Decision {
+            approval: &approval,
+            approve: false,
+        };
+        let reply = post(&h.app, "/device/decision", &deny, &[]).await;
+        assert!(!reply.parse::<Decided>().approved);
+        h.clock.0.fetch_add(5, Ordering::SeqCst);
+        let (status, body) = poll(&h, &started.device_code).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_slice::<OAuthError>(&body).unwrap().error,
+            "access_denied"
+        );
+    }
+
+    /// A forged, altered or expired approval ticket neither shows nor decides anything.
+    #[tokio::test]
+    async fn a_bad_approval_ticket_is_refused() {
+        let h = harness().await;
+        let mut device = device();
+        enrol(&h, &mut device).await;
+        let started = start_device(&h).await;
+        let approval = sign_in_for_device(&h, &mut device, &started.user_code).await;
+        let mut altered = approval.clone();
+        let last = if altered.ends_with('A') { "B" } else { "A" };
+        altered.replace_range(altered.len() - 1.., last);
+        for forged in ["", "not-a-ticket", altered.as_str()] {
+            let reply = post(
+                &h.app,
+                "/device/approval",
+                &ApprovalTicket { approval: forged },
+                &[],
+            )
+            .await;
+            assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{forged}");
+            let decision = Decision {
+                approval: forged,
+                approve: true,
+            };
+            let reply = post(&h.app, "/device/decision", &decision, &[]).await;
+            assert_eq!(
+                reply.kind(),
+                "urn:zeabur-identity:problem:device-request-ended"
+            );
+        }
+        // The ticket lasts no longer than the sign-in flow it ends.
+        h.clock
+            .0
+            .fetch_add(Lifetimes::DEFAULT.flow.as_secs() + 1, Ordering::SeqCst);
+        let reply = post(
+            &h.app,
+            "/device/approval",
+            &ApprovalTicket {
+                approval: &approval,
+            },
+            &[],
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    }
+
+    /// Enters `user_code` on the page from the address `ip`.
+    async fn enter_code(h: &Harness, ip: &str, user_code: &str) -> StatusCode {
+        let request = Request::post("/device/code")
+            .header(header::ORIGIN, ISSUER)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", ip)
+            .body(Body::from(json_text(&UserCode { user_code })))
+            .unwrap();
+        h.app.clone().oneshot(request).await.unwrap().status()
+    }
+
+    /// RFC 8628 §5.1: after ten wrong codes from one address, that address is held, even for the
+    /// right code; another address is not.
+    #[tokio::test]
+    async fn guessing_user_codes_on_the_page_is_held() {
+        let h = harness().await;
+        let started = start_device(&h).await;
+        let guesser = "203.0.113.7";
+        for _ in 0..10 {
+            let status = enter_code(&h, guesser, "BCDF-GHJK").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+        let status = enter_code(&h, guesser, "BCDF-GHJK").await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let right = started.user_code.as_str();
+        assert_eq!(
+            enter_code(&h, guesser, right).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(enter_code(&h, "198.51.100.9", right).await, StatusCode::OK);
+    }
+
+    /// The page's JSON steps refuse a cross-site request.
+    #[tokio::test]
+    async fn device_steps_refuse_cross_site_requests() {
+        let h = harness().await;
+        let started = start_device(&h).await;
+        for (path, body) in [
+            (
+                "/device/code",
+                json_text(&UserCode {
+                    user_code: &started.user_code,
+                }),
+            ),
+            (
+                "/device/approval",
+                json_text(&ApprovalTicket { approval: "x" }),
+            ),
+            (
+                "/device/decision",
+                json_text(&Decision {
+                    approval: "x",
+                    approve: true,
+                }),
+            ),
+        ] {
+            let reply = call(
+                &h.app,
+                Method::POST,
+                path,
+                Some(body),
+                &[],
+                Some("https://attacker.example"),
+            )
+            .await;
+            assert_eq!(
+                reply.status,
+                StatusCode::FORBIDDEN,
+                "{path}: {}",
+                reply.body
+            );
+            assert!(reply.cookie(FLOW_COOKIE).is_none());
         }
     }
 }

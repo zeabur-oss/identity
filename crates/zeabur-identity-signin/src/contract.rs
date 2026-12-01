@@ -21,6 +21,9 @@ use crate::password::{
 };
 use crate::problem::ProblemBody;
 use crate::upstream::{AccountStartRequest, StartRequest, StartResponse};
+use crate::verification::{
+    ApprovalRequest, CodeAccepted, CodeRequest, Decided, DecisionRequest, DeviceRequest,
+};
 use crate::{
     SetupOptionsRequest, SetupRequest as PasskeySetup, SetupResponse, SignInRequest,
     SignInResponse, WebAuthnJson,
@@ -83,6 +86,9 @@ fn routes(g: &mut Generators) -> Vec<Route> {
         g.route::<SignInRequest, SignInResponse>("login", "POST", "/login"),
         g.route::<PasswordSignIn, PasswordSignedIn>("passwordLogin", "POST", "/login/password"),
         g.route::<StartRequest, StartResponse>("upstreamStart", "POST", UPSTREAM_START_ROUTE),
+        g.route::<CodeRequest, CodeAccepted>("deviceCode", "POST", "/device/code"),
+        g.route::<ApprovalRequest, DeviceRequest>("deviceApproval", "POST", "/device/approval"),
+        g.route::<DecisionRequest, Decided>("deviceDecision", "POST", "/device/decision"),
         g.route::<SetupOptionsRequest, WebAuthnJson>("setupOptions", "POST", "/setup/options"),
         g.route::<PasskeySetup, SetupResponse<'static>>("setup", "POST", "/setup"),
         g.route::<OptionsRequest, SetupOptions>(

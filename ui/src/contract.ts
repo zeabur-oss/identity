@@ -36,9 +36,25 @@ export type AddPasswordRequest = {
   totp?: TotpRequest | null
 }
 
+/** The approval ticket from the page's fragment. */
+export type ApprovalRequest = {
+  approval: string
+}
+
 export type ChangePasswordRequest = {
   current: string
   new: string
+}
+
+/** Where the sign-in continues. */
+export type CodeAccepted = {
+  redirect_to: string
+}
+
+/** The code the user typed. */
+export type CodeRequest = {
+  /** As typed: case, spaces and dashes do not matter. */
+  user_code: string
 }
 
 export type ConfirmRequest = {
@@ -46,6 +62,29 @@ export type ConfirmRequest = {
   current?: string | null
   /** A code from the current authenticator, or a recovery code, with `current`. */
   code?: string | null
+}
+
+/** The decision was recorded. */
+export type Decided = {
+  approved: boolean
+}
+
+/** The user's decision. */
+export type DecisionRequest = {
+  approval: string
+  approve: boolean
+}
+
+/** What the device asks for, as the page shows it before the user decides. */
+export type DeviceRequest = {
+  /** The client's display name. */
+  client: string
+  /** The access-token audience. */
+  audience: string
+  /** The `user_code`, for the user to compare with the device. */
+  user_code: string
+  /** The username of who signed in. */
+  username: string
 }
 
 export type LinkStartRequest = {
@@ -206,6 +245,9 @@ export const routes = {
   login: { method: "POST", path: "/login" },
   passwordLogin: { method: "POST", path: "/login/password" },
   upstreamStart: { method: "POST", path: "/upstream/{provider}/start" },
+  deviceCode: { method: "POST", path: "/device/code" },
+  deviceApproval: { method: "POST", path: "/device/approval" },
+  deviceDecision: { method: "POST", path: "/device/decision" },
   setupOptions: { method: "POST", path: "/setup/options" },
   setup: { method: "POST", path: "/setup" },
   passwordSetupOptions: { method: "POST", path: "/setup/password/options" },
@@ -239,6 +281,9 @@ export type Requests = {
   login: PasskeySignInRequest
   passwordLogin: PasswordSignInRequest
   upstreamStart: UpstreamStartRequest
+  deviceCode: CodeRequest
+  deviceApproval: ApprovalRequest
+  deviceDecision: DecisionRequest
   setupOptions: PasskeySetupOptionsRequest
   setup: PasskeySetupRequest
   passwordSetupOptions: PasswordSetupOptionsRequest
@@ -272,6 +317,9 @@ export type Replies = {
   login: PasskeySignedIn
   passwordLogin: PasswordSignedIn
   upstreamStart: UpstreamStarted
+  deviceCode: CodeAccepted
+  deviceApproval: DeviceRequest
+  deviceDecision: Decided
   setupOptions: WebAuthnJson
   setup: PasskeySetUp
   passwordSetupOptions: PasswordSetupOptions

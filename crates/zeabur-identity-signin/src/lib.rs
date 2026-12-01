@@ -10,6 +10,7 @@ pub mod password;
 pub mod problem;
 mod request;
 pub mod upstream;
+mod verification;
 
 #[cfg(test)]
 mod contract;
@@ -143,6 +144,9 @@ pub fn router<B: Backend>(service: Shared<B>) -> Router {
         .route("/login", post(login_finish::<B>))
         .route("/login/password", post(password::sign_in::<B>))
         .route("/setup/password", post(password::set_up::<B>))
+        .route("/device/code", post(verification::enter::<B>))
+        .route("/device/approval", post(verification::show::<B>))
+        .route("/device/decision", post(verification::decide::<B>))
         .route(
             "/setup/password/options",
             post(password::set_up_options::<B>),
