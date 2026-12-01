@@ -164,6 +164,7 @@ mod tests {
             sealer: Sealer::ephemeral().unwrap(),
             used_codes: OneTimeIds::default(),
             used_request_uris: OneTimeIds::default(),
+            devices: zeabur_identity_oauth::device::DeviceGrants::default(),
         });
         let setup = MemorySetupStore::default();
         setup.put_invitation(

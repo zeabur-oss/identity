@@ -303,7 +303,7 @@ pub struct Flow {
 
 /// The authenticated user, as established by a sign-in method (a passkey or an upstream
 /// account).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Authentication {
     /// `User` object name.
     pub user: String,

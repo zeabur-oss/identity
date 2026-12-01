@@ -3,6 +3,7 @@
 pub mod authorize;
 pub mod client_auth;
 pub mod code;
+pub mod device;
 pub mod discovery;
 pub mod endpoints;
 pub mod error;
@@ -24,6 +25,8 @@ use zeabur_identity_core::crypto::Sealer;
 use zeabur_identity_keys::manager::PublishedKeys;
 use zeabur_identity_store::{Directory, GrantStore};
 
+use self::device::DeviceGrants;
+
 /// Lifetimes of everything the authorization server issues.
 ///
 /// Access and ID tokens are short because kube-apiserver verifies them offline and caches the
@@ -38,6 +41,8 @@ pub struct Lifetimes {
     pub code: Duration,
     /// PAR `request_uri` (RFC 9126 §2.2 suggests 5 to 600 seconds).
     pub par: Duration,
+    /// Device grant: its `device_code` and `user_code` (RFC 8628 §3.2 `expires_in`).
+    pub device: Duration,
     /// Access and ID tokens of a regular account.
     pub access_token: Duration,
     /// A refresh-token family dies if unused this long.
@@ -63,10 +68,10 @@ pub struct TokenLifetimes {
 }
 
 impl Lifetimes {
-    /// The defaults: codes and PAR request URIs 60 s, pending sign-ins 10 min. Regular accounts:
-    /// tokens 10 min, refresh families 1 h idle. Admin accounts: tokens 5 min, refresh families
-    /// 15 min idle if several teams share the cluster or admins need a device-bound passkey, else 1
-    /// h. Every family ends 12 h after sign-in.
+    /// The defaults: codes and PAR request URIs 60 s, pending sign-ins and device grants 10 min.
+    /// Regular accounts: tokens 10 min, refresh families 1 h idle. Admin accounts: tokens 5 min,
+    /// refresh families 15 min idle if several teams share the cluster or admins need a
+    /// device-bound passkey, else 1 h. Every family ends 12 h after sign-in.
     ///
     /// NIST SP 800-63B-4 sets the AAL2 reauthentication limits at 1 h idle and 24 h overall,
     /// and the AAL3 limits at 15 min idle and 12 h overall ([sp800-63b]).
@@ -76,6 +81,7 @@ impl Lifetimes {
         flow: Duration::from_mins(10),
         code: Duration::from_mins(1),
         par: Duration::from_mins(1),
+        device: Duration::from_mins(10),
         access_token: Duration::from_mins(10),
         refresh_idle: Duration::from_hours(1),
         refresh_absolute: Duration::from_hours(12),
@@ -130,6 +136,8 @@ pub struct AuthorizationServer<D, G, C> {
     pub used_codes: OneTimeIds,
     /// PAR request URIs used so far, until they expire (one-time use, RFC 9126 §4).
     pub used_request_uris: OneTimeIds,
+    /// Pending device grants (RFC 8628). In memory, like the sealing key.
+    pub devices: DeviceGrants,
 }
 
 impl<D: Directory, G: GrantStore, C: Clock> AuthorizationServer<D, G, C> {
