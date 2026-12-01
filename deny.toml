@@ -11,7 +11,6 @@ yanked = "deny"
 # Every ignore needs an id and the reason it is acceptable.
 ignore = [
   { id = "RUSTSEC-2023-0071", reason = "rsa (Marvin) is reached only through webauthn-rs/crypto-glue, which verifies RS256 passkey signatures with public keys; Zeabur Identity's private-key RSA operations use aws-lc-rs. Re-check when crypto-glue leaves rsa 0.9." },
-  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 5.0.0 comes only through the passkey test authenticator (dev-dependencies and zeabur-identity-test-support), and no build sets the AVX-512 backend cfg, target-cpu=native or avx512ifma. The fix, 5.1.0, is younger than the seven-day publish age; update to it after 2026-12-06 and remove this entry." },
 ]
 
 [licenses]
