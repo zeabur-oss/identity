@@ -9,6 +9,10 @@ pub const TOKEN_PATH: &str = "/token";
 pub const PAR_PATH: &str = "/par";
 /// Path of the revocation endpoint (RFC 7009).
 pub const REVOCATION_PATH: &str = "/revoke";
+/// Path of the device authorization endpoint (RFC 8628 §3.1).
+pub const DEVICE_AUTHORIZATION_PATH: &str = "/device_authorization";
+/// Path of the page where the user enters a `user_code` (RFC 8628 §3.3 `verification_uri`).
+pub const DEVICE_PATH: &str = "/device";
 /// Path of the JWK set.
 pub const JWKS_PATH: &str = "/jwks";
 /// OpenID Connect Discovery location (Discovery §4).

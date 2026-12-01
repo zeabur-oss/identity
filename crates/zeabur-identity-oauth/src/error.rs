@@ -1,5 +1,5 @@
 //! OAuth error codes and responses (RFC 6749 §4.1.2.1 and §5.2, OIDC Core §3.1.2.6, RFC 8707,
-//! RFC 7009, RFC 9126).
+//! RFC 7009, RFC 9126, RFC 8628).
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -43,6 +43,12 @@ pub enum ErrorCode {
     RegistrationNotSupported,
     /// RFC 7009.
     UnsupportedTokenType,
+    /// RFC 8628 §3.5.
+    AuthorizationPending,
+    /// RFC 8628 §3.5.
+    SlowDown,
+    /// RFC 8628 §3.5.
+    ExpiredToken,
 }
 
 impl ErrorCode {
@@ -67,6 +73,9 @@ impl ErrorCode {
             Self::InvalidRequestUri => "invalid_request_uri",
             Self::RegistrationNotSupported => "registration_not_supported",
             Self::UnsupportedTokenType => "unsupported_token_type",
+            Self::AuthorizationPending => "authorization_pending",
+            Self::SlowDown => "slow_down",
+            Self::ExpiredToken => "expired_token",
         }
     }
 }
@@ -116,7 +125,10 @@ impl OAuthError {
             | ErrorCode::RequestUriNotSupported
             | ErrorCode::InvalidRequestUri
             | ErrorCode::RegistrationNotSupported
-            | ErrorCode::UnsupportedTokenType => StatusCode::BAD_REQUEST,
+            | ErrorCode::UnsupportedTokenType
+            | ErrorCode::AuthorizationPending
+            | ErrorCode::SlowDown
+            | ErrorCode::ExpiredToken => StatusCode::BAD_REQUEST,
         }
     }
 }

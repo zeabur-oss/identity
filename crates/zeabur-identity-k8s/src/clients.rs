@@ -339,7 +339,7 @@ mod tests {
         device.redirect_uris = vec![];
         let spec = register(device, "ns").unwrap().client.spec;
         assert_eq!(spec.grant_types, Some(vec![GrantType::DeviceCode]));
-        assert!(spec.redirect_uris.is_empty());
+        assert_eq!(spec.redirect_uris, Vec::<String>::new());
     }
 
     /// The policy, by example. `tests/redirect_uris.rs` checks generated candidates against

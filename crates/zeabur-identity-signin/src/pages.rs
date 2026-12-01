@@ -51,9 +51,7 @@ async fn login<D: Directory, G: GrantStore, C: Clock>(
         )
     });
     let client = pending.as_ref().map(|(_, client)| client.as_str());
-    let login_hint = pending
-        .as_ref()
-        .and_then(|(flow, _)| flow.request.login_hint.as_deref());
+    let login_hint = pending.as_ref().and_then(|(flow, _)| flow.login_hint());
     let apps = server.directory.apps();
     let descriptors = providers.descriptors();
     let buttons: Vec<ProviderButton<'_>> = descriptors.iter().map(Descriptor::button).collect();
@@ -89,7 +87,7 @@ async fn pending<D: Directory, G: GrantStore, C: Clock>(
     headers: &HeaderMap,
 ) -> Option<(Flow, String)> {
     let flow = cookie(headers, FLOW_COOKIE).and_then(|sealed| open_flow(server, sealed))?;
-    match server.directory.client(&flow.request.client_id).await {
+    match server.directory.client(flow.client_id()).await {
         Ok(Some(client)) => {
             let name = client.name().to_owned();
             Some((flow, name))

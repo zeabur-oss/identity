@@ -35,6 +35,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
+use zeabur_identity_api::client::GrantType as ClientGrant;
 use zeabur_identity_core::account::{self, Method, Settings};
 use zeabur_identity_core::clock::{Clock, UnixTime};
 use zeabur_identity_store::{
@@ -43,15 +44,19 @@ use zeabur_identity_store::{
 use zeabur_identity_ui::i18n::Lang;
 use zeabur_identity_ui::pages::{ErrorReason, accept_language, error_page};
 
-use super::authorize::{self, Authentication, Flow, Rejection, response_location};
+use super::authorize::{self, Authentication, Flow, Pending, Rejection, response_location};
 use super::client_auth::{AuthFailure, authenticate};
 use super::code::{self, CodeClaims};
+use super::device::Poll;
 use super::error::{ErrorCode, OAuthError, no_store};
 use super::params::Params;
 use super::refresh::RefreshToken;
 use super::tokens::{self, Subject};
 use super::{AuthorizationServer, Use};
-use crate::discovery::{AUTHORIZATION_PATH, PAR_PATH, REVOCATION_PATH, TOKEN_PATH, USERINFO_PATH};
+use crate::discovery::{
+    AUTHORIZATION_PATH, DEVICE_AUTHORIZATION_PATH, PAR_PATH, REVOCATION_PATH, TOKEN_PATH,
+    USERINFO_PATH,
+};
 
 /// Cookie holding the sealed pending sign-in. `__Host-` pins it to this origin, path `/`, Secure.
 /// It is `SameSite=Lax` because the client sends the browser here with a cross-site top-level
@@ -76,6 +81,10 @@ pub fn router<D: Directory, G: GrantStore, C: Clock>(server: Shared<D, G, C>) ->
             get(authorize_get::<D, G, C>).post(authorize_post::<D, G, C>),
         )
         .route(TOKEN_PATH, post(token::<D, G, C>))
+        .route(
+            DEVICE_AUTHORIZATION_PATH,
+            post(super::device_flow::device_authorization::<D, G, C>),
+        )
         .route(PAR_PATH, post(par::<D, G, C>))
         .route(REVOCATION_PATH, post(revoke::<D, G, C>))
         .route(
@@ -101,7 +110,7 @@ fn local_error(lang: Lang, reason: ErrorReason, error: &OAuthError) -> Response 
     error_page(lang, reason, &detail)
 }
 
-fn is_form(headers: &HeaderMap) -> bool {
+pub(crate) fn is_form(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -112,7 +121,7 @@ fn is_form(headers: &HeaderMap) -> bool {
         })
 }
 
-const NOT_FORM: OAuthError = OAuthError::new(
+pub(crate) const NOT_FORM: OAuthError = OAuthError::new(
     ErrorCode::InvalidRequest,
     "Send the request body as application/x-www-form-urlencoded.",
 );
@@ -208,7 +217,7 @@ async fn authorize<D: Directory, G: GrantStore, C: Clock>(
 
     let now = server.now();
     let flow = Flow {
-        request,
+        pending: Pending::Code(request),
         expires_at: now.saturating_add(server.lifetimes.flow),
     };
     let sealed = serde_json::to_vec(&flow)
@@ -271,12 +280,16 @@ pub fn open_flow<D: Directory, G: GrantStore, C: Clock>(
     (flow.expires_at > server.now()).then_some(flow)
 }
 
-/// Finishes a sign-in: called by a sign-in method once the user has authenticated. Returns where
-/// to send the browser (the client's redirect URI with `code`, `state` and `iss`).
+/// Finishes a sign-in: called by a sign-in method once the user has authenticated.
+///
+/// Returns where to send the browser: for an authorization request, the client's redirect URI with
+/// `code`, `state` and `iss`; for a device grant, the verification page, where the user approves or
+/// denies (see [`crate::device_flow`]).
 ///
 /// # Errors
 ///
-/// `invalid_request` if the flow is missing, forged or expired.
+/// `invalid_request` if the flow is missing, forged or expired, or its device grant is no longer
+/// pending.
 pub fn complete_authorization<D: Directory, G: GrantStore, C: Clock>(
     server: &AuthorizationServer<D, G, C>,
     sealed_flow: &str,
@@ -297,13 +310,21 @@ pub fn complete_authorization<D: Directory, G: GrantStore, C: Clock>(
             "The sign-in request expired. Start again from the app.",
         ));
     }
-    let (redirect_uri, state) = (
-        flow.request.redirect_uri.clone(),
-        flow.request.state.clone(),
-    );
+    let request = match flow.pending {
+        Pending::Code(request) => request,
+        Pending::Device(grant) => {
+            return super::device_flow::approval_location(
+                server,
+                &grant,
+                authentication,
+                flow.expires_at,
+            );
+        }
+    };
+    let (redirect_uri, state) = (request.redirect_uri.clone(), request.state.clone());
     let code = code::issue(
         &server.sealer,
-        flow.request,
+        request,
         authentication,
         now.saturating_add(server.lifetimes.code),
     )
@@ -332,7 +353,7 @@ struct TokenResponse {
     scope: String,
 }
 
-fn auth_failure(failure: AuthFailure) -> Response {
+pub(crate) fn auth_failure(failure: AuthFailure) -> Response {
     let mut response = failure.error.into_response();
     if failure.basic && failure.error.error == ErrorCode::InvalidClient {
         response.headers_mut().insert(
@@ -352,11 +373,17 @@ pub enum GrantType {
     AuthorizationCode,
     /// `refresh_token`.
     RefreshToken,
+    /// `urn:ietf:params:oauth:grant-type:device_code` (RFC 8628 §3.4).
+    DeviceCode,
 }
 
 impl GrantType {
     /// Every grant type the token endpoint accepts, in the order discovery lists them.
-    pub const SUPPORTED: [Self; 2] = [Self::AuthorizationCode, Self::RefreshToken];
+    pub const SUPPORTED: [Self; 3] = [
+        Self::AuthorizationCode,
+        Self::RefreshToken,
+        Self::DeviceCode,
+    ];
 
     /// Its `grant_type` value.
     #[must_use]
@@ -364,6 +391,7 @@ impl GrantType {
         match self {
             Self::AuthorizationCode => "authorization_code",
             Self::RefreshToken => "refresh_token",
+            Self::DeviceCode => super::device::GRANT_TYPE,
         }
     }
 
@@ -380,6 +408,17 @@ impl GrantType {
         match self {
             Self::AuthorizationCode => "oauth.code_exchange",
             Self::RefreshToken => "oauth.refresh",
+            Self::DeviceCode => "oauth.device_code",
+        }
+    }
+
+    /// The grant a client must be registered for to use it. Refreshing continues a grant the
+    /// client already holds, so it needs none of its own.
+    const fn client_grant(self) -> Option<ClientGrant> {
+        match self {
+            Self::AuthorizationCode => Some(ClientGrant::AuthorizationCode),
+            Self::DeviceCode => Some(ClientGrant::DeviceCode),
+            Self::RefreshToken => None,
         }
     }
 }
@@ -409,15 +448,32 @@ async fn token<D: Directory, G: GrantStore, C: Clock>(
             .map_or("oauth.token_request", GrantType::event);
         let authenticated = authenticate(&server.directory, &headers, &params).await?;
         let client = client.insert(authenticated);
+        if let Some(Some(grant)) = grant
+            && grant
+                .client_grant()
+                .is_some_and(|needed| !client.allows(needed))
+        {
+            // RFC 6749 §5.2.
+            return Err(AuthFailure {
+                error: OAuthError::new(
+                    ErrorCode::UnauthorizedClient,
+                    "This client is not registered for this grant_type.",
+                ),
+                basic: false,
+            });
+        }
         match grant {
             Some(Some(GrantType::AuthorizationCode)) => {
                 exchange_code(&server, client, &params).await
             }
             Some(Some(GrantType::RefreshToken)) => refresh(&server, client, &params).await,
+            Some(Some(GrantType::DeviceCode)) => {
+                exchange_device_code(&server, client, &params).await
+            }
             // RFC 6749 §5.2.
             Some(None) => Err(OAuthError::new(
                 ErrorCode::UnsupportedGrantType,
-                "This grant_type is not supported. Use authorization_code or refresh_token.",
+                "This grant_type is not supported. Use authorization_code, refresh_token or urn:ietf:params:oauth:grant-type:device_code.",
             )),
             None => Err(OAuthError::new(
                 ErrorCode::InvalidRequest,
@@ -435,6 +491,15 @@ async fn token<D: Directory, G: GrantStore, C: Clock>(
             let mut response = axum::Json(tokens).into_response();
             no_store(&mut response);
             response
+        }
+        // RFC 8628 §3.5: a client polls until the user decides, so waiting is not a failure.
+        Err(failure)
+            if matches!(
+                failure.error.error,
+                ErrorCode::AuthorizationPending | ErrorCode::SlowDown
+            ) =>
+        {
+            auth_failure(failure)
         }
         Err(failure) => {
             tracing::warn!(
@@ -460,10 +525,6 @@ fn store_error(error: impl std::fmt::Display) -> OAuthError {
     OAuthError::server()
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "keep code consumption, issuance and its final audit outcome in protocol order"
-)]
 async fn exchange_code<D: Directory, G: GrantStore, C: Clock>(
     server: &AuthorizationServer<D, G, C>,
     client: &Client,
@@ -523,30 +584,74 @@ async fn exchange_code<D: Directory, G: GrantStore, C: Clock>(
         return Err(INVALID_GRANT);
     }
 
-    let user = active_user(server, &claims.user)
+    let authentication = Authentication {
+        user: claims.user,
+        subject: claims.subject,
+        auth_time: claims.auth_time,
+        amr: claims.amr,
+        credential: claims.credential,
+        user_verified: claims.user_verified,
+        device_bound: claims.device_bound,
+    };
+    let approved = Approved {
+        grant_name,
+        authentication,
+        audience: claims.request.audience,
+        scopes: claims.request.scopes,
+        nonce: claims.request.nonce,
+    };
+    redeem(server, client, approved, "oauth.code_exchange").await
+}
+
+/// What the user approved, ready to become a `Grant` and tokens.
+struct Approved {
+    grant_name: String,
+    authentication: Authentication,
+    audience: String,
+    scopes: Vec<String>,
+    nonce: Option<String>,
+}
+
+/// Creates the `Grant` for `approved` and issues its tokens, after checking that the user still
+/// exists with the same UID, is enabled, and may sign in this way. `event` names the audit event.
+async fn redeem<D: Directory, G: GrantStore, C: Clock>(
+    server: &AuthorizationServer<D, G, C>,
+    client: &Client,
+    approved: Approved,
+    event: &'static str,
+) -> Result<TokenResponse, OAuthError> {
+    let now = server.now();
+    let Approved {
+        grant_name,
+        authentication: auth,
+        audience,
+        scopes,
+        nonce,
+    } = approved;
+    let user = active_user(server, &auth.user)
         .await?
-        .filter(|user| user.subject == claims.subject)
+        .filter(|user| user.subject == auth.subject)
         .ok_or(INVALID_GRANT)?;
     let settings = server.directory.settings().await.map_err(store_error)?;
-    check_policy(settings, &user, &claims.amr, claims.device_bound)?;
+    check_policy(settings, &user, &auth.amr, auth.device_bound)?;
     let lifetimes = server.lifetimes.for_account(user.account_type, settings);
     let refresh_token =
         RefreshToken::generate(&grant_name).map_err(|_crypto| OAuthError::server())?;
-    let absolute = claims.auth_time.saturating_add(lifetimes.refresh_absolute);
+    let absolute = auth.auth_time.saturating_add(lifetimes.refresh_absolute);
     let grant = NewGrant {
         name: grant_name,
         user: user.name.clone(),
         client: client.id.clone(),
-        audience: claims.request.audience.clone(),
-        scopes: claims.request.scopes.clone(),
-        auth_time: claims.auth_time,
-        amr: claims.amr.clone(),
+        audience,
+        scopes,
+        auth_time: auth.auth_time,
+        amr: auth.amr,
         expires_at: absolute,
         initial_hash: refresh_token.hash(),
         subject: Some(user.subject.clone()),
-        credential: claims.credential.clone(),
-        user_verified: claims.user_verified,
-        device_bound: claims.device_bound,
+        credential: auth.credential,
+        user_verified: auth.user_verified,
+        device_bound: auth.device_bound,
     };
     let idle = now.saturating_add(lifetimes.refresh_idle).min(absolute);
     match server
@@ -579,21 +684,71 @@ async fn exchange_code<D: Directory, G: GrantStore, C: Clock>(
         client,
         &user,
         &grant,
-        claims.request.nonce.as_deref(),
+        nonce.as_deref(),
         Some((&refresh_token, idle)),
         lifetimes.access_token,
         now,
     )?;
     tracing::info!(
         target: "zeabur_identity::audit",
-        event = "oauth.code_exchange",
+        event,
         outcome = "success",
         user = %user.name,
         subject = %user.subject,
         client = %client.id,
-        "authorization code exchanged"
+        "tokens issued"
     );
     Ok(tokens)
+}
+
+/// The device access token request ([RFC 8628] §3.4, §3.5). The grant is removed from the table
+/// when an approval is redeemed, before anything is written, so a `device_code` gives tokens
+/// once. Its `Grant` and tokens are those of an authorization code: the same account checks,
+/// lifetimes and refresh limits.
+///
+/// [RFC 8628]: https://www.rfc-editor.org/rfc/rfc8628
+async fn exchange_device_code<D: Directory, G: GrantStore, C: Clock>(
+    server: &AuthorizationServer<D, G, C>,
+    client: &Client,
+    params: &Params,
+) -> Result<TokenResponse, OAuthError> {
+    let device_code = params.get("device_code").ok_or(OAuthError::new(
+        ErrorCode::InvalidRequest,
+        "The device_code parameter is missing.",
+    ))?;
+    match server.devices.poll(device_code, &client.id, server.now()) {
+        Poll::Pending => Err(OAuthError::new(
+            ErrorCode::AuthorizationPending,
+            "The user has not decided yet. Poll again after the interval.",
+        )),
+        Poll::SlowDown => Err(OAuthError::new(
+            ErrorCode::SlowDown,
+            "Polling too fast. Add 5 seconds to the interval.",
+        )),
+        Poll::Denied => Err(OAuthError::new(
+            ErrorCode::AccessDenied,
+            "The user denied the request.",
+        )),
+        Poll::Expired => Err(OAuthError::new(
+            ErrorCode::ExpiredToken,
+            "The device code expired. Start again.",
+        )),
+        Poll::Unknown => Err(INVALID_GRANT),
+        Poll::Approved {
+            id,
+            request,
+            authentication,
+        } => {
+            let approved = Approved {
+                grant_name: code::grant_name(&format!("device/{id}")),
+                authentication,
+                audience: request.audience,
+                scopes: request.scopes,
+                nonce: None,
+            };
+            redeem(server, client, approved, "oauth.device_code").await
+        }
+    }
 }
 
 /// Refuses a user whose account type no longer allows how they signed in (see

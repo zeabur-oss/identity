@@ -4,6 +4,7 @@ pub mod authorize;
 pub mod client_auth;
 pub mod code;
 pub mod device;
+pub mod device_flow;
 pub mod discovery;
 pub mod endpoints;
 pub mod error;
