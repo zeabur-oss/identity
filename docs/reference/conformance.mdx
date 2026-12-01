@@ -32,7 +32,7 @@ Browsers use the authorization code flow, with several extra restrictions. A cli
 - Authorization responses carry `iss`, which stops mix-up attacks[^iss].
 - Pushed authorization requests and token revocation are supported[^par].
 - Every authorization request asks for a new sign-in, because there is no SSO session. `max_age` and `prompt=login` are therefore always met[^core].
-- With the device authorization grant, the user enters the code on the sign-in page, signs in, sees the client, the audience and the code, and approves or denies. A device code issues tokens once. Each address can try 10 wrong codes per 10 minutes. Pending device sign-ins are kept in memory, so a restart ends them[^device].
+- With the device authorization grant, the user enters the code on the sign-in page, signs in, sees the client, the audience and the code, and approves or denies. A device code issues tokens once. Each address can try 10 wrong codes per 10 minutes. Each client can have at most 64 pending device sign-ins. Pending device sign-ins are kept in memory, so a restart ends them[^device].
 
 ## Ways to sign in
 

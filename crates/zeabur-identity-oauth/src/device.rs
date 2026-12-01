@@ -10,7 +10,8 @@
 //! Pending grants live in [`DeviceGrants`], in this process's memory, like the key that seals flows
 //! and codes: the server runs as one replica, and a restart ends every pending grant (fail
 //! closed, the client gets `invalid_grant`). Nothing is written to storage before an approved
-//! grant is redeemed. The table holds at most [`MAX_GRANTS`] grants.
+//! grant is redeemed. The table holds at most [`MAX_GRANTS`] grants, and at most
+//! [`MAX_CLIENT_GRANTS`] for one client.
 //!
 //! - The `device_code` is 256 random bits (§5.2). The table keys a grant by the SHA-256 of it.
 //! - The `user_code` is 8 characters from the base-20 set of §6.1, shown as `WDJB-MJHT`: about 34.5
@@ -50,6 +51,11 @@ pub const SLOW_DOWN: Duration = Duration::from_secs(5);
 pub const POLL_SLACK: Duration = Duration::from_secs(1);
 /// Most grants in the table, pending or recently ended.
 pub const MAX_GRANTS: usize = 1024;
+/// Most grants in the table for one client, pending or recently ended.
+///
+/// Device clients are usually public (RFC 8628 §5.6), so anyone who knows a client's ID can start
+/// grants for it; this keeps one such client from filling the table for every other client.
+pub const MAX_CLIENT_GRANTS: usize = 64;
 /// How long an expired grant stays in the table, so a late poll gets `expired_token`.
 pub const KEEP_EXPIRED: Duration = Duration::from_mins(10);
 /// Failed `user_code` entries allowed per client address in one [`FAILURE_WINDOW`].
@@ -262,7 +268,7 @@ fn source(ip: Option<IpAddr>) -> String {
 /// Why [`DeviceGrants::start`] failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartError {
-    /// The table holds [`MAX_GRANTS`] grants.
+    /// The table holds [`MAX_GRANTS`] grants, or [`MAX_CLIENT_GRANTS`] for this client.
     Full,
     /// Randomness failed.
     Crypto,
@@ -277,7 +283,7 @@ impl DeviceGrants {
     ///
     /// # Errors
     ///
-    /// [`StartError::Full`] when the table is full, [`StartError::Crypto`] when randomness fails.
+    /// [`StartError::Full`] when the table or the client's share of it is full, [`StartError::Crypto`] when randomness fails.
     pub fn start(
         &self,
         request: DeviceRequest,
@@ -344,7 +350,12 @@ impl Table {
         now: UnixTime,
     ) -> Result<Started, StartError> {
         self.forget_expired(now);
-        if self.grants.len() >= MAX_GRANTS {
+        let client_grants = self
+            .grants
+            .values()
+            .filter(|entry| entry.request.client_id == request.client_id)
+            .count();
+        if self.grants.len() >= MAX_GRANTS || client_grants >= MAX_CLIENT_GRANTS {
             return Err(StartError::Full);
         }
         let user_code = loop {
@@ -668,8 +679,9 @@ mod tests {
     #[test]
     fn expired_grants_are_forgotten_and_the_table_is_bounded() {
         let grants = DeviceGrants::default();
-        for _ in 0..MAX_GRANTS {
-            grants.start(request("kubectl"), LIFETIME, T0).unwrap();
+        for i in 0..MAX_GRANTS {
+            let client = format!("client-{}", i / MAX_CLIENT_GRANTS);
+            grants.start(request(&client), LIFETIME, T0).unwrap();
         }
         assert_eq!(
             grants.start(request("kubectl"), LIFETIME, T0),
@@ -679,6 +691,21 @@ mod tests {
         assert!(grants.start(request("kubectl"), LIFETIME, later).is_ok());
         assert_eq!(grants.lock().grants.len(), 1);
         assert_eq!(grants.lock().user_codes.len(), 1);
+    }
+
+    #[test]
+    fn one_client_cannot_fill_the_table_for_others() {
+        let grants = DeviceGrants::default();
+        for _ in 0..MAX_CLIENT_GRANTS {
+            grants.start(request("public"), LIFETIME, T0).unwrap();
+        }
+        assert_eq!(
+            grants.start(request("public"), LIFETIME, T0),
+            Err(StartError::Full)
+        );
+        assert!(grants.start(request("kubectl"), LIFETIME, T0).is_ok());
+        let later = at(LIFETIME.as_secs() + KEEP_EXPIRED.as_secs());
+        assert!(grants.start(request("public"), LIFETIME, later).is_ok());
     }
 
     #[test]
