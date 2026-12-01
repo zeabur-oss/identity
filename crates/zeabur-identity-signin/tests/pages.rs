@@ -579,7 +579,10 @@ mod tests {
         }
         assert!(script.contains("approval"));
         // The page drops the ticket from its address; the language links carry it instead.
-        assert!(script.contains("a[data-lang-link]"), "device.js: language links");
+        assert!(
+            script.contains("a[data-lang-link]"),
+            "device.js: language links"
+        );
         assert!(page.body.contains("data-lang-link"), "page: language links");
     }
 

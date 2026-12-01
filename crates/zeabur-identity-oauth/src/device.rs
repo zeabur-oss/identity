@@ -283,7 +283,8 @@ impl DeviceGrants {
     ///
     /// # Errors
     ///
-    /// [`StartError::Full`] when the table or the client's share of it is full, [`StartError::Crypto`] when randomness fails.
+    /// [`StartError::Full`] when the table or the client's share of it is full,
+    /// [`StartError::Crypto`] when randomness fails.
     pub fn start(
         &self,
         request: DeviceRequest,
