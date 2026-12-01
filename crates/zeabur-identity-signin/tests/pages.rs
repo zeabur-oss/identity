@@ -126,6 +126,7 @@ mod tests {
         manager.reconcile().await.unwrap();
         let directory = MemoryDirectory::default();
         directory.put_client(Client {
+            grant_types: zeabur_identity_api::client::GrantType::DEFAULT.to_vec(),
             id: "dashboard".into(),
             display_name: Some("Cluster Dashboard".into()),
             kind: ClientType::Public,

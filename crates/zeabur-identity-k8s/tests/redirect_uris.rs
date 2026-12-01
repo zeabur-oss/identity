@@ -13,7 +13,7 @@ mod tests {
     use axum::http::{HeaderValue, Uri};
     use proptest::prelude::*;
     use url::{Host, Url};
-    use zeabur_identity_api::client::{ClientType, MAX_REDIRECT_URI};
+    use zeabur_identity_api::client::{ClientType, GrantType, MAX_REDIRECT_URI};
     use zeabur_identity_k8s::clients::redirect_uri_allowed;
     use zeabur_identity_oauth::authorize::response_location;
     use zeabur_identity_store::Client;
@@ -91,6 +91,7 @@ mod tests {
             let mut requested = Url::parse(&uri).unwrap();
             requested.set_port(Some(port)).unwrap();
             let client = Client {
+                grant_types: GrantType::DEFAULT.to_vec(),
                 id: "native".into(),
                 display_name: None,
                 kind: ClientType::Public,

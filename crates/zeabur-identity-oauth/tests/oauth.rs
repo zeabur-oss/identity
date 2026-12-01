@@ -20,7 +20,7 @@ mod tests {
     use tokio::sync::Barrier;
     use tower::ServiceExt as _;
     use tracing::instrument::WithSubscriber as _;
-    use zeabur_identity_api::client::ClientType;
+    use zeabur_identity_api::client::{ClientType, GrantType};
     use zeabur_identity_api::{ADMIN_GROUP, token_hash};
     use zeabur_identity_core::account::{AccountType, AdminSignIn, Settings, Teams};
     use zeabur_identity_core::clock::{Clock, UnixTime};
@@ -145,6 +145,7 @@ mod tests {
 
         let directory = MemoryDirectory::default();
         directory.put_client(Client {
+            grant_types: vec![GrantType::AuthorizationCode, GrantType::DeviceCode],
             id: "kubectl".into(),
             display_name: None,
             kind: ClientType::Public,
@@ -155,6 +156,7 @@ mod tests {
             home_url: None,
         });
         directory.put_client(Client {
+            grant_types: vec![GrantType::AuthorizationCode, GrantType::DeviceCode],
             id: "web".into(),
             display_name: Some("Web".into()),
             kind: ClientType::Confidential,

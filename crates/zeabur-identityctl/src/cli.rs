@@ -76,9 +76,15 @@ pub(crate) struct ClientCreateArgs {
     /// `confidential` for servers.
     #[arg(long = "type", value_enum)]
     pub kind: ClientKind,
-    /// Redirect URI (repeatable): `https://` with a host, or `http://127.0.0.1` / `http://[::1]`
-    /// with a path for native apps; any port matches for those.
-    #[arg(long = "redirect-uri", required = true)]
+    /// Grant type the client may use (repeatable): `authorization_code` (the default) for a
+    /// browser redirect, `device_code` for approval on another device (RFC 8628), such as kubectl
+    /// on a machine without a browser.
+    #[arg(long = "grant-type", value_enum, default_values_t = [ClientGrantType::AuthorizationCode])]
+    pub grant_types: Vec<ClientGrantType>,
+    /// Redirect URI (repeatable), required with the `authorization_code` grant type: `https://`
+    /// with a host, or `http://127.0.0.1` / `http://[::1]` with a path for native apps; any port
+    /// matches for those.
+    #[arg(long = "redirect-uri")]
     pub redirect_uris: Vec<String>,
     /// Audience the client may request tokens for (repeatable), for example `kubernetes`.
     #[arg(long = "audience")]
@@ -118,6 +124,17 @@ pub(crate) enum ClientKind {
     Public,
     /// Authenticates at the token endpoint with a generated secret.
     Confidential,
+}
+
+/// Grant type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ClientGrantType {
+    /// The authorization code grant, with a redirect URI.
+    #[value(name = "authorization_code")]
+    AuthorizationCode,
+    /// The device authorization grant (RFC 8628).
+    #[value(name = "device_code")]
+    DeviceCode,
 }
 
 /// ID token signing algorithm.

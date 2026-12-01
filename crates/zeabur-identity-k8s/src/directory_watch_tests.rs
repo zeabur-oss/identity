@@ -128,6 +128,7 @@ fn client(name: &str) -> OAuthClient {
     let mut client = OAuthClient::new(
         name,
         OAuthClientSpec {
+            grant_types: None,
             display_name: Some("Original".into()),
             kind: ClientType::Public,
             redirect_uris: vec!["https://example.com/callback".into()],

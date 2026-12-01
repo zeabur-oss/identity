@@ -438,6 +438,7 @@ mod tests {
             OAuthClient::new(
                 name,
                 OAuthClientSpec {
+                    grant_types: None,
                     display_name: None,
                     kind,
                     redirect_uris: uris.iter().map(|u| (*u).into()).collect(),
@@ -593,6 +594,7 @@ mod tests {
             let client = OAuthClient::new(
                 &format!("p{i}"),
                 OAuthClientSpec {
+                    grant_types: None,
                     display_name: None,
                     kind: ClientType::Public,
                     redirect_uris: vec![uri.clone()],
@@ -1195,6 +1197,7 @@ mod tests {
                 &OAuthClient::new(
                     "kubectl",
                     OAuthClientSpec {
+                        grant_types: None,
                         display_name: None,
                         kind: ClientType::Public,
                         redirect_uris: vec!["http://127.0.0.1:8000/".into()],
@@ -1212,6 +1215,7 @@ mod tests {
         // the directory starts, so the directory's initial list includes it.
         let registration = zeabur_identity_k8s::clients::register(
             zeabur_identity_k8s::clients::NewClient {
+                grant_types: zeabur_identity_api::client::GrantType::DEFAULT.to_vec(),
                 client_id: "dashboard".into(),
                 kind: ClientType::Confidential,
                 display_name: Some("Dashboard".into()),

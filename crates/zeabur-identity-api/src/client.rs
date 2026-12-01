@@ -19,6 +19,27 @@ pub enum ClientType {
     Confidential,
 }
 
+/// A grant a client may use at the token endpoint ([RFC 7591] §2 `grant_types`). Every client that
+/// gets a refresh token may also use it, so `refresh_token` is not listed.
+///
+/// [RFC 7591]: https://www.rfc-editor.org/rfc/rfc7591#section-2
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, JsonSchema)]
+pub enum GrantType {
+    /// The authorization code grant ([RFC 6749] §4.1), with a redirect to the client.
+    ///
+    /// [RFC 6749]: https://www.rfc-editor.org/rfc/rfc6749#section-4.1
+    AuthorizationCode,
+    /// The device authorization grant ([RFC 8628]): the user approves on another device.
+    ///
+    /// [RFC 8628]: https://www.rfc-editor.org/rfc/rfc8628
+    DeviceCode,
+}
+
+impl GrantType {
+    /// The grants of a client without `grantTypes`.
+    pub const DEFAULT: [Self; 1] = [Self::AuthorizationCode];
+}
+
 /// A JWS signing algorithm this issuer uses.
 ///
 /// kube-apiserver accepts only the RS, ES and PS families ([kube-apiserver OIDC]), so EdDSA is
@@ -89,6 +110,12 @@ pub const HOME_URL_RULE: &str = concat!(
 );
 /// The stored secret: `sha256:` and the lowercase hex SHA-256 of the secret.
 pub const SECRET_HASH_PATTERN: &str = r"^sha256:[0-9a-f]{64}$";
+/// The admission rule that ties redirect URIs to the authorization code grant: a client that uses
+/// it needs at least one, and a client that does not has none.
+pub const REDIRECT_URIS_RULE: &str = concat!(
+    "(!has(self.grantTypes) || 'AuthorizationCode' in self.grantTypes)",
+    " == (has(self.redirectUris) && size(self.redirectUris) > 0)",
+);
 
 /// A registered OAuth 2.0 / OpenID Connect client. The object name is the `client_id`.
 ///
@@ -112,7 +139,10 @@ pub const SECRET_HASH_PATTERN: &str = r"^sha256:[0-9a-f]{64}$";
 )]
 #[x_kube(
     validation = Rule::new("(self.type == 'Confidential') == has(self.secretHash)")
-        .message("secretHash is required for confidential clients and forbidden for public clients")
+        .message("secretHash is required for confidential clients and forbidden for public clients"),
+    validation = Rule::new(REDIRECT_URIS_RULE).message(
+        "redirectUris is required with the AuthorizationCode grant and forbidden without it"
+    )
 )]
 #[serde(rename_all = "camelCase")]
 pub struct OAuthClientSpec {
@@ -125,11 +155,19 @@ pub struct OAuthClientSpec {
     #[serde(rename = "type")]
     pub kind: ClientType,
 
+    /// Grants the client may use: `AuthorizationCode`, `DeviceCode` or both. Without it, the
+    /// client uses `AuthorizationCode` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 2), extend("x-kubernetes-list-type" = "set"))]
+    pub grant_types: Option<Vec<GrantType>>,
+
     /// Redirect URIs, compared by exact string match. Each is `https://` with a host, or
     /// `http://127.0.0.1` / `http://[::1]` with a path for native apps (RFC 8252 §7.3); ASCII URI
-    /// characters only, no fragment.
+    /// characters only, no fragment. Required with the `AuthorizationCode` grant, forbidden
+    /// without it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(
-        length(min = 1, max = MAX_REDIRECT_URIS),
+        length(max = MAX_REDIRECT_URIS),
         inner(length(max = MAX_REDIRECT_URI))
     )]
     #[x_kube(validation = Rule::new(REDIRECT_URI_RULE).message(

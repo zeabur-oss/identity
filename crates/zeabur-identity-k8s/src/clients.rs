@@ -14,8 +14,8 @@
 use kube::api::ObjectMeta;
 use thiserror::Error;
 use zeabur_identity_api::client::{
-    ClientType, MAX_AUDIENCE, MAX_AUDIENCES, MAX_DISPLAY_NAME, MAX_REDIRECT_URI, MAX_REDIRECT_URIS,
-    OAuthClient, OAuthClientSpec,
+    ClientType, GrantType, MAX_AUDIENCE, MAX_AUDIENCES, MAX_DISPLAY_NAME, MAX_REDIRECT_URI,
+    MAX_REDIRECT_URIS, OAuthClient, OAuthClientSpec,
 };
 use zeabur_identity_api::token_hash;
 use zeabur_identity_core::crypto::{hex, random};
@@ -39,9 +39,15 @@ pub enum ClientError {
     /// The display name is too long.
     #[error("display name must be at most {MAX_DISPLAY_NAME} characters")]
     DisplayNameTooLong,
-    /// No redirect URI, or too many.
+    /// No grant type.
+    #[error("provide at least one grant type")]
+    NoGrantType,
+    /// No redirect URI, or too many, for a client that uses the authorization code grant.
     #[error("provide 1 to {MAX_REDIRECT_URIS} redirect URIs")]
     RedirectUriCount,
+    /// A redirect URI for a client that does not use the authorization code grant.
+    #[error("redirect URIs are used only with the authorization_code grant type")]
+    UnusedRedirectUri,
     /// A redirect URI that RFC 9700 §2.1 or RFC 8252 §7.3 forbids.
     #[error(
         "redirect URI {0:?} must be https:// with a host, or http://127.0.0.1 or http://[::1] with a path, written as a browser normalizes it (lowercase, no default port, at least a / path, non-ASCII percent-encoded, every % followed by two hex digits), with no fragment or user information, at most {MAX_REDIRECT_URI} characters"
@@ -72,6 +78,8 @@ pub struct NewClient {
     pub kind: ClientType,
     /// Name shown on the sign-in pages.
     pub display_name: Option<String>,
+    /// Grants the client may use.
+    pub grant_types: Vec<GrantType>,
     /// Redirect URIs, compared by exact match (any port for loopback URIs).
     pub redirect_uris: Vec<String>,
     /// Audiences the client may request tokens for.
@@ -116,6 +124,7 @@ pub fn register(new: NewClient, namespace: &str) -> Result<Registration, ClientE
         spec: OAuthClientSpec {
             display_name: new.display_name,
             kind: new.kind,
+            grant_types: grant_types(&new.grant_types),
             redirect_uris: new.redirect_uris,
             audiences: new.audiences,
             secret_hash: secret
@@ -126,6 +135,17 @@ pub fn register(new: NewClient, namespace: &str) -> Result<Registration, ClientE
         },
     };
     Ok(Registration { client, secret })
+}
+
+/// `grantTypes` for `grants`: absent for the default, so the object reads as before.
+fn grant_types(grants: &[GrantType]) -> Option<Vec<GrantType>> {
+    let mut listed = Vec::new();
+    for grant in [GrantType::AuthorizationCode, GrantType::DeviceCode] {
+        if grants.contains(&grant) {
+            listed.push(grant);
+        }
+    }
+    (listed != GrantType::DEFAULT).then_some(listed)
 }
 
 fn validate(new: &NewClient) -> Result<(), ClientError> {
@@ -139,7 +159,14 @@ fn validate(new: &NewClient) -> Result<(), ClientError> {
     {
         return Err(ClientError::DisplayNameTooLong);
     }
-    if new.redirect_uris.is_empty() || new.redirect_uris.len() > MAX_REDIRECT_URIS {
+    if new.grant_types.is_empty() {
+        return Err(ClientError::NoGrantType);
+    }
+    if !new.grant_types.contains(&GrantType::AuthorizationCode) {
+        if !new.redirect_uris.is_empty() {
+            return Err(ClientError::UnusedRedirectUri);
+        }
+    } else if new.redirect_uris.is_empty() || new.redirect_uris.len() > MAX_REDIRECT_URIS {
         return Err(ClientError::RedirectUriCount);
     }
     if let Some(uri) = new
@@ -239,6 +266,7 @@ mod tests {
             client_id: "dashboard".into(),
             kind,
             display_name: Some("Dashboard".into()),
+            grant_types: GrantType::DEFAULT.to_vec(),
             redirect_uris: vec!["https://dash.example.com/callback".into()],
             audiences: vec!["kubernetes".into()],
             id_token_signing_alg: None,
@@ -283,10 +311,35 @@ mod tests {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         );
 
+        assert!(
+            client.spec.grant_types.is_none(),
+            "the default is not written"
+        );
+
         let public = register(new_client(ClientType::Public), "ns").unwrap();
         assert!(public.secret.is_none());
         assert_eq!(public.client.spec.kind, ClientType::Public);
         assert!(public.client.spec.secret_hash.is_none());
+    }
+
+    #[test]
+    fn grant_types_are_listed_once_in_a_fixed_order() {
+        let mut both = new_client(ClientType::Public);
+        both.grant_types = vec![
+            GrantType::DeviceCode,
+            GrantType::AuthorizationCode,
+            GrantType::DeviceCode,
+        ];
+        assert_eq!(
+            register(both, "ns").unwrap().client.spec.grant_types,
+            Some(vec![GrantType::AuthorizationCode, GrantType::DeviceCode])
+        );
+        let mut device = new_client(ClientType::Public);
+        device.grant_types = vec![GrantType::DeviceCode];
+        device.redirect_uris = vec![];
+        let spec = register(device, "ns").unwrap().client.spec;
+        assert_eq!(spec.grant_types, Some(vec![GrantType::DeviceCode]));
+        assert!(spec.redirect_uris.is_empty());
     }
 
     /// The policy, by example. `tests/redirect_uris.rs` checks generated candidates against
@@ -365,6 +418,14 @@ mod tests {
         assert_eq!(
             with(|new| new.home_url = Some("https://Zeabur.example.com".into())),
             ClientError::InvalidHomeUrl("https://Zeabur.example.com".into())
+        );
+        assert_eq!(
+            with(|new| new.grant_types = vec![]),
+            ClientError::NoGrantType
+        );
+        assert_eq!(
+            with(|new| new.grant_types = vec![GrantType::DeviceCode]),
+            ClientError::UnusedRedirectUri
         );
         let mut new = new_client(ClientType::Public);
         new.home_url = Some("https://zeabur.example.com/".into());

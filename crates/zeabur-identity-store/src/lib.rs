@@ -6,7 +6,7 @@ use std::future::{self, Future};
 use std::sync::{Mutex, PoisonError};
 
 use zeabur_identity_api::ADMIN_GROUP;
-use zeabur_identity_api::client::ClientType;
+use zeabur_identity_api::client::{ClientType, GrantType};
 use zeabur_identity_api::upstream::{ExternalId, Issuer};
 use zeabur_identity_api::user::MAX_USERNAME;
 use zeabur_identity_core::account::{AccountType, Settings};
@@ -35,6 +35,8 @@ pub struct Client {
     pub id_token_alg: zeabur_identity_keys::Algorithm,
     /// Where people open the application. The sign-in page links to it.
     pub home_url: Option<String>,
+    /// Grants the client may use; [`GrantType::DEFAULT`] when the object lists none.
+    pub grant_types: Vec<GrantType>,
 }
 
 impl Client {
@@ -45,6 +47,12 @@ impl Client {
             .as_deref()
             .filter(|name| !name.trim().is_empty())
             .unwrap_or(&self.id)
+    }
+
+    /// Whether the client may use `grant`.
+    #[must_use]
+    pub fn allows(&self, grant: GrantType) -> bool {
+        self.grant_types.contains(&grant)
     }
 }
 
@@ -1518,6 +1526,7 @@ mod tests {
             secret_hash: None,
             id_token_alg: zeabur_identity_keys::Algorithm::Es256,
             home_url: home_url.map(Into::into),
+            grant_types: GrantType::DEFAULT.to_vec(),
         }
     }
 

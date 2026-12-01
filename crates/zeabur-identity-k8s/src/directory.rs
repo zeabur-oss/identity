@@ -40,7 +40,7 @@ use kube::runtime::{WatchStreamExt as _, watcher};
 use kube::{Resource, ResourceExt as _};
 use serde::de::DeserializeOwned;
 use tokio::task::JoinHandle;
-use zeabur_identity_api::client::OAuthClient;
+use zeabur_identity_api::client::{GrantType, OAuthClient};
 use zeabur_identity_api::user::{AccountType as ApiAccountType, User as UserObject};
 use zeabur_identity_core::account::{AccountType, SETTINGS_CONFIG_MAP, Settings};
 use zeabur_identity_keys::Algorithm;
@@ -307,6 +307,9 @@ fn client(object: OAuthClient) -> Client {
         secret_hash: spec.secret_hash,
         id_token_alg: spec.id_token_signing_alg.unwrap_or(Algorithm::Es256),
         home_url: spec.home_url,
+        grant_types: spec
+            .grant_types
+            .unwrap_or_else(|| GrantType::DEFAULT.to_vec()),
     }
 }
 

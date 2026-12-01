@@ -36,6 +36,7 @@
 
 use axum::http::Uri;
 use serde::{Deserialize, Serialize};
+use zeabur_identity_api::client::GrantType;
 use zeabur_identity_core::clock::UnixTime;
 use zeabur_identity_store::Client;
 
@@ -141,6 +142,12 @@ pub fn validate(
 ) -> Result<AuthorizationRequest, Rejection> {
     let local = |d| Rejection::Local(OAuthError::new(ErrorCode::InvalidRequest, d));
     let client = client.ok_or_else(|| local("The client_id is missing or not registered."))?;
+    if !client.allows(GrantType::AuthorizationCode) {
+        return Err(Rejection::Local(OAuthError::new(
+            ErrorCode::UnauthorizedClient,
+            "This client does not use the authorization code grant.",
+        )));
+    }
     let redirect_uri = params
         .get("redirect_uri")
         .ok_or_else(|| local("The redirect_uri parameter is missing."))?;
@@ -342,6 +349,7 @@ mod tests {
 
     fn client(audiences: &[&str]) -> Client {
         Client {
+            grant_types: vec![GrantType::AuthorizationCode, GrantType::DeviceCode],
             id: "kubectl".into(),
             display_name: None,
             kind: ClientType::Public,
@@ -483,6 +491,16 @@ mod tests {
             redirected(validate(&token, Some(&c))),
             ErrorCode::UnsupportedResponseType
         );
+    }
+
+    #[test]
+    fn a_device_only_client_cannot_use_the_authorization_endpoint() {
+        let mut device = client(&[]);
+        device.grant_types = vec![GrantType::DeviceCode];
+        match validate(&params(""), Some(&device)) {
+            Err(Rejection::Local(error)) => assert_eq!(error.error, ErrorCode::UnauthorizedClient),
+            other => panic!("expected a local error, got {other:?}"),
+        }
     }
 
     #[test]
