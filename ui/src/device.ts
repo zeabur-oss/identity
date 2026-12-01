@@ -11,6 +11,12 @@ function show(ids: string[], shown: boolean): void {
   for (const id of ids) document.getElementById(id)?.toggleAttribute("hidden", !shown)
 }
 
+/** Points the language links at `fragment`, so switching language keeps the approval ticket. */
+function languageLinks(fragment: string): void {
+  for (const link of document.querySelectorAll<HTMLAnchorElement>("a[data-lang-link]"))
+    link.hash = fragment
+}
+
 function refused(reply: Reply): void {
   say("status", "")
   say("error", explain(reply, text))
@@ -66,6 +72,7 @@ async function decide(approval: string, approve: boolean): Promise<void> {
   write(document.getElementById("done-title"), text(`msg${outcome}Title`))
   write(document.getElementById("done-body"), text(`msg${outcome}Body`))
   show(["confirm", "confirm-header"], false)
+  languageLinks("")
   show(["done"], true)
   document.getElementById("done")?.focus()
 }
@@ -73,6 +80,7 @@ async function decide(approval: string, approve: boolean): Promise<void> {
 const approval = new URLSearchParams(window.location.hash.slice(1)).get("approval")
 if (form && approval) {
   history.replaceState(null, "", window.location.pathname)
+  languageLinks(new URLSearchParams({ approval }).toString())
   show(["device"], false)
   void once(() => confirm(approval))
 } else {
