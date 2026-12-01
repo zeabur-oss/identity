@@ -346,32 +346,18 @@ async fn setup_options() -> Response {
     problem(StatusCode::BAD_REQUEST, "setup-invalid", None)
 }
 
-#[derive(Deserialize)]
-struct UserCode {
-    user_code: String,
-}
-
-#[derive(Deserialize)]
-struct Decision {
-    approve: bool,
-}
-
 /// The code `WDJB-MJHT` belongs to a waiting device; any other is unknown. The preview has no
 /// sign-in, so it goes straight to the confirmation.
 async fn device_code(body: String) -> Response {
-    match serde_json::from_str::<UserCode>(&body) {
-        Ok(code) if code.user_code.eq_ignore_ascii_case("WDJB-MJHT") => {
-            ok(&json!({ "redirect_to": "/device#approval=preview" }))
-        }
-        _ => problem(StatusCode::BAD_REQUEST, "device-code-not-found", None),
+    if body.to_ascii_uppercase().contains("\"WDJB-MJHT\"") {
+        ok(&json!({ "redirect_to": "/device#approval=preview" }))
+    } else {
+        problem(StatusCode::BAD_REQUEST, "device-code-not-found", None)
     }
 }
 
 async fn device_decision(body: String) -> Response {
-    serde_json::from_str::<Decision>(&body).map_or_else(
-        |_| problem(StatusCode::BAD_REQUEST, "device-request-ended", None),
-        |decision| ok(&json!({ "approved": decision.approve })),
-    )
+    ok(&json!({ "approved": body.contains("\"approve\":true") }))
 }
 
 fn problem(status: StatusCode, kind: &str, weakness: Option<&str>) -> Response {
