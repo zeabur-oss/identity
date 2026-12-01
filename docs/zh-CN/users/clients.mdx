@@ -46,6 +46,7 @@ Zeabur Identity 会逐字匹配 Redirect URI。`zeabur-identityctl` 只接受浏
 | 选项 | 用途 |
 |---|---|
 | `--audience kubernetes` | 让客户端获取 kube-apiserver 接受的令牌。只有应用需要以登录者身份调用 Kubernetes API 时才加入。 |
+| `--grant-type device_code` | 让客户端用设备授权（RFC 8628）登录，适合没有浏览器的设备，例如远程机器上的 `kubectl`。客户端也要在浏览器中登录时，请同时加上 `--grant-type authorization_code`；没有它时，客户端不接受 `--redirect-uri`。详见[在远程机器上使用 kubectl](../get-started/quickstart.mdx#在远程机器上使用-kubectl)。 |
 | `--home-url` | 指定用户打开应用的地址，例如 `https://zeabur.example.com/`。只接受 `https://`，格式规则与 Redirect URI 相同。 |
 | `--id-token-signing-alg RS256` | 这个客户端的 ID 令牌改用 RS256 签名，不用 ES256。只有应用无法验证 ES256 时才加入。 |
 

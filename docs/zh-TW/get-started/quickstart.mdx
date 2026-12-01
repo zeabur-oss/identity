@@ -517,6 +517,38 @@ kubectl -n default delete configmap zeabur-identity-permission-check
 
 接著設定[備份與還原](../operations/backup-restore.mdx)、[升級與回滾](../operations/upgrade.mdx)，並[保留不經過 Zeabur Identity 的入口](../operations/emergency-access.mdx)。日常使用可從[管理使用者](../users/manage-users.mdx)開始，[加入 GitHub、Google 或自家的 OpenID 服務作為登入方式](../users/upstream-sign-in.mdx)，也能[註冊用戶端](../users/clients.mdx)，讓 Grafana 或 Argo CD 等應用程式使用 Zeabur Identity 登入。
 
+## 在遠端機器上使用 kubectl
+
+在沒有瀏覽器的機器上（例如透過 SSH 連線的伺服器），kubelogin 無法在 127.0.0.1 接收登入結果。這時請改用裝置授權：kubelogin 會顯示一個網址和一組代碼，你在任何裝置的瀏覽器開啟網址、登入並允許後，kubelogin 就會取得權杖。
+
+在伺服器上讓 `kubectl` 用戶端可以使用裝置授權。`client create` 會取代現有的用戶端，所以要列出所有選項：
+
+```sh
+zeabur-identityctl client create kubectl --type public \
+  --grant-type authorization_code --grant-type device_code \
+  --redirect-uri http://127.0.0.1:8000/ --audience kubernetes | kubectl apply -f -
+```
+
+在遠端機器上，照步驟 7 寫好 kubeconfig，並把 `args` 改成：
+
+```yaml
+      args:
+      - oidc-login
+      - get-token
+      - --oidc-issuer-url=https://identity.example.test
+      - --oidc-client-id=kubectl
+      - --oidc-use-access-token
+      - --grant-type=device-code
+```
+
+如果遠端機器不信任 mkcert 的 CA，請再加上 `--certificate-authority=`，指向 `rootCA.pem` 的副本。
+
+執行 `kubectl` 時，kubelogin 會顯示網址 `https://identity.example.test/device` 和一組代碼，例如 `WDJB-MJHT`。在電腦或手機開啟這個網址，輸入代碼並登入。確認頁面顯示 `kubectl`、`kubernetes` 和相同的代碼後，選擇「允許」。如果這次登入不是你開始的，請選擇「拒絕」。幾秒後 `kubectl` 就會繼續執行。
+
+- 代碼 10 分鐘後失效。再執行一次 `kubectl` 即可取得新的代碼。
+- 同一個位址輸入錯誤代碼 10 次後，頁面會在 10 分鐘內拒絕這個位址輸入的代碼。
+- 管理員帳號的登入方式和在瀏覽器登入時相同，權杖也會以相同方式更新。
+
 ## 遇到問題
 
 | 畫面或結果 | 接著處理 |

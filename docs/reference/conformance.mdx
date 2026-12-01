@@ -23,7 +23,7 @@ kube-apiserver finds the signing keys in the discovery document, then uses them 
 
 ## The sign-in flow
 
-The authorization code flow is the only flow, with several extra restrictions.
+Browsers use the authorization code flow, with several extra restrictions. A client registered for it can also use the device authorization grant, for devices without a browser.
 
 - PKCE is required, and only S256 is accepted[^pkce].
 - A redirect URI must match exactly. Only the port of a loopback address may differ. When an authorization request is wrong, the server shows an error page and never redirects to an address it cannot trust[^redirect].
@@ -32,6 +32,7 @@ The authorization code flow is the only flow, with several extra restrictions.
 - Authorization responses carry `iss`, which stops mix-up attacks[^iss].
 - Pushed authorization requests and token revocation are supported[^par].
 - Every authorization request asks for a new sign-in, because there is no SSO session. `max_age` and `prompt=login` are therefore always met[^core].
+- With the device authorization grant, the user enters the code on the sign-in page, signs in, sees the client, the audience and the code, and approves or denies. A device code issues tokens once. Each address can try 10 wrong codes per 10 minutes. Pending device sign-ins are kept in memory, so a restart ends them[^device].
 
 ## Ways to sign in
 
@@ -120,6 +121,7 @@ For the supply-chain and build requirements, such as no `unsafe`, OSI licenses o
 [^refresh]: RFC 6749 §6; RFC 9700 §2.2.2, §4.14.2.
 [^iss]: RFC 9207 §2.
 [^par]: RFC 9126 §2, §4; RFC 7009 §2.
+[^device]: RFC 8628 §3.1 to §3.5, §4, §5.1, §5.2, §5.4, §6.1.
 [^core]: OpenID Connect Core 1.0 §2, §3.1.2.1, §3.1.3.6, §5.3, §12.2, §15.1.
 [^webauthn]: W3C WebAuthn Level 3 §5.4.3, §5.4.4, §5.4.6, §7.1, §7.2. The page also tells the browser which passkeys are accepted, through the Signal API.
 [^totp]: RFC 6238 (SHA-1, 6 digits, 30-second steps, one step of drift); RFC 8176 §2 for `pwd`, `otp` and `mfa`.
