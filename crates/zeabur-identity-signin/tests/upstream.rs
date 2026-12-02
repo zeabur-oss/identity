@@ -517,6 +517,7 @@ mod tests {
         manager.reconcile().await.unwrap();
         let directory = MemoryDirectory::default();
         directory.put_client(Client {
+            grant_types: zeabur_identity_api::client::GrantType::DEFAULT.to_vec(),
             id: "kubectl".into(),
             display_name: None,
             kind: ClientType::Public,
@@ -547,6 +548,7 @@ mod tests {
             sealer: Sealer::ephemeral().unwrap(),
             used_codes: OneTimeIds::default(),
             used_request_uris: OneTimeIds::default(),
+            devices: zeabur_identity_oauth::device::DeviceGrants::default(),
         });
         let setup = MemorySetupStore::default();
         let dana = oauth.directory.user("dana").await.unwrap().unwrap();

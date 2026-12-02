@@ -36,9 +36,11 @@
 
 use axum::http::Uri;
 use serde::{Deserialize, Serialize};
+use zeabur_identity_api::client::GrantType;
 use zeabur_identity_core::clock::UnixTime;
 use zeabur_identity_store::Client;
 
+use super::device::PendingGrant;
 use super::error::{ErrorCode, OAuthError};
 use super::params::Params;
 use super::pkce;
@@ -123,6 +125,42 @@ fn loopback_match(registered: &str, requested: &str) -> bool {
         && !requested.contains('#')
 }
 
+/// The scopes of the `scope` parameter that this server understands, in request order, without
+/// duplicates. The others are ignored.
+#[must_use]
+pub fn scopes(params: &Params) -> Vec<String> {
+    let mut scopes: Vec<String> = Vec::new();
+    for scope in params.get("scope").unwrap_or_default().split(' ') {
+        if SUPPORTED_SCOPES.contains(&scope) && !scopes.iter().any(|s| s == scope) {
+            scopes.push(scope.to_owned());
+        }
+    }
+    scopes
+}
+
+/// The access-token audience: the RFC 8707 `resource` if sent, otherwise the client's only
+/// audience, otherwise the client ID.
+///
+/// # Errors
+///
+/// `invalid_target` when the resource is not one of the client's audiences, when several are
+/// sent, or when none is sent and the client has several (RFC 9068 §3).
+pub fn audience(params: &Params, client: &Client) -> Result<String, OAuthError> {
+    let target = |description| OAuthError::new(ErrorCode::InvalidTarget, description);
+    match (params.resources(), client.audiences.as_slice()) {
+        ([], []) => Ok(client.id.clone()),
+        ([], [only]) => Ok(only.clone()),
+        ([], _) => Err(target(
+            "This client has several audiences. Choose one with the resource parameter.",
+        )),
+        ([resource], allowed) if allowed.contains(resource) => Ok(resource.clone()),
+        ([_], _) => Err(target(
+            "This resource is not one of the client's audiences.",
+        )),
+        (..) => Err(target("Send one resource parameter, not several.")),
+    }
+}
+
 /// Validates an authorization request against its client.
 ///
 /// `client` is `None` when the `client_id` is unknown.
@@ -141,6 +179,12 @@ pub fn validate(
 ) -> Result<AuthorizationRequest, Rejection> {
     let local = |d| Rejection::Local(OAuthError::new(ErrorCode::InvalidRequest, d));
     let client = client.ok_or_else(|| local("The client_id is missing or not registered."))?;
+    if !client.allows(GrantType::AuthorizationCode) {
+        return Err(Rejection::Local(OAuthError::new(
+            ErrorCode::UnauthorizedClient,
+            "This client does not use the authorization code grant.",
+        )));
+    }
     let redirect_uri = params
         .get("redirect_uri")
         .ok_or_else(|| local("The redirect_uri parameter is missing."))?;
@@ -209,36 +253,9 @@ pub fn validate(
         ));
     }
 
-    let mut scopes: Vec<String> = Vec::new();
-    for scope in params.get("scope").unwrap_or_default().split(' ') {
-        if SUPPORTED_SCOPES.contains(&scope) && !scopes.iter().any(|s| s == scope) {
-            scopes.push(scope.to_owned());
-        }
-    }
-
-    let audience = match (params.resources(), client.audiences.as_slice()) {
-        ([], []) => client.id.clone(),
-        ([], [only]) => only.clone(),
-        ([], _) => {
-            return Err(reject(
-                ErrorCode::InvalidTarget,
-                "This client has several audiences. Choose one with the resource parameter.",
-            ));
-        }
-        ([resource], allowed) if allowed.contains(resource) => resource.clone(),
-        ([_], _) => {
-            return Err(reject(
-                ErrorCode::InvalidTarget,
-                "This resource is not one of the client's audiences.",
-            ));
-        }
-        (..) => {
-            return Err(reject(
-                ErrorCode::InvalidTarget,
-                "Send one resource parameter, not several.",
-            ));
-        }
-    };
+    let scopes = scopes(params);
+    let audience =
+        audience(params, client).map_err(|error| reject(error.error, error.error_description))?;
 
     let prompts: Vec<&str> = params
         .get("prompt")
@@ -288,15 +305,45 @@ pub fn validate(
 /// A pending sign-in, sealed into the flow cookie.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flow {
-    /// The validated request.
-    pub request: AuthorizationRequest,
+    /// What the sign-in is for.
+    pub pending: Pending,
     /// When the flow expires.
     pub expires_at: UnixTime,
 }
 
+/// What a sign-in is for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pending {
+    /// An authorization request: the sign-in ends with a code for the client.
+    Code(AuthorizationRequest),
+    /// A device grant whose `user_code` the user entered: the sign-in ends with the user's
+    /// approval or denial (RFC 8628 §3.3).
+    Device(PendingGrant),
+}
+
+impl Flow {
+    /// The client the user signs in to.
+    #[must_use]
+    pub fn client_id(&self) -> &str {
+        match &self.pending {
+            Pending::Code(request) => &request.client_id,
+            Pending::Device(grant) => &grant.request.client_id,
+        }
+    }
+
+    /// OIDC `login_hint`. A device authorization request has none.
+    #[must_use]
+    pub fn login_hint(&self) -> Option<&str> {
+        match &self.pending {
+            Pending::Code(request) => request.login_hint.as_deref(),
+            Pending::Device(_) => None,
+        }
+    }
+}
+
 /// The authenticated user, as established by a sign-in method (a passkey or an upstream
 /// account).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Authentication {
     /// `User` object name.
     pub user: String,
@@ -342,6 +389,7 @@ mod tests {
 
     fn client(audiences: &[&str]) -> Client {
         Client {
+            grant_types: vec![GrantType::AuthorizationCode, GrantType::DeviceCode],
             id: "kubectl".into(),
             display_name: None,
             kind: ClientType::Public,
@@ -483,6 +531,16 @@ mod tests {
             redirected(validate(&token, Some(&c))),
             ErrorCode::UnsupportedResponseType
         );
+    }
+
+    #[test]
+    fn a_device_only_client_cannot_use_the_authorization_endpoint() {
+        let mut device = client(&[]);
+        device.grant_types = vec![GrantType::DeviceCode];
+        match validate(&params(""), Some(&device)) {
+            Err(Rejection::Local(error)) => assert_eq!(error.error, ErrorCode::UnauthorizedClient),
+            other => panic!("expected a local error, got {other:?}"),
+        }
     }
 
     #[test]

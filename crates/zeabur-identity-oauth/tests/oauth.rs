@@ -20,7 +20,7 @@ mod tests {
     use tokio::sync::Barrier;
     use tower::ServiceExt as _;
     use tracing::instrument::WithSubscriber as _;
-    use zeabur_identity_api::client::ClientType;
+    use zeabur_identity_api::client::{ClientType, GrantType};
     use zeabur_identity_api::{ADMIN_GROUP, token_hash};
     use zeabur_identity_core::account::{AccountType, AdminSignIn, Settings, Teams};
     use zeabur_identity_core::clock::{Clock, UnixTime};
@@ -31,6 +31,8 @@ mod tests {
     use zeabur_identity_keys::rotation::RotationPolicy;
     use zeabur_identity_keys::store::MemoryKeyStore;
     use zeabur_identity_oauth::authorize::Authentication;
+    use zeabur_identity_oauth::device::NotPending;
+    use zeabur_identity_oauth::device_flow::{self, Begin};
     use zeabur_identity_oauth::endpoints::{FLOW_COOKIE, complete_authorization, router};
     use zeabur_identity_oauth::{AuthorizationServer, Lifetimes, OneTimeIds};
     use zeabur_identity_store::{
@@ -145,6 +147,7 @@ mod tests {
 
         let directory = MemoryDirectory::default();
         directory.put_client(Client {
+            grant_types: vec![GrantType::AuthorizationCode, GrantType::DeviceCode],
             id: "kubectl".into(),
             display_name: None,
             kind: ClientType::Public,
@@ -155,6 +158,7 @@ mod tests {
             home_url: None,
         });
         directory.put_client(Client {
+            grant_types: vec![GrantType::AuthorizationCode, GrantType::DeviceCode],
             id: "web".into(),
             display_name: Some("Web".into()),
             kind: ClientType::Confidential,
@@ -189,6 +193,7 @@ mod tests {
             sealer: Sealer::ephemeral().unwrap(),
             used_codes: OneTimeIds::default(),
             used_request_uris: OneTimeIds::default(),
+            devices: zeabur_identity_oauth::device::DeviceGrants::default(),
         });
         let capture = Capture::new();
         let dispatch = capture.dispatch();
@@ -2050,7 +2055,10 @@ mod tests {
         assert_eq!(reply.error(), "unsupported_grant_type");
         assert_eq!(
             reply.json::<ErrorBody>().error_description.as_deref(),
-            Some("This grant_type is not supported. Use authorization_code or refresh_token.")
+            Some(
+                "This grant_type is not supported. Use authorization_code, refresh_token or \
+                 urn:ietf:params:oauth:grant-type:device_code."
+            )
         );
         let reply = post(
             &h.app,
@@ -2095,5 +2103,408 @@ mod tests {
         assert!(!events[3].fields.contains_key("client"));
         assert!(!events[4].fields.contains_key("client"));
         assert_no_secrets(&h, &["password", "duplicate-form-code-sentinel"]);
+    }
+
+    /// RFC 8628 §3.2.
+    #[derive(Debug, Deserialize)]
+    struct DeviceAuthorization {
+        device_code: String,
+        user_code: String,
+        verification_uri: String,
+        verification_uri_complete: String,
+        expires_in: u64,
+        interval: u64,
+    }
+
+    const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+    async fn device_authorization(h: &Harness, form: &[(&str, &str)]) -> Reply {
+        post(&h.app, "/device_authorization", form, None).await
+    }
+
+    async fn start_device(h: &Harness) -> DeviceAuthorization {
+        let reply =
+            device_authorization(h, &[("client_id", "kubectl"), ("scope", "openid groups")]).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store");
+        reply.json()
+    }
+
+    async fn poll(h: &Harness, client: &str, device_code: &str) -> Reply {
+        post(
+            &h.app,
+            "/token",
+            &[
+                ("grant_type", DEVICE_GRANT),
+                ("device_code", device_code),
+                ("client_id", client),
+            ],
+            None,
+        )
+        .await
+    }
+
+    fn passkey_auth(h: &Harness, user: &str, amr: &[&str]) -> Authentication {
+        Authentication {
+            user: user.into(),
+            subject: format!("uid-{user}"),
+            auth_time: h.clock.now(),
+            amr: amr.iter().map(|m| (*m).to_owned()).collect(),
+            credential: None,
+            user_verified: true,
+            device_bound: false,
+        }
+    }
+
+    /// Enters `user_code` on the verification page and signs in as `auth`. Returns the approval
+    /// ticket from the page's fragment.
+    fn sign_in_for_device(h: &Harness, user_code: &str, auth: Authentication) -> String {
+        let Begin::SignIn { sealed_flow, .. } =
+            device_flow::begin(&h.server, user_code, None).unwrap()
+        else {
+            panic!("the user code was not found");
+        };
+        let location = complete_authorization(&h.server, &sealed_flow, auth).unwrap();
+        location
+            .strip_prefix("/device#approval=")
+            .expect("the ticket goes in the fragment")
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn the_device_grant_issues_tokens_once_after_approval() {
+        let h = harness().await;
+        let device = start_device(&h).await;
+        assert_eq!(device.verification_uri, format!("{ISSUER}/device"));
+        assert_eq!(
+            device.verification_uri_complete,
+            format!("{ISSUER}/device?user_code={}", device.user_code)
+        );
+        assert_eq!(device.expires_in, Lifetimes::DEFAULT.device.as_secs());
+        assert_eq!(device.interval, 5);
+
+        let reply = poll(&h, "kubectl", &device.device_code).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.error(), "authorization_pending");
+        assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store");
+
+        // §6.1: the user may type the code in lower case and without the dash.
+        let typed = device.user_code.replace('-', "").to_lowercase();
+        let ticket = sign_in_for_device(&h, &typed, passkey_auth(&h, "alice", PASSKEY));
+        let (approval, grant) = device_flow::open(&h.server, &ticket).unwrap();
+        assert_eq!(approval.authentication.user, "alice");
+        assert_eq!(grant.request.client_id, "kubectl");
+        assert_eq!(grant.request.audience, "kubernetes");
+        assert_eq!(grant.user_code, device.user_code);
+        device_flow::decide(&h.server, &ticket, true).unwrap();
+        assert_eq!(
+            device_flow::decide(&h.server, &ticket, false),
+            Err(NotPending),
+            "only the first decision counts"
+        );
+
+        h.clock.advance(5);
+        let tokens = tokens_of(&poll(&h, "kubectl", &device.device_code).await);
+        let (_, claims) = verify(&h, &tokens.access_token, "kubernetes");
+        assert_eq!(claims.sub, "uid-alice");
+        assert_eq!(claims.client_id.as_deref(), Some("kubectl"));
+        assert_eq!(tokens.scope.as_deref(), Some("openid groups"));
+        let id_token = tokens.id_token.as_deref().unwrap();
+        assert_eq!(verify(&h, id_token, "kubectl").1.nonce, None);
+        assert_eq!(
+            tokens.expires_in,
+            Lifetimes::DEFAULT.access_token.as_secs(),
+            "the lifetimes of the authorization code flow"
+        );
+        tokens_of(&refresh(&h, refresh_token(&tokens)).await);
+
+        h.clock.advance(5);
+        assert_eq!(
+            poll(&h, "kubectl", &device.device_code).await.error(),
+            "invalid_grant",
+            "a device code is redeemed once"
+        );
+        assert!(device_flow::open(&h.server, &ticket).is_none());
+        let events = audit_outcomes(&h, "oauth.device_code", &["success", "failure"]);
+        assert_eq!(events[0].field("user"), Some("alice"));
+        assert_eq!(events[1].field("reason"), Some("invalid_grant"));
+        assert_no_secrets(&h, &[&device.device_code, &ticket]);
+    }
+
+    #[tokio::test]
+    async fn the_device_grant_reports_denial_and_expiry() {
+        let h = harness().await;
+        let denied = start_device(&h).await;
+        let ticket = sign_in_for_device(&h, &denied.user_code, passkey_auth(&h, "alice", PASSKEY));
+        device_flow::decide(&h.server, &ticket, false).unwrap();
+        assert_eq!(
+            poll(&h, "kubectl", &denied.device_code).await.error(),
+            "access_denied"
+        );
+        h.clock.advance(5);
+        assert_eq!(
+            poll(&h, "kubectl", &denied.device_code).await.error(),
+            "invalid_grant"
+        );
+
+        let expired = start_device(&h).await;
+        let ticket = sign_in_for_device(&h, &expired.user_code, passkey_auth(&h, "alice", PASSKEY));
+        h.clock.advance(expired.expires_in);
+        assert!(
+            device_flow::open(&h.server, &ticket).is_none(),
+            "an expired grant is not shown"
+        );
+        assert_eq!(
+            device_flow::decide(&h.server, &ticket, true),
+            Err(NotPending),
+            "an expired grant cannot be approved"
+        );
+        assert_eq!(
+            device_flow::begin(&h.server, &expired.user_code, None).unwrap(),
+            Begin::NotFound
+        );
+        assert_eq!(
+            poll(&h, "kubectl", &expired.device_code).await.error(),
+            "expired_token"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_device_code_is_bound_to_its_client() {
+        let h = harness().await;
+        let device = start_device(&h).await;
+        let ticket = sign_in_for_device(&h, &device.user_code, passkey_auth(&h, "alice", PASSKEY));
+        device_flow::decide(&h.server, &ticket, true).unwrap();
+        let reply = post(
+            &h.app,
+            "/token",
+            &[
+                ("grant_type", DEVICE_GRANT),
+                ("device_code", &device.device_code),
+            ],
+            Some(("web", WEB_SECRET)),
+        )
+        .await;
+        assert_eq!(reply.error(), "invalid_grant");
+        assert_eq!(
+            poll(&h, "kubectl", &device.device_code).await.status,
+            StatusCode::OK,
+            "another client's attempt neither redeemed nor burnt the code"
+        );
+    }
+
+    #[tokio::test]
+    async fn polling_too_fast_slows_the_client_down() {
+        let h = harness().await;
+        let device = start_device(&h).await;
+        assert_eq!(
+            poll(&h, "kubectl", &device.device_code).await.error(),
+            "authorization_pending"
+        );
+        h.clock.advance(1);
+        assert_eq!(
+            poll(&h, "kubectl", &device.device_code).await.error(),
+            "slow_down"
+        );
+        // RFC 8628 §3.5: the interval is now 10 seconds.
+        h.clock.advance(5);
+        assert_eq!(
+            poll(&h, "kubectl", &device.device_code).await.error(),
+            "slow_down"
+        );
+        h.clock.advance(15);
+        assert_eq!(
+            poll(&h, "kubectl", &device.device_code).await.error(),
+            "authorization_pending"
+        );
+        assert!(
+            h.capture
+                .records()
+                .iter()
+                .all(|record| record.field("event") != Some("oauth.device_code")),
+            "waiting is not audited as a failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_polls_redeem_an_approval_once() {
+        let h = harness().await;
+        let device = start_device(&h).await;
+        let ticket = sign_in_for_device(&h, &device.user_code, passkey_auth(&h, "alice", PASSKEY));
+        device_flow::decide(&h.server, &ticket, true).unwrap();
+        let barrier = Arc::new(Barrier::new(64));
+        let tasks: Vec<_> = (0..64)
+            .map(|_| {
+                let app = h.app.clone();
+                let code = device.device_code.clone();
+                let barrier = Arc::clone(&barrier);
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    post(
+                        &app,
+                        "/token",
+                        &[
+                            ("grant_type", DEVICE_GRANT),
+                            ("device_code", &code),
+                            ("client_id", "kubectl"),
+                        ],
+                        None,
+                    )
+                    .await
+                    .status
+                })
+            })
+            .collect();
+        let mut issued = 0;
+        for task in tasks {
+            if task.await.unwrap() == StatusCode::OK {
+                issued += 1;
+            }
+        }
+        assert_eq!(issued, 1);
+        assert_eq!(
+            h.server
+                .grants
+                .list(&stored_user(&h, "alice").await)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn guessing_user_codes_is_held_after_ten_misses() {
+        let h = harness().await;
+        let device = start_device(&h).await;
+        let ip = Some("192.0.2.7".parse().unwrap());
+        for _ in 0..10 {
+            assert_eq!(
+                device_flow::begin(&h.server, "BBBB-BBBB", ip).unwrap(),
+                Begin::NotFound
+            );
+        }
+        assert_eq!(
+            device_flow::begin(&h.server, &device.user_code, ip).unwrap(),
+            Begin::Held,
+            "not even the right code is looked up"
+        );
+        assert!(matches!(
+            device_flow::begin(
+                &h.server,
+                &device.user_code,
+                Some("192.0.2.8".parse().unwrap())
+            )
+            .unwrap(),
+            Begin::SignIn { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_admin_approval_follows_the_admin_sign_in_level() {
+        let h = harness().await;
+        let device = start_device(&h).await;
+        let ticket = sign_in_for_device(&h, &device.user_code, passkey_auth(&h, "carol", &["pwd"]));
+        device_flow::decide(&h.server, &ticket, true).unwrap();
+        assert_eq!(
+            poll(&h, "kubectl", &device.device_code).await.error(),
+            "invalid_grant"
+        );
+        let events = audit_outcomes(&h, "oauth.account_policy", &["failure"]);
+        assert_eq!(events[0].field("reason"), Some("TwoFactor"));
+    }
+
+    #[tokio::test]
+    async fn only_registered_clients_use_the_device_grant() {
+        let h = harness().await;
+        h.server.directory.put_client(Client {
+            grant_types: vec![GrantType::AuthorizationCode],
+            id: "browser-only".into(),
+            display_name: None,
+            kind: ClientType::Public,
+            redirect_uris: vec![KUBECTL_REDIRECT.into()],
+            audiences: vec![],
+            secret_hash: None,
+            id_token_alg: Algorithm::Es256,
+            home_url: None,
+        });
+        let reply = device_authorization(&h, &[("client_id", "browser-only")]).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.error(), "unauthorized_client");
+        let device = start_device(&h).await;
+        assert_eq!(
+            poll(&h, "browser-only", &device.device_code).await.error(),
+            "unauthorized_client"
+        );
+        assert_eq!(
+            device_authorization(&h, &[("client_id", "nobody")])
+                .await
+                .error(),
+            "invalid_client"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_device_authorization_endpoint_validates_its_request() {
+        let h = harness().await;
+        let reply = device_authorization(
+            &h,
+            &[
+                ("client_id", "kubectl"),
+                ("resource", "https://elsewhere.example"),
+            ],
+        )
+        .await;
+        assert_eq!(reply.error(), "invalid_target");
+        let reply = device_authorization(
+            &h,
+            &[
+                ("client_id", "kubectl"),
+                ("scope", "openid"),
+                ("scope", "groups"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            reply.error(),
+            "invalid_request",
+            "RFC 8628 §3.1: no repeats"
+        );
+        let reply = send(
+            &h.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/device_authorization")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"client_id":"kubectl"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(reply.error(), "invalid_request");
+        let reply = device_authorization(
+            &h,
+            &[
+                ("client_id", "kubectl"),
+                ("scope", "openid unknown"),
+                ("extra", "ignored"),
+            ],
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "unknown values are ignored");
+        let reply = poll(&h, "kubectl", "not-a-device-code").await;
+        assert_eq!(reply.error(), "invalid_grant");
+        let reply = post(
+            &h.app,
+            "/token",
+            &[("grant_type", DEVICE_GRANT), ("client_id", "kubectl")],
+            None,
+        )
+        .await;
+        assert_eq!(reply.error(), "invalid_request");
     }
 }

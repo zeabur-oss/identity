@@ -909,6 +909,7 @@ mod tests {
                     &OAuthClient::new(
                         client_id,
                         OAuthClientSpec {
+                            grant_types: None,
                             display_name: None,
                             kind: ClientType::Public,
                             redirect_uris: vec![REDIRECT.into()],
@@ -1640,6 +1641,7 @@ mod tests {
                 &OAuthClient::new(
                     "kubectl",
                     OAuthClientSpec {
+                        grant_types: None,
                         display_name: None,
                         kind: ClientType::Public,
                         redirect_uris: vec![REDIRECT.into()],

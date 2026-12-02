@@ -27,8 +27,8 @@ use axum::body::Bytes;
 use serde::Serialize;
 use zeabur_identity_core::config::BaseUrl;
 pub use zeabur_identity_core::protocol::{
-    AUTHORIZATION_PATH, JWKS_PATH, OAUTH_METADATA_PATH, OPENID_CONFIGURATION_PATH, PAR_PATH,
-    REVOCATION_PATH, TOKEN_PATH, USERINFO_PATH,
+    AUTHORIZATION_PATH, DEVICE_AUTHORIZATION_PATH, DEVICE_PATH, JWKS_PATH, OAUTH_METADATA_PATH,
+    OPENID_CONFIGURATION_PATH, PAR_PATH, REVOCATION_PATH, TOKEN_PATH, USERINFO_PATH,
 };
 use zeabur_identity_keys::Algorithm;
 
@@ -44,10 +44,11 @@ pub struct ProviderMetadata {
     jwks_uri: String,
     pushed_authorization_request_endpoint: String,
     revocation_endpoint: String,
+    device_authorization_endpoint: String,
     scopes_supported: Vec<&'static str>,
     response_types_supported: &'static [&'static str],
     response_modes_supported: &'static [&'static str],
-    grant_types_supported: [&'static str; 2],
+    grant_types_supported: [&'static str; 3],
     subject_types_supported: &'static [&'static str],
     id_token_signing_alg_values_supported: [&'static str; 2],
     request_uri_parameter_supported: bool,
@@ -73,6 +74,7 @@ impl ProviderMetadata {
             jwks_uri: jwks_base.join(JWKS_PATH),
             pushed_authorization_request_endpoint: issuer.join(PAR_PATH),
             revocation_endpoint: issuer.join(REVOCATION_PATH),
+            device_authorization_endpoint: issuer.join(DEVICE_AUTHORIZATION_PATH),
             scopes_supported: crate::authorize::SUPPORTED_SCOPES.to_vec(),
             response_types_supported: &["code"],
             response_modes_supported: &["query"],
@@ -146,6 +148,7 @@ mod tests {
         scopes_supported: Vec<String>,
         response_modes_supported: Vec<String>,
         grant_types_supported: Vec<String>,
+        device_authorization_endpoint: String,
         code_challenge_methods_supported: Vec<String>,
         request_uri_parameter_supported: bool,
         authorization_response_iss_parameter_supported: bool,
@@ -168,6 +171,11 @@ mod tests {
             issuer().join(AUTHORIZATION_PATH)
         );
         assert_eq!(doc.token_endpoint, issuer().join(TOKEN_PATH));
+        // RFC 8628 §4.
+        assert_eq!(
+            doc.device_authorization_endpoint,
+            "https://login.example.com/device_authorization"
+        );
         assert_eq!(doc.subject_types_supported, ["public"]);
         // Discovery §4.3 / RFC 8414 §3.3: identical to the issuer identifier.
         assert_eq!(doc.issuer, "https://login.example.com");
@@ -192,7 +200,11 @@ mod tests {
         assert_eq!(doc.response_modes_supported, ["query"]);
         assert_eq!(
             doc.grant_types_supported,
-            ["authorization_code", "refresh_token"]
+            [
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:device_code"
+            ]
         );
         assert_eq!(doc.code_challenge_methods_supported, ["S256"]);
         assert!(doc.authorization_response_iss_parameter_supported);

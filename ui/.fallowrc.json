@@ -6,6 +6,7 @@
     "src/login.ts",
     "src/setup.ts",
     "src/account.ts",
+    "src/device.ts",
     "styles/app.css",
     "scripts/manifest.ts",
     "lint/no-unsound-cast.js"
@@ -14,7 +15,10 @@
   // another page.
   "boundaries": {
     "zones": [
-      { "name": "pages", "patterns": ["src/login.ts", "src/setup.ts", "src/account.ts"] },
+      {
+        "name": "pages",
+        "patterns": ["src/login.ts", "src/setup.ts", "src/account.ts", "src/device.ts"]
+      },
       { "name": "webauthn", "patterns": ["src/webauthn.ts"] },
       { "name": "password", "patterns": ["src/password.ts"] },
       { "name": "totp", "patterns": ["src/totp.ts"] },

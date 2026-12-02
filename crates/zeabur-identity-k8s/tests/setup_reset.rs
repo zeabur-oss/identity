@@ -20,7 +20,7 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
-    use zeabur_identity_api::client::ClientType;
+    use zeabur_identity_api::client::{ClientType, GrantType};
     use zeabur_identity_api::credential::{Credential, CredentialKind, CredentialSpec, Passkey};
     use zeabur_identity_api::grant::{Grant, GrantSpec};
     use zeabur_identity_api::user::{AccountType as UserAccountType, User as UserObject, UserSpec};
@@ -217,6 +217,7 @@ mod tests {
     async fn oauth_app(client: kube::Client, issuer: BaseUrl) -> Router {
         let directory = MemoryDirectory::default();
         directory.put_client(Client {
+            grant_types: GrantType::DEFAULT.to_vec(),
             id: "kubectl".into(),
             display_name: None,
             kind: ClientType::Public,
@@ -251,6 +252,7 @@ mod tests {
             sealer: Sealer::ephemeral().unwrap(),
             used_codes: OneTimeIds::default(),
             used_request_uris: OneTimeIds::default(),
+            devices: zeabur_identity_oauth::device::DeviceGrants::default(),
         }))
     }
 

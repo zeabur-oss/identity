@@ -13,7 +13,8 @@ use serde::Deserialize;
 use serde_json::json;
 use zeabur_identity_ui::pages::{
     AccountView, AppLink, ErrorReason, LinkedRow, PasskeyRow, PasswordView, ProviderButton,
-    SessionRow, Storage, account_page, error_page, login_page, notice_page, page_lang, setup_page,
+    SessionRow, Storage, account_page, device_page, error_page, login_page, notice_page, page_lang,
+    setup_page,
 };
 
 const GITHUB: ProviderButton<'static> = ProviderButton {
@@ -157,6 +158,9 @@ async fn index() -> Html<String> {
         "/setup",
         "/setup/many",
         "/setup#token=preview",
+        "/device",
+        "/device?user_code=WDJB-MJHT",
+        "/device#approval=preview",
         "/linked",
         "/account",
         "/account/one",
@@ -340,6 +344,20 @@ async fn login_options() -> Response {
 
 async fn setup_options() -> Response {
     problem(StatusCode::BAD_REQUEST, "setup-invalid", None)
+}
+
+/// The code `WDJB-MJHT` belongs to a waiting device; any other is unknown. The preview has no
+/// sign-in, so it goes straight to the confirmation.
+async fn device_code(body: String) -> Response {
+    if body.to_ascii_uppercase().contains("\"WDJB-MJHT\"") {
+        ok(&json!({ "redirect_to": "/device#approval=preview" }))
+    } else {
+        problem(StatusCode::BAD_REQUEST, "device-code-not-found", None)
+    }
+}
+
+async fn device_decision(body: String) -> Response {
+    ok(&json!({ "approved": body.contains("\"approve\":true") }))
 }
 
 fn problem(status: StatusCode, kind: &str, weakness: Option<&str>) -> Response {
@@ -553,6 +571,30 @@ async fn main() -> std::io::Result<()> {
         )
         .route("/account/authenticator", put(account_codes))
         .route("/account/recovery-codes", post(account_codes))
+        .route(
+            "/device",
+            get(|RawQuery(q): RawQuery, h: HeaderMap| async move {
+                let code = q
+                    .as_deref()
+                    .and_then(|q| q.strip_prefix("user_code="))
+                    .unwrap_or_default()
+                    .to_owned();
+                device_page(lang(q.as_deref(), &h), &code)
+            }),
+        )
+        .route("/device/code", post(device_code))
+        .route(
+            "/device/approval",
+            post(|| async {
+                ok(&json!({
+                    "client": "kubectl",
+                    "audience": "kubernetes",
+                    "user_code": "WDJB-MJHT",
+                    "username": "alice",
+                }))
+            }),
+        )
+        .route("/device/decision", post(device_decision))
         .route(
             "/linked",
             get(|RawQuery(q): RawQuery, h: HeaderMap| async move {

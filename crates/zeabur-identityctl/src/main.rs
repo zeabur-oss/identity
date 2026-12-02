@@ -12,8 +12,8 @@ use zeabur_identity_core::clock::Clock as _;
 use zeabur_identity_core::config::{ConfigError, duration};
 
 use crate::cli::{
-    AccountTypeArg, AccountTypeArgs, Cli, ClientCommand, ClientCreateArgs, ClientKind,
-    ClientOutput, Command, InviteArgs, KubeConfigArgs, SetupLinkArgs, SigningAlg,
+    AccountTypeArg, AccountTypeArgs, Cli, ClientCommand, ClientCreateArgs, ClientGrantType,
+    ClientKind, ClientOutput, Command, InviteArgs, KubeConfigArgs, SetupLinkArgs, SigningAlg,
 };
 
 #[tokio::main]
@@ -61,7 +61,7 @@ struct Resources {
 
 fn client_create(args: ClientCreateArgs) -> ExitCode {
     use kube::ResourceExt as _;
-    use zeabur_identity_api::client::{ClientRegistration, ClientType};
+    use zeabur_identity_api::client::{ClientRegistration, ClientType, GrantType};
     let new = zeabur_identity_k8s::clients::NewClient {
         kind: match args.kind {
             ClientKind::Public => ClientType::Public,
@@ -71,6 +71,14 @@ fn client_create(args: ClientCreateArgs) -> ExitCode {
             SigningAlg::Es256 => zeabur_identity_keys::Algorithm::Es256,
             SigningAlg::Rs256 => zeabur_identity_keys::Algorithm::Rs256,
         }),
+        grant_types: args
+            .grant_types
+            .iter()
+            .map(|grant| match grant {
+                ClientGrantType::AuthorizationCode => GrantType::AuthorizationCode,
+                ClientGrantType::DeviceCode => GrantType::DeviceCode,
+            })
+            .collect(),
         client_id: args.client_id,
         display_name: args.display_name,
         redirect_uris: args.redirect_uris,

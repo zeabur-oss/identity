@@ -305,6 +305,28 @@ pub fn setup_page(
     render(StatusCode::OK, &page)
 }
 
+#[derive(Template)]
+#[template(path = "device.html")]
+struct DevicePage<'a> {
+    lang: Lang,
+    langs: &'static [Lang],
+    m: &'static Messages,
+    user_code: &'a str,
+}
+
+/// Renders the verification page of the device authorization grant (RFC 8628 §3.3), with
+/// `user_code` in the code field (§3.3.1: the user confirms it before going on).
+#[must_use]
+pub fn device_page(lang: Lang, user_code: &str) -> Response {
+    let page = DevicePage {
+        lang,
+        langs: &Lang::ALL,
+        m: lang.messages(),
+        user_code,
+    };
+    render(StatusCode::OK, &page)
+}
+
 /// How a passkey is kept, from its backup flags (WebAuthn BE and BS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Storage {
@@ -555,6 +577,7 @@ mod tests {
             ("login", include_str!("../templates/login.html")),
             ("account", include_str!("../templates/account.html")),
             ("setup", include_str!("../templates/setup.html")),
+            ("device", include_str!("../templates/device.html")),
         ] {
             let forms: Vec<&str> = template
                 .split("<form")

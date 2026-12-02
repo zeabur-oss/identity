@@ -46,6 +46,7 @@ Add other options as needed:
 | Option | Purpose |
 |---|---|
 | `--audience kubernetes` | Let the client obtain tokens that kube-apiserver accepts. Add this only when the application needs to call the Kubernetes API as the signed-in user. |
+| `--grant-type device_code` | Let the client sign in with the device authorization grant (RFC 8628), for devices without a browser such as `kubectl` on a remote machine. Add `--grant-type authorization_code` too when the client also signs in in a browser; without it, the client takes no `--redirect-uri`. See [Use kubectl on a remote machine](../get-started/quickstart.mdx#use-kubectl-on-a-remote-machine). |
 | `--home-url` | Specify the address users open to access the application, such as `https://zeabur.example.com/`. Only `https://` is accepted, with the same format rules as redirect URIs. |
 | `--id-token-signing-alg RS256` | Sign this client's ID tokens with RS256 instead of ES256. Add this only when the application can't verify ES256. |
 

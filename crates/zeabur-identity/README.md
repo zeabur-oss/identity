@@ -121,6 +121,10 @@ How to read them:
   if the credential ID belongs to someone; so does a disabled user's rejected attempt. During
   enrolment with a one-time link, `user` can appear without `subject`.
 - **Replay and wrong-client events** report the detection, not that the token was then revoked.
+- **Device sign-ins** (RFC 8628) log `oauth.device_authorization` when a device starts one,
+  `oauth.device_user_code` with `failure` for a wrong or held code on the verification page,
+  `oauth.device_decision` when the signed-in user approves or denies, and `oauth.device_code`
+  when the device redeems the approval. Polls that are still pending are not logged.
 
 To list successful fresh sign-ins:
 

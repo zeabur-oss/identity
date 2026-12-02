@@ -517,6 +517,38 @@ kubectl -n default delete configmap zeabur-identity-permission-check
 
 Next, configure [Backup and restore](../operations/backup-restore.mdx), [Upgrade and rollback](../operations/upgrade.mdx), and [Keep an access path that bypasses Zeabur Identity](../operations/emergency-access.mdx). For daily use, start with [Manage users](../users/manage-users.mdx), [add GitHub, Google or your own OpenID provider as a sign-in](../users/upstream-sign-in.mdx), or [register clients](../users/clients.mdx) so applications such as Grafana or Argo CD can use Zeabur Identity for sign-in.
 
+## Use kubectl on a remote machine
+
+On a machine without a browser, such as a server you reach over SSH, kubelogin can't receive the sign-in result on 127.0.0.1. Use the device authorization grant instead. kubelogin shows an address and a code. You open the address in a browser on any device, sign in, and approve, and kubelogin then gets the tokens.
+
+On the server, let the `kubectl` client use the device authorization grant. `client create` replaces the existing client, so include every option:
+
+```sh
+zeabur-identityctl client create kubectl --type public \
+  --grant-type authorization_code --grant-type device_code \
+  --redirect-uri http://127.0.0.1:8000/ --audience kubernetes | kubectl apply -f -
+```
+
+On the remote machine, write the kubeconfig as in step 7, with these `args`:
+
+```yaml
+      args:
+      - oidc-login
+      - get-token
+      - --oidc-issuer-url=https://identity.example.test
+      - --oidc-client-id=kubectl
+      - --oidc-use-access-token
+      - --grant-type=device-code
+```
+
+If the remote machine doesn't trust mkcert's CA, also add `--certificate-authority=` with the path to a copy of `rootCA.pem`.
+
+When you run `kubectl`, kubelogin shows the address `https://identity.example.test/device` and a code such as `WDJB-MJHT`. Open the address on your computer or phone, enter the code, and sign in. Check that the page shows `kubectl`, `kubernetes`, and the same code, then select **Approve**. If you didn't start this sign-in, select **Deny**. `kubectl` continues a few seconds later.
+
+- The code expires after 10 minutes. Run `kubectl` again for a new one.
+- After 10 wrong codes from one address, the page refuses codes from that address for 10 minutes.
+- Admin accounts sign in with the same methods as in the browser, and tokens renew in the same way.
+
 ## Troubleshooting
 
 | Symptom or result | What to do next |

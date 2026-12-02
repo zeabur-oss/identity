@@ -302,6 +302,7 @@ async fn run<S: KeyStore, B: Backend<Clock = SystemClock>>(
         sealer: Sealer::ephemeral().map_err(|_crypto| ServeError::Crypto)?,
         used_codes: OneTimeIds::default(),
         used_request_uris: OneTimeIds::default(),
+        devices: zeabur_identity_oauth::device::DeviceGrants::default(),
     });
     let sign_in = Arc::new(SignIn::<B> {
         oauth: Arc::clone(&server),
