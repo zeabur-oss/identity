@@ -2,6 +2,28 @@
 
 All notable changes to Zeabur Identity. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (docs/internal/releasing.md).
 
+## 0.3.6 (2026-12-02)
+
+### Features
+
+#### Add a password, replace the authenticator app and get new recovery codes on the account page
+
+A user with a passkey and no password can add a password on the account page after a passkey confirmation. An admin who needs an authenticator app sets one up in the same step and gets recovery codes. An admin with a password can replace the authenticator app or get new recovery codes there, confirmed with a passkey or with the password and a code. The old app and the old codes stop working, and the user's other sessions end after each change. Admins no longer need a setup link with `--reset` for these cases.
+
+#### Use resource routes for the account page and type its requests
+
+The account page now changes a credential or session with the HTTP method that fits it. `PATCH /account/passkeys/{name}` renames a passkey. `DELETE` on `/account/passkeys/{name}`, `/account/links/{name}` and `/account/sessions/{name}` removes one. `DELETE /account/sessions` ends every other session, and `DELETE /account/session` signs out. `POST`, `PUT` and `DELETE /account/password` add, change and remove the password, and `PUT /account/authenticator` replaces the authenticator app. The old paths, such as `/account/passkeys/remove` and `/account/sign-out`, are gone. Only the server's own pages called them.
+
+`ui/src/contract.ts` now also holds the request types and a table of every route the pages call, with its method and path. The server writes it from its own types, a test fails when it is stale, and the pages call the server only through it.
+
+#### Sign in on devices without a browser with the device authorization grant
+
+Zeabur Identity now supports the OAuth 2.0 device authorization grant (RFC 8628), so `kubectl` with kubelogin `--grant-type=device-code` can sign in on a remote machine. kubelogin shows an address and a code. The user opens `/device` in any browser, enters the code, signs in with the same methods and admin rules as in the browser, checks the client, the audience and the code, and approves or denies.
+
+A client uses the grant only when it is registered for it: `zeabur-identityctl client create ... --grant-type device_code`, which sets `spec.grantTypes` on the `OAuthClient`. Existing clients do not change. Discovery now lists `device_authorization_endpoint` and the `urn:ietf:params:oauth:grant-type:device_code` grant type.
+
+A device code issues tokens once. Each address can try 10 wrong codes per 10 minutes. Pending device sign-ins are kept in memory, so a restart ends them, and the device must start again.
+
 ## 0.3.5 (2026-11-26)
 
 ### Fixes
