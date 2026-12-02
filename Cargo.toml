@@ -57,7 +57,7 @@ hyper = { version = "1.12.0", default-features = false, features = ["client", "h
 # NFC for passwords (NIST SP 800-63B-4 §3.1.1.2); already in the tree through idna.
 icu_normalizer = "2.4"
 # Duration flags in the friendly format (`10m`, `7d`); already in the tree through k8s-openapi.
-jiff = { version = "0.2.42", default-features = false, features = ["std"] }
+jiff = { version = "1.0.0", default-features = false, features = ["std"] }
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "aws-lc-rs", "tls12", "logging"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["client-legacy", "http1", "tokio"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
@@ -67,7 +67,7 @@ passkey = { version = "0.6", features = ["aws-lc-rs"] }
 passkey-types = { version = "0.6", features = ["serialize_bytes_as_base64_string"] }
 proptest = "1"
 # QR codes for TOTP enrolment; no dependencies without default features.
-qrcode = { version = "0.14.1", default-features = false }
+qrcode = { version = "0.15.0", default-features = false }
 public-suffix = "0.1"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "logging", "tls12"] }
