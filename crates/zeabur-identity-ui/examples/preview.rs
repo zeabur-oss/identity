@@ -576,8 +576,7 @@ async fn main() -> std::io::Result<()> {
             get(|RawQuery(q): RawQuery, h: HeaderMap| async move {
                 let code = form_urlencoded::parse(q.as_deref().unwrap_or_default().as_bytes())
                     .find(|(key, _)| key == "user_code")
-                    .map(|(_, value)| value.into_owned())
-                    .unwrap_or_default();
+                    .map_or_default(|(_, value)| value.into_owned());
                 device_page(lang(q.as_deref(), &h), &code)
             }),
         )
