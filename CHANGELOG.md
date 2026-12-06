@@ -2,6 +2,14 @@
 
 All notable changes to Zeabur Identity. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (docs/internal/releasing.md).
 
+## 0.3.8 (2026-12-06)
+
+### Fixes
+
+#### Switching language on the device page keeps the code
+
+The language links on `/device?user_code=…` kept only `lang` and dropped the code, so the form came back empty. They now keep every other query parameter.
+
 ## 0.3.7 (2026-12-06)
 
 ### Fixes
