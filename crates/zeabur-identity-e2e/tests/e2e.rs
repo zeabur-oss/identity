@@ -28,16 +28,20 @@ mod tests {
 
     use axum::body::Bytes;
     use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use http_body_util::{BodyExt as _, Full};
     use hyper_util::rt::TokioIo;
-    use k8s_openapi::api::apps::v1::Deployment;
+    use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec};
     use k8s_openapi::api::authentication::v1::SelfSubjectReview;
     use k8s_openapi::api::core::v1::{
-        ConfigMap, ConfigMapVolumeSource, Container, EnvVar, Namespace, Node, Secret, Service,
-        ServicePort, ServiceSpec, Volume, VolumeMount,
+        ConfigMap, ConfigMapVolumeSource, Container, EnvVar, HTTPGetAction, Namespace, Node, Pod,
+        PodSpec, PodTemplateSpec, Probe, Secret, SecretVolumeSource, Service, ServicePort,
+        ServiceSpec, Volume, VolumeMount,
     };
     use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
-    use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, Time};
+    use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
     use k8s_openapi::{ClusterResourceScope, NamespaceResourceScope};
     use kube::api::{Api, DeleteParams, ListParams, ObjectMeta, Patch, PatchParams, PostParams};
     use kube::config::Kubeconfig;
@@ -55,19 +59,25 @@ mod tests {
     use tokio::net::TcpStream;
     use tokio_rustls::TlsConnector;
     use url::Url;
-    use zeabur_identity_api::client::{ClientType, OAuthClient, OAuthClientSpec};
+    use zeabur_identity_api::client::{Algorithm, ClientType, OAuthClient, OAuthClientSpec};
     use zeabur_identity_api::credential::{Credential, CredentialKind};
     use zeabur_identity_api::upstream_provider::{
         OpenID, UpstreamKind, UpstreamProvider, UpstreamProviderSpec,
     };
     use zeabur_identity_api::user::{AccountType, User};
     use zeabur_identity_api::{USER_LABEL, definitions};
-    use zeabur_identity_core::clock::{Clock as _, SystemClock};
+    use zeabur_identity_core::clock::{Clock as _, SystemClock, UnixTime};
     use zeabur_identity_core::config::BaseUrl;
+    use zeabur_identity_core::protocol::JWKS_PATH;
+    use zeabur_identity_k8s::keys::SecretKeyStore;
     use zeabur_identity_k8s::kube_config::{self, DiscoveryMode, Distro};
     use zeabur_identity_k8s::manifest::Manifest;
     use zeabur_identity_k8s::setup::issue_setup_link;
-    use zeabur_identity_k8s::{deployment, internal_tls, rbac};
+    use zeabur_identity_k8s::{KEY_SECRET, deployment, internal_tls, rbac};
+    use zeabur_identity_keys::base64url;
+    use zeabur_identity_keys::rotation::{KeyRecord, KeyRing};
+    use zeabur_identity_keys::signing::SigningKey;
+    use zeabur_identity_keys::store::{self, KeyStore as _, StoreError};
     use zeabur_identity_oauth::endpoints::FLOW_COOKIE;
     use zeabur_identity_signin::CEREMONY_COOKIE;
     use zeabur_identity_signin::account::SESSION_COOKIE;
@@ -360,19 +370,18 @@ mod tests {
 
     /// Waits until the Deployment's rollout is complete, as `kubectl rollout status` decides: the
     /// controller saw the current generation, and every replica is updated and available.
-    async fn rolled_out(deployments: &Api<Deployment>, what: &str) {
-        let completed =
-            await_condition(deployments.clone(), rbac::NAME, |d: Option<&Deployment>| {
-                d.is_some_and(|d| {
-                    let want = d.spec.as_ref().and_then(|s| s.replicas).unwrap_or(1);
-                    d.status.as_ref().is_some_and(|s| {
-                        s.observed_generation >= d.metadata.generation
-                            && s.updated_replicas.unwrap_or(0) == want
-                            && s.replicas.unwrap_or(0) == want
-                            && s.available_replicas.unwrap_or(0) == want
-                    })
+    async fn rolled_out(deployments: &Api<Deployment>, name: &str, what: &str) {
+        let completed = await_condition(deployments.clone(), name, |d: Option<&Deployment>| {
+            d.is_some_and(|d| {
+                let want = d.spec.as_ref().and_then(|s| s.replicas).unwrap_or(1);
+                d.status.as_ref().is_some_and(|s| {
+                    s.observed_generation >= d.metadata.generation
+                        && s.updated_replicas.unwrap_or(0) == want
+                        && s.replicas.unwrap_or(0) == want
+                        && s.available_replicas.unwrap_or(0) == want
                 })
-            });
+            })
+        });
         tokio::time::timeout(Duration::from_secs(180), completed)
             .await
             .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
@@ -671,33 +680,46 @@ mod tests {
             apply(admin, &object).await;
         }
         let deployments: Api<Deployment> = Api::namespaced(admin.clone(), namespace);
-        rolled_out(&deployments, "Zeabur Identity to become ready").await;
+        rolled_out(&deployments, rbac::NAME, "Zeabur Identity to become ready").await;
     }
 
     /// Reaches the public listener through a `NodePort` on the node's address. Returns the
     /// address and the node's name.
     async fn public_address(admin: &Client, namespace: &str) -> (String, String) {
+        node_port(
+            admin,
+            namespace,
+            "zeabur-identity-e2e-nodeport",
+            rbac::NAME,
+            deployment::HTTP_PORT,
+        )
+        .await
+    }
+
+    /// Exposes `port` of the pods labelled `app.kubernetes.io/name: <app>` through a `NodePort`
+    /// Service `name`. Returns the node's address with the node port, and the node's name.
+    async fn node_port(
+        admin: &Client,
+        namespace: &str,
+        name: &str,
+        app: &str,
+        port: i32,
+    ) -> (String, String) {
         let services: Api<Service> = Api::namespaced(admin.clone(), namespace);
         let node_port = services
             .create(
                 &PostParams::default(),
                 &Service {
                     metadata: ObjectMeta {
-                        name: Some("zeabur-identity-e2e-nodeport".into()),
+                        name: Some(name.into()),
                         ..ObjectMeta::default()
                     },
                     spec: Some(ServiceSpec {
                         type_: Some("NodePort".into()),
-                        selector: Some(
-                            [("app.kubernetes.io/name".into(), rbac::NAME.into())].into(),
-                        ),
+                        selector: Some([("app.kubernetes.io/name".into(), app.into())].into()),
                         ports: Some(vec![ServicePort {
                             port: 80,
-                            target_port: Some(
-                                k8s_openapi::apimachinery::pkg::util::intstr::IntOrString::Int(
-                                    deployment::HTTP_PORT,
-                                ),
-                            ),
+                            target_port: Some(IntOrString::Int(port)),
                             ..ServicePort::default()
                         }]),
                         ..ServiceSpec::default()
@@ -739,6 +761,51 @@ mod tests {
         )
         .await;
         (address, node_name)
+    }
+
+    /// Issues a setup link for the user `admin` and enrols a passkey from it. Returns the device
+    /// that holds the passkey.
+    async fn enrol_admin(
+        admin: &Client,
+        namespace: &str,
+        issuer: &BaseUrl,
+        address: &str,
+    ) -> Device {
+        let link = issue_setup_link(
+            admin.clone(),
+            namespace,
+            issuer,
+            "admin",
+            Duration::from_mins(10),
+            false,
+            SystemClock.now(),
+        )
+        .await
+        .unwrap();
+        let token = link.url.split_once("#token=").unwrap().1.to_owned();
+        let origin = Url::parse(ISSUER).unwrap();
+        let mut device = device();
+        let reply = post_json(address, "/setup/options", &TokenBody { token: &token }, "").await;
+        assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+        let options: CredentialCreationOptions = reply.json();
+        let credential = device
+            .register(&origin, options, DefaultClientData)
+            .await
+            .unwrap();
+        let ceremony = reply.cookie(CEREMONY_COOKIE);
+        let reply = post_json(
+            address,
+            "/setup",
+            &SetupBody {
+                token: &token,
+                credential: &credential,
+                label: "e2e",
+            },
+            &format!("{CEREMONY_COOKIE}={ceremony}"),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+        device
     }
 
     /// Signs in with `device` through Zeabur Identity's public listener, as kubectl's OIDC plugin
@@ -923,44 +990,8 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let link = issue_setup_link(
-            admin.clone(),
-            &namespace,
-            &issuer,
-            "admin",
-            Duration::from_mins(10),
-            false,
-            SystemClock.now(),
-        )
-        .await
-        .unwrap();
-        let token = link.url.split_once("#token=").unwrap().1.to_owned();
-
         let (address, node_name) = public_address(&admin, &namespace).await;
-        let origin = Url::parse(ISSUER).unwrap();
-
-        // Enrol a passkey from the link.
-        let mut device = device();
-        let reply = post_json(&address, "/setup/options", &TokenBody { token: &token }, "").await;
-        assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
-        let options: CredentialCreationOptions = reply.json();
-        let credential = device
-            .register(&origin, options, DefaultClientData)
-            .await
-            .unwrap();
-        let ceremony = reply.cookie(CEREMONY_COOKIE);
-        let reply = post_json(
-            &address,
-            "/setup",
-            &SetupBody {
-                token: &token,
-                credential: &credential,
-                label: "e2e",
-            },
-            &format!("{CEREMONY_COOKIE}={ceremony}"),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+        let mut device = enrol_admin(&admin, &namespace, &issuer, &address).await;
 
         // Sign in as kubectl would: authorization request, passkey, code, token.
         let tokens = sign_in(&address, &mut device, "openid").await;
@@ -1598,7 +1629,12 @@ mod tests {
             )
             .await
             .unwrap();
-        rolled_out(&deployments, "the Deployment to roll out with the CA").await;
+        rolled_out(
+            &deployments,
+            rbac::NAME,
+            "the Deployment to roll out with the CA",
+        )
+        .await;
 
         // The provider: its client secret, then the object.
         apply_namespaced(
@@ -1781,6 +1817,656 @@ mod tests {
         let reply = keycloak_sign_in(&address, &keycloak, KC_ALICE).await;
         assert_eq!(signed_in_subject(&address, &reply).await, alice);
 
+        Api::<Namespace>::all(admin)
+            .delete(&namespace, &DeleteParams::background())
+            .await
+            .unwrap();
+    }
+
+    /// The OIDC client of the signing rehearsal: oauth2-proxy checks bearer ID tokens with go-oidc
+    /// v3.
+    const RP_IMAGE: &str = "quay.io/oauth2-proxy/oauth2-proxy:v7.15.6";
+    const RP: &str = "zeabur-identity-rehearsal-rp";
+    const RP_PORT: i32 = 4180;
+    /// How long before it signs the rehearsal publishes a key: longer than kube-apiserver keeps
+    /// the JWK set (`max-age` 300 s, then go-oidc v2 waits 30 s more) plus one reconcile interval
+    /// (60 s) of Zeabur Identity.
+    const PUBLISH_AHEAD: Duration = Duration::from_secs(420);
+    /// The longest time kube-apiserver can keep a JWK set it fetched, with margin.
+    const APISERVER_JWKS_CACHE: Duration = Duration::from_secs(420);
+
+    /// The protected header Zeabur Identity writes (`jws::sign_compact`).
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct Header {
+        alg: String,
+        kid: String,
+        typ: String,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Audience {
+        One(String),
+        Many(Vec<String>),
+    }
+
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the other claims are copied unchanged, whatever their shape"
+    )]
+    type OtherClaims = std::collections::BTreeMap<String, serde_json::Value>;
+
+    /// The claims the rehearsal changes; it copies the others as they are.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct Claims {
+        iss: String,
+        aud: Audience,
+        iat: u64,
+        exp: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nbf: Option<u64>,
+        #[serde(flatten)]
+        other: OtherClaims,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct JwkSet {
+        keys: Vec<PublishedKey>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct PublishedKey {
+        kid: String,
+    }
+
+    #[derive(Debug, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct IdTokenAlgPatch {
+        id_token_signing_alg: Algorithm,
+    }
+
+    /// Part `index` (0: header, 1: claims) of a compact JWS.
+    fn part<T: DeserializeOwned>(token: &str, index: usize) -> T {
+        let segment = token.split('.').nth(index).unwrap();
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(segment).unwrap()).unwrap()
+    }
+
+    fn header(token: &str) -> Header {
+        part(token, 0)
+    }
+
+    fn kid(token: &str) -> String {
+        header(token).kid
+    }
+
+    /// Signs `header` and `claims` with `key`, whatever `header` says.
+    fn mint(key: &SigningKey, header: &Header, claims: &Claims) -> String {
+        let input = format!(
+            "{}.{}",
+            base64url(&serde_json::to_vec(header).unwrap()),
+            base64url(&serde_json::to_vec(claims).unwrap())
+        );
+        let signature = key.sign(input.as_bytes()).unwrap();
+        format!("{input}.{}", base64url(&signature))
+    }
+
+    /// The claims of `token`, issued now for 30 minutes, then `change`d.
+    fn reissue(token: &str, change: impl FnOnce(&mut Claims)) -> Claims {
+        let mut claims: Claims = part(token, 1);
+        let now = SystemClock.now().as_secs();
+        claims.iat = now;
+        claims.exp = now + 1800;
+        if claims.nbf.is_some() {
+            claims.nbf = Some(now);
+        }
+        change(&mut claims);
+        claims
+    }
+
+    /// The header of `token` with `key`'s algorithm and key ID.
+    fn header_for(key: &SigningKey, token: &str) -> Header {
+        Header {
+            alg: key.alg().as_str().to_owned(),
+            kid: key.kid().to_owned(),
+            typ: header(token).typ,
+        }
+    }
+
+    /// `token` signed again by `key`, issued now, then `change`d.
+    fn resign(key: &SigningKey, token: &str, change: impl FnOnce(&mut Claims)) -> String {
+        mint(key, &header_for(key, token), &reissue(token, change))
+    }
+
+    fn unchanged(_: &mut Claims) {}
+
+    fn other_issuer(claims: &mut Claims) {
+        claims.iss = "https://other.e2e.invalid".into();
+    }
+
+    fn other_audience(claims: &mut Claims) {
+        claims.aud = Audience::One("other".into());
+    }
+
+    fn kube_accepts(token: &str) -> bool {
+        let config = token_kubeconfig(&std::env::temp_dir(), "rehearsal", token);
+        let accepted = kubectl(&config, &["auth", "whoami"]).is_ok();
+        drop(std::fs::remove_file(config));
+        accepted
+    }
+
+    async fn rp_accepts(address: &str, token: &str) -> bool {
+        let authorization = format!("Bearer {token}");
+        let reply = http(
+            address,
+            Method::GET,
+            "/oauth2/auth",
+            &[("authorization", authorization.as_str())],
+            None,
+        )
+        .await;
+        reply.status == StatusCode::ACCEPTED
+    }
+
+    async fn published_kids(address: &str) -> Vec<String> {
+        let set: JwkSet = http(address, Method::GET, JWKS_PATH, &[], None)
+            .await
+            .json();
+        set.keys.into_iter().map(|key| key.kid).collect()
+    }
+
+    async fn wait_published(address: &str, kids: &[&str], published: bool) {
+        let kids: Vec<String> = kids.iter().map(|kid| (*kid).to_owned()).collect();
+        wait_for("the JWK set to change", Duration::from_secs(150), || {
+            let (address, kids) = (address.to_owned(), kids.clone());
+            async move {
+                let set = published_kids(&address).await;
+                kids.iter().all(|kid| set.contains(kid) == published)
+            }
+        })
+        .await;
+    }
+
+    async fn stored_rings(store: &SecretKeyStore) -> Vec<KeyRing> {
+        store::decode(&store.load().await.unwrap().unwrap().keyset).unwrap()
+    }
+
+    /// Replaces the stored keys with `rings`, as an operator who edits or restores the Secret.
+    async fn store_rings(store: &SecretKeyStore, rings: &[KeyRing]) {
+        let keyset = store::encode(rings).unwrap();
+        loop {
+            let revision = store.load().await.unwrap().unwrap().revision;
+            match store.save(&keyset, Some(&revision)).await {
+                Ok(_) => return,
+                Err(StoreError::Conflict) => {}
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+
+    /// `rings` with `change` applied to the records of `alg`.
+    fn edit(
+        rings: &[KeyRing],
+        alg: Algorithm,
+        change: impl FnOnce(&mut Vec<KeyRecord>),
+    ) -> Vec<KeyRing> {
+        let mut change = Some(change);
+        rings
+            .iter()
+            .map(|ring| {
+                if ring.alg() != alg {
+                    return ring.clone();
+                }
+                let mut records = ring.published().to_vec();
+                if let Some(change) = change.take() {
+                    change(&mut records);
+                }
+                KeyRing::from_records(alg, records)
+            })
+            .collect()
+    }
+
+    fn new_key(alg: Algorithm, activates_at: UnixTime) -> KeyRecord {
+        KeyRecord {
+            key: Arc::new(SigningKey::generate(alg).unwrap()),
+            created_at: SystemClock.now(),
+            activates_at,
+        }
+    }
+
+    fn active(rings: &[KeyRing], alg: Algorithm) -> Arc<SigningKey> {
+        let ring = rings.iter().find(|ring| ring.alg() == alg).unwrap();
+        Arc::clone(&ring.active(SystemClock.now()).unwrap().key)
+    }
+
+    /// Applies oauth2-proxy allowing `algs` and waits until the old pod, if any, is gone: while it
+    /// stops, the `NodePort` can still send a request to it.
+    async fn deploy_relying_party(admin: &Client, namespace: &str, jwks: &str, algs: &[&str]) {
+        apply_namespaced(admin, &relying_party(namespace, jwks, algs)).await;
+        rolled_out(
+            &Api::namespaced(admin.clone(), namespace),
+            RP,
+            "oauth2-proxy to roll out",
+        )
+        .await;
+        let pods: Api<Pod> = Api::namespaced(admin.clone(), namespace);
+        let selector = ListParams::default().labels(&format!("app.kubernetes.io/name={RP}"));
+        wait_for(
+            "the old oauth2-proxy pod to stop",
+            Duration::from_secs(120),
+            || {
+                let (pods, selector) = (pods.clone(), selector.clone());
+                async move { pods.list(&selector).await.unwrap().items.len() == 1 }
+            },
+        )
+        .await;
+    }
+
+    /// oauth2-proxy as a relying party of the client `kubectl`: it accepts bearer ID tokens that
+    /// go-oidc v3 verifies with the keys at `jwks`, signed with one of `algs` (none: go-oidc's
+    /// default, RS256 only).
+    fn relying_party(namespace: &str, jwks: &str, algs: &[&str]) -> Deployment {
+        let mut arguments = vec![
+            "--provider=oidc".to_owned(),
+            "--client-id=kubectl".to_owned(),
+            "--client-secret=unused".to_owned(),
+            "--cookie-secret=rehearsal-cookie-secret-32-bytes".to_owned(),
+            "--email-domain=*".to_owned(),
+            "--upstream=static://202".to_owned(),
+            format!("--http-address=0.0.0.0:{RP_PORT}"),
+            format!("--oidc-issuer-url={ISSUER}"),
+            "--skip-oidc-discovery".to_owned(),
+            format!("--login-url={ISSUER}/authorize"),
+            format!("--redeem-url={ISSUER}/token"),
+            format!("--oidc-jwks-url={jwks}"),
+            "--provider-ca-file=/ca/tls.crt".to_owned(),
+            "--redirect-url=http://127.0.0.1/oauth2/callback".to_owned(),
+            "--skip-jwt-bearer-tokens".to_owned(),
+            "--bearer-token-login-fallback=false".to_owned(),
+            "--insecure-oidc-allow-unverified-email".to_owned(),
+        ];
+        arguments.extend(
+            algs.iter()
+                .map(|alg| format!("--oidc-enabled-signing-alg={alg}")),
+        );
+        let labels: std::collections::BTreeMap<String, String> =
+            [("app.kubernetes.io/name".to_owned(), RP.to_owned())].into();
+        Deployment {
+            metadata: ObjectMeta {
+                name: Some(RP.into()),
+                namespace: Some(namespace.into()),
+                ..ObjectMeta::default()
+            },
+            spec: Some(DeploymentSpec {
+                selector: LabelSelector {
+                    match_labels: Some(labels.clone()),
+                    ..LabelSelector::default()
+                },
+                template: PodTemplateSpec {
+                    metadata: Some(ObjectMeta {
+                        labels: Some(labels),
+                        ..ObjectMeta::default()
+                    }),
+                    spec: Some(PodSpec {
+                        containers: vec![Container {
+                            name: "oauth2-proxy".into(),
+                            image: Some(RP_IMAGE.into()),
+                            args: Some(arguments),
+                            readiness_probe: Some(Probe {
+                                http_get: Some(HTTPGetAction {
+                                    path: Some("/ping".into()),
+                                    port: IntOrString::Int(RP_PORT),
+                                    ..HTTPGetAction::default()
+                                }),
+                                ..Probe::default()
+                            }),
+                            volume_mounts: Some(vec![VolumeMount {
+                                name: "ca".into(),
+                                mount_path: "/ca".into(),
+                                read_only: Some(true),
+                                ..VolumeMount::default()
+                            }]),
+                            ..Container::default()
+                        }],
+                        volumes: Some(vec![Volume {
+                            name: "ca".into(),
+                            secret: Some(SecretVolumeSource {
+                                secret_name: Some(internal_tls::CA_SECRET.into()),
+                                ..SecretVolumeSource::default()
+                            }),
+                            ..Volume::default()
+                        }]),
+                        ..PodSpec::default()
+                    }),
+                },
+                ..DeploymentSpec::default()
+            }),
+            ..Deployment::default()
+        }
+    }
+
+    async fn set_id_token_alg(clients: &Api<OAuthClient>, alg: Algorithm) {
+        clients
+            .patch(
+                "kubectl",
+                &PatchParams::default(),
+                &Patch::Merge(&SpecPatch {
+                    spec: IdTokenAlgPatch {
+                        id_token_signing_alg: alg,
+                    },
+                }),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Signs in until the ID token has `alg`: Zeabur Identity learns about a changed client from
+    /// a watch.
+    async fn sign_in_with_id_alg(address: &str, device: &mut Device, alg: Algorithm) -> Tokens {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let tokens = sign_in(address, device, "openid").await;
+            if header(tokens.id.as_deref().unwrap()).alg == alg.as_str() {
+                return tokens;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "ID tokens are not {}",
+                alg.as_str()
+            );
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    /// Rehearses changes of the signing keys and of the ID-token algorithm against
+    /// kube-apiserver and one OIDC client, oauth2-proxy (`docs/internal/signing-rehearsal.md`
+    /// has the results). It edits the signing-key Secret as an operator who restores a backup
+    /// would, and waits out kube-apiserver's JWK set cache twice: about 13 minutes in all.
+    /// Run: `scripts/signing-rehearsal.sh`.
+    #[tokio::test]
+    #[ignore = "needs a prepared k3s cluster and the image; takes about 13 minutes (scripts/signing-rehearsal.sh)"]
+    #[expect(clippy::too_many_lines, reason = "one rehearsal, read top to bottom")]
+    async fn signing_rehearsal() {
+        let image = env("ZEABUR_IDENTITY_E2E_IMAGE");
+        let authn_dir = PathBuf::from(env("ZEABUR_IDENTITY_E2E_AUTHN_DIR"));
+        let admin = Client::try_default().await.unwrap();
+        let issuer = BaseUrl::parse("issuer", ISSUER).unwrap();
+        let namespace = format!("zeabur-identity-rehearsal-{}", std::process::id());
+        install(&admin, &namespace, &issuer, &image).await;
+        let request = kube_config::Request {
+            namespace: namespace.clone(),
+            distro: Distro::K3s,
+            issuer: issuer.clone(),
+            discovery: DiscoveryMode::Internal,
+            audiences: vec!["kubernetes".into()],
+            max_token_lifetime: Duration::from_hours(1),
+        };
+        write_authn(
+            &authn_dir,
+            &kube_config::prepare(admin.clone(), &request).await.unwrap(),
+        );
+
+        // Today: go-oidc allows only RS256 unless told otherwise, so this client gets RS256 ID
+        // tokens. Access tokens are always ES256.
+        let clients: Api<OAuthClient> = Api::namespaced(admin.clone(), &namespace);
+        clients
+            .create(
+                &PostParams::default(),
+                &OAuthClient::new(
+                    "kubectl",
+                    OAuthClientSpec {
+                        grant_types: None,
+                        display_name: None,
+                        kind: ClientType::Public,
+                        redirect_uris: vec![REDIRECT.into()],
+                        audiences: vec!["kubernetes".into()],
+                        secret_hash: None,
+                        id_token_signing_alg: Some(Algorithm::Rs256),
+                        home_url: None,
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+        let (address, _) = public_address(&admin, &namespace).await;
+        let mut device = enrol_admin(&admin, &namespace, &issuer, &address).await;
+
+        // The OIDC client reads the JWK set from the internal listener, as kube-apiserver does.
+        let cluster_ip = Api::<Service>::namespaced(admin.clone(), &namespace)
+            .get(rbac::NAME)
+            .await
+            .unwrap()
+            .spec
+            .unwrap()
+            .cluster_ip
+            .unwrap();
+        let jwks = format!("https://{cluster_ip}{JWKS_PATH}");
+        deploy_relying_party(&admin, &namespace, &jwks, &[]).await;
+        let (rp, _) = node_port(&admin, &namespace, RP, RP, RP_PORT).await;
+
+        let first = sign_in(&address, &mut device, "openid").await;
+        let first_id = first.id.clone().unwrap();
+        assert_eq!(header(&first.access).alg, "ES256");
+        assert_eq!(header(&first_id).alg, "RS256");
+        wait_for(
+            "kube-apiserver to accept the token",
+            APISERVER_PICKUP,
+            || {
+                let accepted = kube_accepts(&first.access);
+                async move { accepted }
+            },
+        )
+        .await;
+        assert!(rp_accepts(&rp, &first_id).await);
+
+        // Rejections. The rehearsal reads the active keys from the Secret and signs tokens of
+        // its own; each changes one thing from a token that verifies.
+        let store = SecretKeyStore::new(Api::namespaced(admin.clone(), &namespace), KEY_SECRET);
+        let before = stored_rings(&store).await;
+        let es1 = active(&before, Algorithm::Es256);
+        let rs1 = active(&before, Algorithm::Rs256);
+        assert_eq!(es1.kid(), kid(&first.access));
+        assert_eq!(rs1.kid(), kid(&first_id));
+        assert!(kube_accepts(&resign(&es1, &first.access, unchanged)));
+        assert!(rp_accepts(&rp, &resign(&rs1, &first_id, unchanged)).await);
+        let stranger_es = SigningKey::generate(Algorithm::Es256).unwrap();
+        let outsider_rs = SigningKey::generate(Algorithm::Rs256).unwrap();
+        let rs256_on_es_kid = Header {
+            alg: "RS256".into(),
+            ..header_for(&es1, &first.access)
+        };
+        let none = Header {
+            alg: "none".into(),
+            ..header_for(&es1, &first.access)
+        };
+        let claims = reissue(&first.access, unchanged);
+        for (what, token) in [
+            ("another issuer", resign(&es1, &first.access, other_issuer)),
+            (
+                "another audience",
+                resign(&es1, &first.access, other_audience),
+            ),
+            ("an ID token", resign(&rs1, &first_id, unchanged)),
+            (
+                "an unpublished key",
+                resign(&stranger_es, &first.access, unchanged),
+            ),
+            (
+                "RS256 under an ES256 key ID",
+                mint(&rs1, &rs256_on_es_kid, &claims),
+            ),
+            (
+                "alg none",
+                format!(
+                    "{}.{}.",
+                    base64url(&serde_json::to_vec(&none).unwrap()),
+                    base64url(&serde_json::to_vec(&claims).unwrap())
+                ),
+            ),
+        ] {
+            assert!(!kube_accepts(&token), "kube-apiserver accepted {what}");
+        }
+        for (what, token) in [
+            (
+                "ES256, which it does not allow",
+                resign(&es1, &first_id, unchanged),
+            ),
+            ("another issuer", resign(&rs1, &first_id, other_issuer)),
+            ("another audience", resign(&rs1, &first_id, other_audience)),
+            (
+                "an unpublished key",
+                resign(&outsider_rs, &first_id, unchanged),
+            ),
+        ] {
+            assert!(
+                !rp_accepts(&rp, &token).await,
+                "oauth2-proxy accepted {what}"
+            );
+        }
+
+        // Pre-publication: new keys are published PUBLISH_AHEAD before they sign. kube-apiserver
+        // fetches the JWK set when it meets an unknown key ID and its copy has expired; by then
+        // every copy it can hold has the new keys.
+        let activates_at = SystemClock.now().saturating_add(PUBLISH_AHEAD);
+        let es2 = new_key(Algorithm::Es256, activates_at);
+        let rs2 = new_key(Algorithm::Rs256, activates_at);
+        let next = edit(&before, Algorithm::Es256, |keys| keys.push(es2.clone()));
+        let next = edit(&next, Algorithm::Rs256, |keys| keys.push(rs2.clone()));
+        store_rings(&store, &next).await;
+        wait_published(&address, &[es2.key.kid(), rs2.key.kid()], true).await;
+        let pending = sign_in(&address, &mut device, "openid").await;
+        assert_eq!(kid(&pending.access), es1.kid());
+        assert_eq!(kid(pending.id.as_deref().unwrap()), rs1.kid());
+        let wait = Duration::from_secs(activates_at.as_secs() - SystemClock.now().as_secs() + 2);
+        tokio::time::sleep(wait).await;
+        let second = sign_in(&address, &mut device, "openid").await;
+        let second_id = second.id.clone().unwrap();
+        assert_eq!(kid(&second.access), es2.key.kid());
+        assert_eq!(kid(&second_id), rs2.key.kid());
+        assert!(
+            kube_accepts(&second.access),
+            "kube-apiserver refused a pre-published key"
+        );
+        assert!(rp_accepts(&rp, &second_id).await);
+        // Overlap: tokens from the old keys verify until they expire.
+        assert!(kube_accepts(&resign(&es1, &first.access, unchanged)));
+        assert!(rp_accepts(&rp, &resign(&rs1, &first_id, unchanged)).await);
+
+        // Rollback: the old keys sign again from now on, and the new keys stay published as
+        // retired keys. Verifiers already hold the old keys, so nothing waits.
+        let now = SystemClock.now();
+        let rolled_back = edit(&stored_rings(&store).await, Algorithm::Es256, |keys| {
+            keys.iter_mut()
+                .filter(|record| record.key.kid() == es1.kid())
+                .for_each(|record| record.activates_at = now);
+        });
+        let rolled_back = edit(&rolled_back, Algorithm::Rs256, |keys| {
+            keys.iter_mut()
+                .filter(|record| record.key.kid() == rs1.kid())
+                .for_each(|record| record.activates_at = now);
+        });
+        store_rings(&store, &rolled_back).await;
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let third = loop {
+            let tokens = sign_in(&address, &mut device, "openid").await;
+            if kid(&tokens.access) == es1.kid() {
+                break tokens;
+            }
+            assert!(Instant::now() < deadline, "the old key does not sign again");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        };
+        assert_eq!(kid(third.id.as_deref().unwrap()), rs1.kid());
+        assert!(
+            kube_accepts(&third.access),
+            "kube-apiserver refused the rolled-back key"
+        );
+        assert!(rp_accepts(&rp, third.id.as_deref().unwrap()).await);
+        assert!(kube_accepts(&resign(&es2.key, &first.access, unchanged)));
+        assert!(rp_accepts(&rp, &resign(&rs2.key, &first_id, unchanged)).await);
+
+        // A stale cache: a key that signs at once, as after restoring an old backup over newer
+        // keys. kube-apiserver fetched the JWK set within the last minutes and refuses the key
+        // until its copy expires; go-oidc v3 fetches the set on any unknown key ID.
+        let instant_es = new_key(Algorithm::Es256, SystemClock.now());
+        let surprise_rs = new_key(Algorithm::Rs256, SystemClock.now());
+        let sudden = edit(&stored_rings(&store).await, Algorithm::Es256, |keys| {
+            keys.push(instant_es.clone());
+        });
+        let sudden = edit(&sudden, Algorithm::Rs256, |keys| {
+            keys.push(surprise_rs.clone());
+        });
+        let stale_since = Instant::now();
+        store_rings(&store, &sudden).await;
+        wait_published(
+            &address,
+            &[instant_es.key.kid(), surprise_rs.key.kid()],
+            true,
+        )
+        .await;
+        let sudden_access = resign(&instant_es.key, &first.access, unchanged);
+        assert!(
+            !kube_accepts(&sudden_access),
+            "kube-apiserver accepted a key it cannot have fetched yet"
+        );
+        assert!(
+            rp_accepts(&rp, &resign(&surprise_rs.key, &first_id, unchanged)).await,
+            "oauth2-proxy refused a key published moments ago"
+        );
+        wait_for(
+            "kube-apiserver to fetch the JWK set again",
+            APISERVER_JWKS_CACHE,
+            || {
+                let accepted = kube_accepts(&sudden_access);
+                async move { accepted }
+            },
+        )
+        .await;
+        eprintln!(
+            "kube-apiserver refused the new key for {} s",
+            stale_since.elapsed().as_secs()
+        );
+
+        // Retirement: the keys of the second step leave the JWK set. A verifier keeps trusting a
+        // key it holds until it fetches the set again: kube-apiserver after its copy expires and a
+        // token with an unknown key ID arrives, go-oidc v3 on any unknown key ID.
+        let retired = edit(&stored_rings(&store).await, Algorithm::Es256, |keys| {
+            keys.retain(|record| record.key.kid() != es2.key.kid());
+        });
+        let retired = edit(&retired, Algorithm::Rs256, |keys| {
+            keys.retain(|record| record.key.kid() != rs2.key.kid());
+        });
+        store_rings(&store, &retired).await;
+        wait_published(&address, &[es2.key.kid(), rs2.key.kid()], false).await;
+        assert!(kube_accepts(&resign(&es2.key, &first.access, unchanged)));
+        let retired_id = resign(&rs2.key, &first_id, unchanged);
+        assert!(rp_accepts(&rp, &retired_id).await);
+        assert!(!rp_accepts(&rp, &resign(&outsider_rs, &first_id, unchanged)).await);
+        assert!(
+            !rp_accepts(&rp, &retired_id).await,
+            "oauth2-proxy still trusts a retired key after fetching the JWK set"
+        );
+
+        // The ID-token algorithm, changed in the wrong order: the client does not allow ES256
+        // yet, so sign-in breaks until the change is rolled back.
+        set_id_token_alg(&clients, Algorithm::Es256).await;
+        let es_tokens = sign_in_with_id_alg(&address, &mut device, Algorithm::Es256).await;
+        assert!(!rp_accepts(&rp, es_tokens.id.as_deref().unwrap()).await);
+        set_id_token_alg(&clients, Algorithm::Rs256).await;
+        let rs_tokens = sign_in_with_id_alg(&address, &mut device, Algorithm::Rs256).await;
+        assert!(rp_accepts(&rp, rs_tokens.id.as_deref().unwrap()).await);
+
+        // In the right order: the client allows both, Zeabur Identity switches, the client drops
+        // RS256.
+        deploy_relying_party(&admin, &namespace, &jwks, &["RS256", "ES256"]).await;
+        assert!(rp_accepts(&rp, rs_tokens.id.as_deref().unwrap()).await);
+        set_id_token_alg(&clients, Algorithm::Es256).await;
+        let es_tokens = sign_in_with_id_alg(&address, &mut device, Algorithm::Es256).await;
+        assert!(rp_accepts(&rp, es_tokens.id.as_deref().unwrap()).await);
+        assert!(rp_accepts(&rp, rs_tokens.id.as_deref().unwrap()).await);
+        deploy_relying_party(&admin, &namespace, &jwks, &["ES256"]).await;
+        assert!(rp_accepts(&rp, es_tokens.id.as_deref().unwrap()).await);
+        assert!(!rp_accepts(&rp, rs_tokens.id.as_deref().unwrap()).await);
+
+        write_authn(&authn_dir, EMPTY_AUTHN);
         Api::<Namespace>::all(admin)
             .delete(&namespace, &DeleteParams::background())
             .await
