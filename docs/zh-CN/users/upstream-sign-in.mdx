@@ -290,5 +290,5 @@ EOF
 | 选择按钮后立即显示**无法完成操作** | 如果页面加载后提供方已移除或改名，重新加载页面。如果日志显示 `provider_unavailable`，说明 Zeabur Identity 无法读取 issuer 的 `/.well-known/openid-configuration`。检查 Pod 能否通过 HTTPS 连接到 issuer；如果使用私有 CA，还要检查是否已完成前面的配置。 |
 | 提供方将用户重定向回来后显示**无法验证外部账号的响应** | 在日志中查找 `provider_unavailable`。Secret `zeabur-identity-upstream` 不存在、缺少与提供方同名的键，或 Pod 无法连接到提供方的 token 地址或密钥地址。 |
 | **此账号尚未关联** | 先关联账号。Zeabur Identity 不会根据电子邮箱或姓名匹配账号。自行创建的 `Credential` 如果名称或 ID 错误，也会出现相同提示。 |
-| **此账号需要改用其他方式登录** | 外部账号关联到了管理员账号，而当前的 `admin-sign-in` 设置不允许管理员使用这个提供方。详见[让管理员通过提供方登录](#让管理员通过提供方登录)。 |
+| **改用其他方式登录此账号** | 外部账号关联到了管理员账号，而当前的 `admin-sign-in` 设置不允许管理员使用这个提供方。详见[让管理员通过提供方登录](#让管理员通过提供方登录)。 |
 | `org_internal` 或其他 Google 访问错误 | 检查应用的 **Audience** 和账号所属组织的政策。 |

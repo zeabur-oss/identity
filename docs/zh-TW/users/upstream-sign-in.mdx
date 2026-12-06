@@ -289,6 +289,6 @@ EOF
 | 提供者顯示重新導向 URI 不符 | 向提供者註冊的網址必須與 `<issuer>/upstream/<name>/callback` 完全相同，其中名稱要使用 `UpstreamProvider` 的名稱。Google 也不接受 `identity.example.test` 這類名稱。 |
 | 選擇按鈕後，立即顯示「**無法完成操作**。再試一次，如果仍然失敗，請聯絡管理員。」 | 如果提供者在頁面載入後遭到移除或重新命名，請重新載入頁面。如果日誌顯示 `provider_unavailable`，表示 Zeabur Identity 無法讀取 Issuer 的 `/.well-known/openid-configuration`。請確認 Pod 能使用 HTTPS 連線到 Issuer；如果使用私人 CA，也請檢查上面的設定步驟。 |
 | 提供者將使用者導回後，顯示**無法驗證外部帳號的回應** | 在日誌中找 `provider_unavailable`。Secret `zeabur-identity-upstream` 不存在、缺少和提供者同名的鍵，或 Pod 無法連線到提供者的權杖或金鑰網址，都會造成這個問題。 |
-| **這個帳號尚未連結** | 請先連結帳號。Zeabur Identity 不會用電子郵件地址或姓名來配對帳號。如果自行建立的 `Credential` 名稱或 ID 有誤，也會出現相同訊息。 |
-| **這個帳號要改用其他方式登入** | 外部帳號連結到管理員帳號，而目前的 `admin-sign-in` 設定不允許管理員使用這個提供者。詳見[讓管理員透過提供者登入](#讓管理員透過提供者登入)。 |
+| **此帳號尚未連結** | 請先連結帳號。Zeabur Identity 不會用電子郵件地址或姓名來配對帳號。如果自行建立的 `Credential` 名稱或 ID 有誤，也會出現相同訊息。 |
+| **改用其他方式登入此帳號** | 外部帳號連結到管理員帳號，而目前的 `admin-sign-in` 設定不允許管理員使用這個提供者。詳見[讓管理員透過提供者登入](#讓管理員透過提供者登入)。 |
 | `org_internal` 或其他 Google 存取錯誤 | 檢查應用程式的 **Audience** 與帳號所屬組織的政策。 |
