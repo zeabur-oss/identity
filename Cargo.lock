@@ -4581,6 +4581,7 @@ name = "zeabur-identity-e2e"
 version = "0.3.6"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "form_urlencoded",
  "http-body-util",
  "hyper",
@@ -4597,6 +4598,7 @@ dependencies = [
  "zeabur-identity-api",
  "zeabur-identity-core",
  "zeabur-identity-k8s",
+ "zeabur-identity-keys",
  "zeabur-identity-oauth",
  "zeabur-identity-signin",
  "zeabur-identity-test-support",

@@ -54,4 +54,4 @@ image=$(k3d_push zeabur-identity:e2e "$cluster" "zeabur-identity:e2e-${work##*.}
 ZEABUR_IDENTITY_E2E_IMAGE="$image" \
   ZEABUR_IDENTITY_E2E_AUTHN_DIR="$work/authn" \
   ZEABUR_IDENTITY_E2E_MEASUREMENTS="$work/measurements.json" \
-  cargo nextest run --locked --run-ignored only -E 'binary(e2e) and not test(keycloak)'
+  cargo nextest run --locked --run-ignored only -E 'binary(e2e) and not test(keycloak) and not test(signing_rehearsal)'

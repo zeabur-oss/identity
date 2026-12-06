@@ -14,10 +14,10 @@
 //!
 //! # Why keys are published ahead
 //!
-//! Verifiers cache the JWK set. kube-apiserver 1.34 to 1.36 use go-oidc v2. It re-fetches the set
-//! on an unknown `kid` only after the cached copy's `Cache-Control` lifetime (plus 30 s) has
-//! expired ([kube-apiserver OIDC], [go-oidc v2]). An issuer that signs with a new key at once
-//! therefore breaks kube-apiserver for up to that lifetime. Zeabur Identity publishes each key
+//! Verifiers cache the JWK set. kube-apiserver 1.34 to 1.37 use go-oidc v2. It re-fetches the set
+//! on an unknown `kid` only when the cached copy's `Cache-Control` lifetime ends within 30 s
+//! ([kube-apiserver OIDC], [go-oidc v2]). An issuer that signs with a new key at once therefore
+//! breaks kube-apiserver for up to that lifetime. Zeabur Identity publishes each key
 //! [`RotationPolicy::publish_ahead`] (24 h) before it signs, far longer than the JWK set's
 //! `max-age` (5 min). The server refuses to start unless `max-age` is shorter. A verifier that
 //! caches the JWK set for longer than the publish-ahead time fails after a rotation.
