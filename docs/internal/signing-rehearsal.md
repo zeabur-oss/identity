@@ -118,7 +118,8 @@ Rotation needs no operator. These steps are for a change made by hand or by a re
 kube-apiserver log shows `failed to verify id token signature`). A key signs that kube-apiserver
 has not fetched. Wait at most the JWK set's `max-age` (5 min); kube-apiserver then fetches the set
 on the next token. To avoid the gap, restore the old keys with `activates_at` in the past and add
-any new key with `activates_at` at least 5 minutes ahead.
+any new key with `activates_at` at least 7 minutes ahead: the JWK set's `max-age`, plus up to a
+minute until every replica loads the Secret, plus a margin. The rehearsal uses 7 minutes.
 
 **Roll back a new key.** Set the old key's `activates_at` to now, so it is again the newest
 active key, and keep the new key in the keyset. Verifiers still hold the old key, so nothing
@@ -126,7 +127,8 @@ waits. Keep the new key until the tokens it signed have expired (1 h at most).
 
 **Retire a key at once** (for example a leaked key). Remove it from the keyset. A verifier keeps
 trusting a key it holds: kube-apiserver 1.34 to 1.37 until its copy expires (5 min) and a token
-with an unknown `kid` arrives; go-oidc v3 clients until they meet an unknown `kid`. Restart
+with an unknown `kid` arrives; go-oidc v3 clients until they meet an unknown `kid`. Wait until the
+key is gone from the JWK set of every replica (they load the Secret within a minute). Then restart
 kube-apiserver (k3s: the server node) and the clients to drop their copies at once.
 
 **Change a client's ID-token algorithm.** First let the client accept both algorithms, then set
