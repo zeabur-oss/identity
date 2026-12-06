@@ -11,10 +11,17 @@ function show(ids: string[], shown: boolean): void {
   for (const id of ids) document.getElementById(id)?.toggleAttribute("hidden", !shown)
 }
 
-/** Points the language links at `fragment`, so switching language keeps the approval ticket. */
+/**
+ * Points the language links at this address with only `lang` changed and at `fragment`, so
+ * switching language keeps the `user_code` and the approval ticket.
+ */
 function languageLinks(fragment: string): void {
-  for (const link of document.querySelectorAll<HTMLAnchorElement>("a[data-lang-link]"))
-    link.hash = fragment
+  for (const link of document.querySelectorAll<HTMLAnchorElement>("a[data-lang-link]")) {
+    const url = new URL(window.location.href)
+    url.searchParams.set("lang", link.hreflang)
+    url.hash = fragment
+    link.href = url.href
+  }
 }
 
 function refused(reply: Reply): void {
@@ -84,6 +91,7 @@ if (form && approval) {
   show(["device"], false)
   void once(() => confirm(approval))
 } else {
+  languageLinks("")
   form?.addEventListener("submit", (event) => {
     event.preventDefault()
     void once(enter)
