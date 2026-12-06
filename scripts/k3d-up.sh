@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Creates a disposable k3d cluster with cert-manager for the cluster and end-to-end tests.
-# kube-apiserver reads its
-# AuthenticationConfiguration from <dir>/authn/authn.yaml, which starts with no issuer; the
-# end-to-end test replaces it (ZEABUR_IDENTITY_E2E_AUTHN_DIR=<dir>/authn). The kubeconfig goes to
-# <dir>/kubeconfig, never into the default one. Run inside `nix develop` on Linux with Docker.
+# kube-apiserver reads its AuthenticationConfiguration from <dir>/authn/authn.yaml. The file starts
+# with no issuer. The end-to-end test replaces it (ZEABUR_IDENTITY_E2E_AUTHN_DIR=<dir>/authn).
+# The kubeconfig goes to <dir>/kubeconfig, never into the default one.
+# Run inside `nix develop` on Linux with Docker.
 #   scripts/k3d-up.sh <dir> [k3d cluster create arguments...]
 #   export KUBECONFIG=<dir>/kubeconfig
 #

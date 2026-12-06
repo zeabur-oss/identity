@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Sign-in pages: format, lint and typecheck; the committed design-system classes must match the
-# sources; the built pages' tests with the build embedded; budgets and contrast. fallow: unused code
-# and boundaries, then new findings against HEAD^ (on a pull request, the base branch); health does
-# not fail the job.
+# Checks the sign-in pages:
+# - format, lint and typecheck
+# - the committed design-system classes match the sources
+# - the tests of the built pages, with the build embedded
+# - budgets and contrast
+# - fallow: unused code and boundaries, then new findings against HEAD^ (on a pull request, the
+#   base branch). The health report does not fail the job.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/lib.sh
