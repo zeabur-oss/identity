@@ -25,7 +25,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 k8s-openapi.workspace = true
-kube.workspace = true
+kube = { workspace = true, features = ["client", "runtime", "rustls-tls", "aws-lc-rs"] }
 passkey.workspace = true
 rustls.workspace = true
 serde.workspace = true

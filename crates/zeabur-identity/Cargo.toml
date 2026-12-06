@@ -24,7 +24,7 @@ bytes.workspace = true
 clap.workspace = true
 jiff.workspace = true
 k8s-openapi.workspace = true
-kube.workspace = true
+kube = { workspace = true, features = ["client", "rustls-tls", "aws-lc-rs"] }
 rustls.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
