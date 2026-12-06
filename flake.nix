@@ -63,7 +63,7 @@
               curl
               binutils
 
-              # Sign-in page assets: bun installs the rest from ui/bun.lock.
+              # Sign-in page assets. The other tools install from ui/bun.lock.
               brotli
               python3 # .claude/skills/zeabur-identity-ui/contrast.py
 
