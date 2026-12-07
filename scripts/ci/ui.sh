@@ -5,7 +5,7 @@
 # - the tests of the built pages, with the build embedded
 # - budgets and contrast
 # - fallow: unused code and boundaries, then new findings against HEAD^ (on a pull request, the
-#   base branch). The health report does not fail the job.
+#   base branch)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/lib.sh
@@ -17,4 +17,4 @@ ZEABUR_IDENTITY_UI_DIST="$PWD/ui/dist" cargo nextest run --locked -p zeabur-iden
 ./scripts/ui-budget.sh
 python3 .claude/skills/zeabur-identity-ui/contrast.py
 (cd ui && bun run fallow dead-code --baseline fallow-baseline.json &&
-  bun run fallow audit --base HEAD^ && bun run fallow health --report-only)
+  bun run fallow audit --base HEAD^)
