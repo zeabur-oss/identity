@@ -50,6 +50,9 @@ nix develop -c scripts/ci/ui.sh
 nix develop -c scripts/ci/kubernetes.sh   # k3s with Docker: see "Disposable k3d cluster" below
 ```
 
+The dev shell installs a git pre-commit hook (`scripts/hooks/pre-commit`) that checks formatting
+before each commit; CI runs the other checks.
+
 A pull request runs every job but `kubernetes`. The merge queue runs all of them on the commit that
 is about to land, so a pull request waits for the cluster test only once, when it is queued.
 
