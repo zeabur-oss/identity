@@ -2,6 +2,16 @@
 
 All notable changes to Zeabur Identity. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (docs/internal/releasing.md).
 
+## 0.3.9 (2026-12-09)
+
+### Fixes
+
+#### Access tokens carry the display name, and Kubernetes sees it
+
+An access token now carries `name`, the user's display name, when the user has one. `zeabur-identityctl kube-config` maps it into the user's `extra` as `identity.zeabur.com/name`, so `kubectl auth whoami` and applications that ask the cluster who you are can show it. A user without a display name gets no `name` and no key.
+
+Run `zeabur-identityctl kube-config` again and install its output to add the mapping to an existing cluster. Until then, applications show the user name.
+
 ## 0.3.8 (2026-12-06)
 
 ### Fixes
