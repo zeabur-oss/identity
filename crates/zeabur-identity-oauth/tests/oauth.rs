@@ -559,6 +559,7 @@ mod tests {
         assert_eq!(at.client_id.as_deref(), Some("kubectl"));
         assert_eq!(at.sub, "uid-alice");
         assert_eq!(at.preferred_username.as_deref(), Some("alice"));
+        assert_eq!(at.name.as_deref(), Some("alice example"));
         assert_eq!(at.groups, Some(vec!["developers".to_owned()]));
         assert_eq!(at.exp.unwrap() - at.iat.unwrap(), 600);
         assert!(at.azp.is_none() && at.nonce.is_none());
@@ -2417,6 +2418,30 @@ mod tests {
         );
         let events = audit_outcomes(&h, "oauth.account_policy", &["failure"]);
         assert_eq!(events[0].field("reason"), Some("TwoFactor"));
+    }
+
+    #[tokio::test]
+    async fn access_tokens_leave_out_name_without_a_display_name() {
+        let h = harness().await;
+        for (user, display_name) in [("dave", None), ("erin", Some(String::new()))] {
+            h.server.directory.put_user(User {
+                name: user.into(),
+                subject: format!("uid-{user}"),
+                username: user.into(),
+                display_name,
+                groups: vec![],
+                disabled: false,
+                account_type: AccountType::Regular,
+            });
+            let reply = get(&h.app, &kubectl_authorize(&[])).await;
+            let auth = passkey_auth(&h, user, &["swk"]);
+            let location = complete_authorization(&h.server, &flow_cookie(&reply), auth).unwrap();
+            let code = param(&location, "code").unwrap();
+            let body = exchange(&h, &code).await.tokens();
+            let (_, at) = verify(&h, body.access_token.as_str(), "kubernetes");
+            assert_eq!(at.preferred_username.as_deref(), Some(user));
+            assert!(at.name.is_none(), "{user}: {at:?}");
+        }
     }
 
     #[tokio::test]

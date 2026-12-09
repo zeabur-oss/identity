@@ -5,7 +5,7 @@
 //!
 //! - access tokens: `typ: at+jwt`, always ES256, `aud` is the requested resource (one value), carry
 //!   `client_id` (RFC 9068 §2.2), and always `preferred_username` and `groups`, which
-//!   kube-apiserver maps to a user;
+//!   kube-apiserver maps to a user, and `name` (OIDC Core §5.1) when the user has a display name;
 //! - ID tokens: `typ: JWT`, the client's algorithm (ES256, or RS256 for clients that need the OIDC
 //!   mandatory algorithm), `aud` is the client, carry `azp` but never `client_id`.
 //!
@@ -67,6 +67,8 @@ struct AccessTokenClaims<'a> {
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     amr: &'a [String],
     preferred_username: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
     groups: &'a [String],
 }
 
@@ -131,6 +133,11 @@ pub fn access_token(
         auth_time: subject.auth_time.as_secs(),
         amr: subject.amr,
         preferred_username: &subject.user.username,
+        name: subject
+            .user
+            .display_name
+            .as_deref()
+            .filter(|name| !name.is_empty()),
         groups: &groups,
     };
     let key = signer(keys, Algorithm::Es256, now)?;

@@ -63,6 +63,10 @@ pub const IDENTITY_PREFIX: &str = "zeabur:";
 /// `accountType: Admin`.
 pub const ADMIN_GROUP: &str = "admins";
 
+/// Key of the Kubernetes user `extra` entry that holds the person's display name, the access
+/// token's `name` claim. Absent when the `User` has no display name.
+pub const NAME_EXTRA_KEY: &str = "identity.zeabur.com/name";
+
 /// Label naming the `User` object a record belongs to.
 pub const USER_LABEL: &str = "identity.zeabur.com/user";
 
