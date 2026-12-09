@@ -31,6 +31,8 @@
 //!   `userValidationRules` reject `system:` as well.
 //! - `client_id`, `amr` and `jti` are mapped into `extra` under `identity.zeabur.com/`, so `kubectl
 //!   auth whoami` and audit events tie a request to one token issuance.
+//! - `name` is mapped into `extra` as [`NAME_EXTRA_KEY`], so applications that ask the cluster who
+//!   a person is can show the display name. An empty result leaves the key out.
 //!
 //! # Distributions
 //!
@@ -85,7 +87,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
-use zeabur_identity_api::IDENTITY_PREFIX;
+use zeabur_identity_api::{IDENTITY_PREFIX, NAME_EXTRA_KEY};
 use zeabur_identity_core::config::{BaseUrl, ConfigError};
 use zeabur_identity_core::protocol::OPENID_CONFIGURATION_PATH;
 
@@ -387,6 +389,10 @@ pub fn authentication_configuration(options: &ApiserverOptions) -> Result<String
                     extra("client-id", "claims.client_id"),
                     extra("amr", "has(claims.amr) ? claims.amr : []"),
                     extra("jti", "claims.jti"),
+                    ExtraMapping {
+                        key: NAME_EXTRA_KEY.to_owned(),
+                        value_expression: r#"has(claims.name) ? claims.name : """#.to_owned(),
+                    },
                 ],
             },
             user_validation_rules: vec![
@@ -614,7 +620,8 @@ mod tests {
                     "extra": [
                         {"key": "identity.zeabur.com/client-id", "valueExpression": "claims.client_id"},
                         {"key": "identity.zeabur.com/amr", "valueExpression": "has(claims.amr) ? claims.amr : []"},
-                        {"key": "identity.zeabur.com/jti", "valueExpression": "claims.jti"}
+                        {"key": "identity.zeabur.com/jti", "valueExpression": "claims.jti"},
+                        {"key": "identity.zeabur.com/name", "valueExpression": "has(claims.name) ? claims.name : \"\""}
                     ]
                 },
                 "userValidationRules": [
