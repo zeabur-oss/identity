@@ -1,6 +1,6 @@
 {
   "private": true,
   "dependencies": {
-    "@zeabur-oss/release": "github:zeabur-oss/.github#eed14791ec2f21f1a2fc40e8258f3a4b89f7e349"
+    "@zeabur-oss/release": "github:zeabur-oss/.github#d0a0da9d56dee86beba7b02f933b47f80def9555"
   }
 }
