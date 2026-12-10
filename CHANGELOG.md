@@ -2,6 +2,14 @@
 
 All notable changes to Zeabur Identity. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (docs/internal/releasing.md).
 
+## 0.3.10 (2026-12-10)
+
+### Fixes
+
+#### The sign-in pages have a favicon and a title for each page
+
+The browser tab of every page Zeabur Identity serves now shows the Zeabur mark. Each page's title names the page in your language, followed by Zeabur Identity.
+
 ## 0.3.9 (2026-12-09)
 
 ### Fixes
