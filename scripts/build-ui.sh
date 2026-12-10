@@ -26,4 +26,5 @@ for file in app.css login.js setup.js account.js device.js; do
   rm "$out/$file"
 done
 cp "$geist/Geist-Variable.woff2" "$out/Geist-Variable.woff2"
+cp "$ui/favicon.svg" "$out/favicon.svg"
 (cd "$ui" && bun scripts/manifest.ts "$out")

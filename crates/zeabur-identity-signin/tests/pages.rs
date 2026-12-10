@@ -652,6 +652,7 @@ mod tests {
             ("/assets/setup.js", "text/javascript"),
             ("/assets/device.js", "text/javascript"),
             ("/assets/Geist-Variable.woff2", "font/woff2"),
+            ("/assets/favicon.svg", "image/svg+xml"),
         ] {
             let asset = get(&app, path, &[]).await;
             assert_eq!(asset.status, StatusCode::OK, "{path}");
@@ -674,6 +675,24 @@ mod tests {
                 get(&app, missing, &[]).await.status,
                 StatusCode::OK,
                 "{missing}"
+            );
+        }
+    }
+
+    /// Every page links the favicon and names itself in its language, then the product.
+    #[tokio::test]
+    async fn pages_link_the_favicon_and_have_a_title() {
+        let app = app().await;
+        for (lang, title) in [
+            ("en", "<title>Set up sign-in – Zeabur Identity</title>"),
+            ("zh-TW", "<title>設定登入方式 – Zeabur Identity</title>"),
+            ("zh-CN", "<title>设置登录方式 – Zeabur Identity</title>"),
+        ] {
+            let page = get(&app, &format!("/setup?lang={lang}"), &[]).await;
+            assert!(page.body.contains(title), "{lang}: {}", page.body);
+            assert!(
+                page.body
+                    .contains(r#"<link rel="icon" href="/assets/favicon.svg?v="#)
             );
         }
     }
