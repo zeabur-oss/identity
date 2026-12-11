@@ -42,7 +42,7 @@ Releases are signed in GitHub Actions by this repository's release workflow. The
 
 Releases up to v0.3.0 were signed by `release.yml` of `zeabur-oss/.github`; for those, use `identity='^https://github\.com/zeabur-oss/\.github/\.github/workflows/release\.yml@'` and `--signer-workflow zeabur-oss/.github/.github/workflows/release.yml`.
 
-You need the GitHub CLI (`gh`), `cosign` `3.x`, and GNU `sha256sum`. You also need Docker to pull images. Except for Docker, these command-line tools are available in the repository's `nix develop` shell.
+You need the GitHub CLI (`gh`), `cosign` 3.0.5 or later, and GNU `sha256sum`. You also need Docker to pull images. Except for Docker, these command-line tools are available in the repository's `nix develop` shell.
 
 <Steps>
 

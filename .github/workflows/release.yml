@@ -122,12 +122,14 @@ jobs:
           helm lint --strict chart --set global.domain=203.0.113.1.sslip.io
           helm package chart --destination published
           bun x zeabur-oss-release push-chart --out published "oci://ghcr.io/$owner/charts" "published/identity-$plain.tgz"
-          # Each platform image carries its own SBOM; the index carries both.
+          # Each platform image carries its own SBOM; the index carries both. They go to Rekor v2,
+          # as zeabur-oss-release signs.
+          cosign signing-config create --with-default-rekor-v2 --out "$RUNNER_TEMP/signing-config.json"
           index=$(awk '$1 == "index" { print $2 }' published/digests.txt)
           for arch in amd64 arm64; do
             sbom=candidates/candidate-$arch/zeabur-identity-$VERSION-linux-$arch.cdx.json
             for ref in "$(awk -v p="linux/$arch" '$1 == p { print $2 }' published/digests.txt)" "$index"; do
-              cosign attest --yes --type cyclonedx --predicate "$sbom" "$ref"
+              cosign attest --yes --signing-config "$RUNNER_TEMP/signing-config.json" --type cyclonedx --predicate "$sbom" "$ref"
             done
           done
           echo "subjects=$(jq -c . published/subjects.json)" >> "$GITHUB_OUTPUT"
