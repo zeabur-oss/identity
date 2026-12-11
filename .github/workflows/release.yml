@@ -38,7 +38,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@d0a0da9d56dee86beba7b02f933b47f80def9555 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@ec95bf3a8bea0839b4d90d03aafc8c1023e9fee8 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -68,7 +68,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@d0a0da9d56dee86beba7b02f933b47f80def9555 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@ec95bf3a8bea0839b4d90d03aafc8c1023e9fee8 # main
         with:
           nix-cache: false
       - name: Build the CLI and the image, and smoke them on k3s
@@ -95,7 +95,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@d0a0da9d56dee86beba7b02f933b47f80def9555 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@ec95bf3a8bea0839b4d90d03aafc8c1023e9fee8 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -122,12 +122,14 @@ jobs:
           helm lint --strict chart --set global.domain=203.0.113.1.sslip.io
           helm package chart --destination published
           bun x zeabur-oss-release push-chart --out published "oci://ghcr.io/$owner/charts" "published/identity-$plain.tgz"
-          # Each platform image carries its own SBOM; the index carries both.
+          # Each platform image carries its own SBOM; the index carries both. They go to Rekor v2,
+          # as zeabur-oss-release signs.
+          cosign signing-config create --with-default-rekor-v2 --out "$RUNNER_TEMP/signing-config.json"
           index=$(awk '$1 == "index" { print $2 }' published/digests.txt)
           for arch in amd64 arm64; do
             sbom=candidates/candidate-$arch/zeabur-identity-$VERSION-linux-$arch.cdx.json
             for ref in "$(awk -v p="linux/$arch" '$1 == p { print $2 }' published/digests.txt)" "$index"; do
-              cosign attest --yes --type cyclonedx --predicate "$sbom" "$ref"
+              cosign attest --yes --signing-config "$RUNNER_TEMP/signing-config.json" --type cyclonedx --predicate "$sbom" "$ref"
             done
           done
           echo "subjects=$(jq -c . published/subjects.json)" >> "$GITHUB_OUTPUT"
@@ -169,7 +171,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@d0a0da9d56dee86beba7b02f933b47f80def9555 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@ec95bf3a8bea0839b4d90d03aafc8c1023e9fee8 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -191,7 +193,7 @@ jobs:
             zeabur-identityctl >"$RUNNER_TEMP/zeabur-identityctl"
           chmod +x "$RUNNER_TEMP/zeabur-identityctl"
           "$RUNNER_TEMP/zeabur-identityctl" resources >assets/resources.json
-      - uses: zeabur-oss/.github/actions/release-draft@d0a0da9d56dee86beba7b02f933b47f80def9555 # main
+      - uses: zeabur-oss/.github/actions/release-draft@ec95bf3a8bea0839b4d90d03aafc8c1023e9fee8 # main
         with:
           version: ${{ env.VERSION }}
           name: Zeabur Identity
@@ -213,7 +215,7 @@ jobs:
       contents: write
       attestations: read
     steps:
-      - uses: zeabur-oss/.github/actions/release-verify@d0a0da9d56dee86beba7b02f933b47f80def9555 # main
+      - uses: zeabur-oss/.github/actions/release-verify@ec95bf3a8bea0839b4d90d03aafc8c1023e9fee8 # main
         with:
           version: ${{ env.VERSION }}
       - name: Verify the image and its SBOM, and smoke them

@@ -42,7 +42,7 @@ index  ghcr.io/zeabur-oss/identity@sha256:...
 
 v0.3.0 及更早的版本由 `zeabur-oss/.github` 的 `release.yml` 簽署，驗證時改用 `identity='^https://github\.com/zeabur-oss/\.github/\.github/workflows/release\.yml@'`；來源證明則用 `--signer-workflow zeabur-oss/.github/.github/workflows/release.yml`。
 
-你需要 GitHub CLI（`gh`）、`cosign` `3.x` 與 GNU `sha256sum`。拉取映像檔還需要 Docker。除了 Docker，其他命令列工具都可在儲存庫的 `nix develop` shell 中使用。
+你需要 GitHub CLI（`gh`）、`cosign`（3.0.5 或更新版本）與 GNU `sha256sum`。拉取映像檔還需要 Docker。除了 Docker，其他命令列工具都可在儲存庫的 `nix develop` shell 中使用。
 
 <Steps>
 
