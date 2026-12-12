@@ -1219,15 +1219,12 @@ async fn revoke<B: Backend>(
     };
     let result: Result<Response, Problem> = async {
         let account = account?;
-        let grants = service
+        let target = service
             .oauth
             .grants
-            .list(&account.user)
+            .get_for_user(&account.user, &name)
             .await
-            .map_err(Problem::internal)?;
-        let target = grants
-            .iter()
-            .find(|g| g.spec.name == name)
+            .map_err(Problem::internal)?
             .ok_or(NOT_FOUND)?;
         audit.session = Some(target.spec.name.clone());
         audit.credential.clone_from(&target.spec.credential);
