@@ -298,6 +298,20 @@ pub trait GrantStore: Send + Sync + 'static {
     /// Deletes a family. Deleting a missing family succeeds.
     fn revoke(&self, name: &str) -> impl Future<Output = Result<(), StoreError>> + Send;
 
+    /// Read a single family belonging to this incarnation of the user.
+    fn get_for_user(
+        &self,
+        user: &User,
+        name: &str,
+    ) -> impl Future<Output = Result<Option<Grant>, StoreError>> + Send {
+        async move {
+            Ok(self
+                .get(name)
+                .await?
+                .filter(|grant| grant.spec.name == name && grant.belongs_to(user)))
+        }
+    }
+
     /// The families of `user` (see [`Grant::belongs_to`]), read from storage, not a cache.
     fn list(&self, user: &User) -> impl Future<Output = Result<Vec<Grant>, StoreError>> + Send;
 

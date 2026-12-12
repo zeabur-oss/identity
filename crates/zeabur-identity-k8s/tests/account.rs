@@ -44,6 +44,7 @@ mod tests {
 
     #[derive(Default)]
     struct Backend {
+        grant_reads: Vec<String>,
         credentials: BTreeMap<String, Credential>,
         grants: BTreeMap<String, Grant>,
         users: BTreeMap<String, UserObject>,
@@ -215,6 +216,12 @@ mod tests {
             barrier.wait().await;
         }
         let backend = &mut *state.lock().await;
+        if *collection == "grants" && method == Method::GET {
+            backend.grant_reads.push(rest.join("/"));
+            if rest == ["forbidden"] {
+                return status(StatusCode::FORBIDDEN, "Forbidden");
+            }
+        }
         let request = Call {
             method: &method,
             rest,
@@ -859,6 +866,49 @@ mod tests {
         );
         let left = mock.state.lock().await.names();
         assert!(matches!(left.as_slice(), [_, ..]), "{left:?}");
+    }
+
+    #[tokio::test]
+    async fn one_grant_read_checks_the_user_label_owner_and_subject() {
+        let mut backend = Backend::default();
+        for i in 0..100 {
+            backend.insert(grant(&format!("session-{i}"), Some(ALICE_UID)));
+        }
+        backend.insert(grant("current", Some(ALICE_UID)));
+        backend.insert(grant("old", Some("old-uid")));
+        let mut foreign = grant("foreign", Some(ALICE_UID));
+        foreign.metadata.owner_references = Some(vec![owner("other")]);
+        backend.insert(foreign);
+        let mut missing = grant("unlabelled", Some(ALICE_UID));
+        missing.metadata.labels = None;
+        backend.insert(missing);
+        let mock = mock(backend).await;
+        let store = KubeGrantStore::new(Api::namespaced(mock.client.clone(), "test"));
+        assert!(
+            store
+                .get_for_user(&alice(), "current")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        for name in ["old", "foreign", "unlabelled", "missing", "../current"] {
+            assert!(
+                store.get_for_user(&alice(), name).await.unwrap().is_none(),
+                "{name}"
+            );
+        }
+        assert!(store.get_for_user(&alice(), "forbidden").await.is_err());
+        assert_eq!(
+            mock.state.lock().await.grant_reads,
+            [
+                "current",
+                "old",
+                "foreign",
+                "unlabelled",
+                "missing",
+                "forbidden"
+            ]
+        );
     }
 
     #[tokio::test]

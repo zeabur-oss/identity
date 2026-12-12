@@ -236,6 +236,31 @@ impl GrantStore for KubeGrantStore {
         }
     }
 
+    async fn get_for_user(&self, user: &User, name: &str) -> Result<Option<Grant>, StoreError> {
+        // A path parameter must be a single Kubernetes object name.
+        if name.len() > 253
+            || !name.split('.').all(|part| {
+                !part.is_empty()
+                    && !part.starts_with('-')
+                    && !part.ends_with('-')
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+        {
+            return Ok(None);
+        }
+        let object = self.api.get_opt(name).await.map_err(StoreError::backend)?;
+        Ok(object
+            .as_ref()
+            .filter(|o| {
+                o.labels().get(USER_LABEL) == Some(&user.name)
+                    && !owned_by_another(&o.metadata, &user.subject)
+            })
+            .map(from_object)
+            .filter(|grant| grant.spec.name == name && grant.belongs_to(user)))
+    }
+
     fn list(&self, user: &User) -> impl Future<Output = Result<Vec<Grant>, StoreError>> + Send {
         let api = self.api.clone();
         let user = user.clone();
