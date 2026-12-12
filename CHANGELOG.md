@@ -2,6 +2,18 @@
 
 All notable changes to Zeabur Identity. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (docs/internal/releasing.md).
 
+## 0.3.11 (2026-12-12)
+
+### Fixes
+
+#### Release signatures go to Rekor v2
+
+The signatures of Zeabur Identity's release files, images and chart are now recorded in Sigstore's Rekor v2 log, with a timestamp from Sigstore's timestamp authority. To verify them, use cosign 3.0.5 or later. The verification commands do not change, and earlier releases still verify.
+
+#### Revoking one session reads only that session
+
+The account page can revoke a session without listing every session you have. It still checks that the session belongs to your current account.
+
 ## 0.3.10 (2026-12-10)
 
 ### Fixes
