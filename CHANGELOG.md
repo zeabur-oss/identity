@@ -2,6 +2,14 @@
 
 All notable changes to Zeabur Identity. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (docs/internal/releasing.md).
 
+## 0.3.12 (2026-12-14)
+
+### Fixes
+
+#### Configure session timeouts in Helm
+
+Set `global.session.idle` and `global.session.absolute` to change how long clients can refresh tokens. Defaults remain 1 hour idle and 12 hours from sign-in. Longer sessions increase the risk from stolen credentials, including for administrators. Applications can still end sessions sooner.
+
 ## 0.3.11 (2026-12-12)
 
 ### Fixes
