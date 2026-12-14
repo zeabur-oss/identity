@@ -82,7 +82,7 @@ Pass the following options to `zeabur-identity` to adjust the limits. When gener
 
 Token lifetimes must be between 1 minute and 1 hour. Idle timeouts must not exceed `--refresh-absolute`.
 
-Set these Helm values or use `ZEABUR_IDENTITY_REFRESH_IDLE` and `ZEABUR_IDENTITY_REFRESH_ABSOLUTE`. Use positive whole seconds or equivalent durations such as `30d` and `60d`. The maximum must cover both idle limits. Clients can end sessions sooner and control whether their cookies survive browser restarts.
+Set these Helm values or use `ZEABUR_IDENTITY_REFRESH_IDLE` and `ZEABUR_IDENTITY_REFRESH_ABSOLUTE`. Include a unit, such as `3600s`, `1h` or `30d`. A bare number like `3600` prevents the server from starting. Durations must be positive multiples of one second. The maximum must cover both idle limits. Clients can end sessions sooner and control whether their cookies survive browser restarts.
 
 ```yaml
 global:

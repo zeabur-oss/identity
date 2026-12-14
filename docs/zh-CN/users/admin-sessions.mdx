@@ -82,7 +82,7 @@ Zeabur Identity 不保留单点登录会话，所以每次授权请求都会显�
 
 令牌有效期必须介于 1 分钟与 1 小时之间。空闲时限不得超过 `--refresh-absolute`。
 
-可以使用以下 Helm 配置，或设置环境变量 `ZEABUR_IDENTITY_REFRESH_IDLE` 和 `ZEABUR_IDENTITY_REFRESH_ABSOLUTE`。时间必须为正整数秒，也可以写成 `30d`、`60d`。两种空闲时限都不能超过总时限。应用可以提前结束会话，也会自行决定浏览器重启后是否保留 Cookie。
+可以使用以下 Helm 配置，或设置环境变量 `ZEABUR_IDENTITY_REFRESH_IDLE` 和 `ZEABUR_IDENTITY_REFRESH_ABSOLUTE`。请注明时间单位，例如 `3600s`、`1h` 或 `30d`。只填 `3600` 会导致服务器无法启动。时间换算成秒后必须是正整数。两种空闲时限都不能超过总时限。应用可以提前结束会话，也会自行决定浏览器重启后是否保留 Cookie。
 
 ```yaml
 global:

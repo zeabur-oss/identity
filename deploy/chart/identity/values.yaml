@@ -18,7 +18,8 @@ global:
   domain: ""
   # Refresh-token limits for all clients. Longer sessions increase exposure
   # if credentials leak. The absolute limit also applies to administrators.
-  # Keep it at least as long as both idle limits (admin default: 15m).
+  # Include a unit (3600s or 1h). Bare numbers prevent startup.
+  # Keep the absolute limit at least as long as both idle limits (admin default: 15m).
   session:
     idle: 1h
     absolute: 12h

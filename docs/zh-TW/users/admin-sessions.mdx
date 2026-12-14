@@ -82,7 +82,7 @@ Zeabur Identity 不保留單一登入工作階段，所以每次授權請求都�
 
 權杖有效期必須介於 1 分鐘與 1 小時之間。閒置時限不得超過 `--refresh-absolute`。
 
-可用以下 Helm 設定，或設定環境變數 `ZEABUR_IDENTITY_REFRESH_IDLE` 和 `ZEABUR_IDENTITY_REFRESH_ABSOLUTE`。時間須為正整數秒，也可寫成 `30d`、`60d`。兩種閒置時限都不能超過總時限。應用程式可以提早結束工作階段，也會自行決定瀏覽器重啟後是否保留 Cookie。
+可用以下 Helm 設定，或設定環境變數 `ZEABUR_IDENTITY_REFRESH_IDLE` 和 `ZEABUR_IDENTITY_REFRESH_ABSOLUTE`。請標明時間單位，例如 `3600s`、`1h` 或 `30d`。只填 `3600` 會導致伺服器無法啟動。時間換算成秒後須為正整數。兩種閒置時限都不能超過總時限。應用程式可以提早結束工作階段，也會自行決定瀏覽器重啟後是否保留 Cookie。
 
 ```yaml
 global:
