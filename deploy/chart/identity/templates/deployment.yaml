@@ -27,6 +27,11 @@
 {{- $_ := set . "value" (include "identity.issuer" $) }}
 {{- end }}
 {{- end }}
+{{- range $key := list "idle" "absolute" }}
+{{- $duration := required (printf "global.session.%s is required" $key) (index $.Values.global.session $key) }}
+{{- $name := printf "ZEABUR_IDENTITY_REFRESH_%s" (upper $key) }}
+{{- $_ := set $container "env" (append $container.env (dict "name" $name "value" (toString $duration))) }}
+{{- end }}
 {{- with $.Values.resources }}
 {{- $_ := set $container "resources" . }}
 {{- end }}
