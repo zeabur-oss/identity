@@ -23,7 +23,14 @@ static() {
   jactionlint
   helm lint --strict deploy/chart/identity --set global.domain=203.0.113.1.sslip.io
   # helm lint lets a failed `required` pass; template fails on it.
-  helm template deploy/chart/identity --set issuer=https://identity.example.com >/dev/null
+  local sessions
+  sessions=$(helm template deploy/chart/identity --set issuer=https://identity.example.com)
+  grep -A1 'name: ZEABUR_IDENTITY_REFRESH_IDLE$' <<<"$sessions" | grep -q 'value: 1h$'
+  grep -A1 'name: ZEABUR_IDENTITY_REFRESH_ABSOLUTE$' <<<"$sessions" | grep -q 'value: 12h$'
+  sessions=$(helm template deploy/chart/identity --set issuer=https://identity.example.com \
+    --set global.session.idle=30d,global.session.absolute=60d --show-only templates/deployment.yaml)
+  grep -A1 'name: ZEABUR_IDENTITY_REFRESH_IDLE$' <<<"$sessions" | grep -q 'value: 30d$'
+  grep -A1 'name: ZEABUR_IDENTITY_REFRESH_ABSOLUTE$' <<<"$sessions" | grep -q 'value: 60d$'
 }
 
 cargo_checks() {

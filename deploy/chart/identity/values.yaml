@@ -16,6 +16,12 @@ global:
   # The domain the addresses are under: Identity is identity.<domain>. Empty: <ip>.sslip.io, where
   # <ip> is the first node's ExternalIP, else its InternalIP. A parent chart shares it.
   domain: ""
+  # Refresh-token limits for all clients. Longer sessions increase exposure
+  # if credentials leak. The absolute limit also applies to administrators.
+  # Keep it at least as long as both idle limits (admin default: 15m).
+  session:
+    idle: 1h
+    absolute: 12h
 
 # The issuer: an https URL with no path. It must match kube-apiserver's issuer byte for byte.
 # Empty: https://identity.<global.domain>.

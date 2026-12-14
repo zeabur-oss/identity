@@ -3,7 +3,7 @@ title: Admin accounts and sessions
 description: Create and switch admin accounts, choose how admins sign in, adjust session durations, and set team mode.
 ---
 
-By default, admin accounts sign in with a passkey, or with a password and a code from an authenticator app. Their access tokens expire after 5 minutes. Access tokens for regular accounts expire after 10 minutes. You can choose how admins sign in and adjust session durations. Every session ends no later than 12 hours after sign-in.
+By default, admin accounts sign in with a passkey, or with a password and a code from an authenticator app. Their access tokens expire after 5 minutes. Access tokens for regular accounts expire after 10 minutes. You can choose how admins sign in and adjust session durations. By default, every session ends no later than 12 hours after sign-in.
 
 ## Create and switch admins
 
@@ -81,6 +81,23 @@ Pass the following options to `zeabur-identity` to adjust the limits. When gener
 | `--refresh-absolute` | `12h` | Maximum session duration from sign-in |
 
 Token lifetimes must be between 1 minute and 1 hour. Idle timeouts must not exceed `--refresh-absolute`.
+
+Set these Helm values or use `ZEABUR_IDENTITY_REFRESH_IDLE` and `ZEABUR_IDENTITY_REFRESH_ABSOLUTE`. Use positive whole seconds or equivalent durations such as `30d` and `60d`. The maximum must cover both idle limits. Clients can end sessions sooner and control whether their cookies survive browser restarts.
+
+```yaml
+global:
+  session:
+    idle: 1h
+    absolute: 12h
+```
+
+<Callout type="warn">
+
+These limits apply to all clients. Single-team admins normally share the regular idle timeout. The stricter admin policy keeps its 15-minute idle timeout, but the maximum changes for everyone. A stolen refresh token can keep a session active until that maximum. If you suspect theft, [revoke the session](./offboarding.mdx) immediately. Issued access tokens still work until expiry.
+
+[NIST SP 800-63B-4 §2.2.3](https://pages.nist.gov/800-63-4/sp800-63b.html) recommends at most 1 hour idle and 24 hours overall for AAL2. A 30-day idle timeout and 60-day maximum exceed both recommendations. Keep the defaults on shared systems.
+
+</Callout>
 
 ## Site-wide settings
 
