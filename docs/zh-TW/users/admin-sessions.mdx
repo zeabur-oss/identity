@@ -82,7 +82,7 @@ Zeabur Identity 不保留單一登入工作階段，所以每次授權請求都�
 
 權杖有效期必須介於 1 分鐘與 1 小時之間。閒置時限不得超過 `--refresh-absolute`。
 
-可用以下 Helm 設定，或設定環境變數 `ZEABUR_IDENTITY_REFRESH_IDLE` 和 `ZEABUR_IDENTITY_REFRESH_ABSOLUTE`。請標明時間單位，例如 `3600s`、`1h` 或 `30d`。只填 `3600` 會導致伺服器無法啟動。時間換算成秒後須為正整數。兩種閒置時限都不能超過總時限。應用程式可以提早結束工作階段，也會自行決定瀏覽器重啟後是否保留 Cookie。
+使用 Helm 安裝時，可用以下設定調整閒置時限和總時限。範例顯示預設值。請加上時間單位，例如 `1h` 或 `3600s`，換算成秒後須為正整數。
 
 ```yaml
 global:
@@ -91,11 +91,11 @@ global:
     absolute: 12h
 ```
 
+未使用 Helm 時，可設定環境變數 `ZEABUR_IDENTITY_REFRESH_IDLE` 和 `ZEABUR_IDENTITY_REFRESH_ABSOLUTE`。
+
 <Callout type="warn">
 
-這些設定會影響所有用戶端。單一團隊的管理員通常沿用一般帳號的閒置時限。較嚴格的管理員政策仍維持閒置 15 分鐘，但總時限會一起變更。取得更新權杖的人可能持續使用到總時限。若懷疑外洩，請立即[撤銷工作階段](./offboarding.mdx)。已核發的存取權杖在到期前仍有效。
-
-[NIST SP 800-63B-4 §2.2.3](https://pages.nist.gov/800-63-4/sp800-63b.html) 建議 AAL2 閒置不超過 1 小時、總長不超過 24 小時。閒置 30 天、總長 60 天會超過兩項建議。共用環境建議保留預設值。
+總時限適用於所有帳號，包括管理員。時限越長，外洩的更新權杖就可能被冒用越久。若懷疑權杖外洩，請立即[撤銷工作階段](./offboarding.mdx)。已核發的存取權杖在到期前仍有效。
 
 </Callout>
 

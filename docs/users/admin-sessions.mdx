@@ -82,7 +82,7 @@ Pass the following options to `zeabur-identity` to adjust the limits. When gener
 
 Token lifetimes must be between 1 minute and 1 hour. Idle timeouts must not exceed `--refresh-absolute`.
 
-Set these Helm values or use `ZEABUR_IDENTITY_REFRESH_IDLE` and `ZEABUR_IDENTITY_REFRESH_ABSOLUTE`. Include a unit, such as `3600s`, `1h` or `30d`. A bare number like `3600` prevents the server from starting. Durations must be positive multiples of one second. The maximum must cover both idle limits. Clients can end sessions sooner and control whether their cookies survive browser restarts.
+With Helm, set `global.session.idle` and `global.session.absolute`. The example shows the defaults. Include a unit and use positive multiples of one second, such as `1h` or `3600s`.
 
 ```yaml
 global:
@@ -91,11 +91,11 @@ global:
     absolute: 12h
 ```
 
+Without Helm, set `ZEABUR_IDENTITY_REFRESH_IDLE` and `ZEABUR_IDENTITY_REFRESH_ABSOLUTE`.
+
 <Callout type="warn">
 
-These limits apply to all clients. Single-team admins normally share the regular idle timeout. The stricter admin policy keeps its 15-minute idle timeout, but the maximum changes for everyone. A stolen refresh token can keep a session active until that maximum. If you suspect theft, [revoke the session](./offboarding.mdx) immediately. Issued access tokens still work until expiry.
-
-[NIST SP 800-63B-4 §2.2.3](https://pages.nist.gov/800-63-4/sp800-63b.html) recommends at most 1 hour idle and 24 hours overall for AAL2. A 30-day idle timeout and 60-day maximum exceed both recommendations. Keep the defaults on shared systems.
+The maximum duration applies to all accounts, including admins. Extending it gives anyone with a stolen refresh token more time to use it. If you suspect a leak, [revoke the session](./offboarding.mdx). Access tokens already issued remain valid until they expire.
 
 </Callout>
 
