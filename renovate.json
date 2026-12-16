@@ -24,6 +24,16 @@
         "patch"
       ],
       "groupName": "ui (non-major)"
+    },
+    {
+      "description": "public-suffix must be the version passkey-client depends on, whose types it shares; it moves with passkey.",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "public-suffix"
+      ],
+      "enabled": false
     }
   ],
   "customManagers": [
