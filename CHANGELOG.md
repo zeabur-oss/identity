@@ -2,6 +2,12 @@
 
 All notable changes to Zeabur Identity. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (docs/internal/releasing.md).
 
+## 0.3.13 (2026-12-16)
+
+### Security
+
+- Zeabur Identity asks search engines to exclude sign-in and account pages from search results
+
 ## 0.3.12 (2026-12-14)
 
 ### Fixes
