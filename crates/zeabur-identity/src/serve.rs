@@ -240,6 +240,24 @@ fn limits(router: axum::Router) -> axum::Router {
         ))
 }
 
+fn crawler_policy(router: axum::Router) -> axum::Router {
+    router
+        // Crawlers need access to read the noindex header.
+        .route(
+            "/robots.txt",
+            axum::routing::get(|| async { "User-agent: *\nAllow: /\n" }),
+        )
+        .layer(axum::middleware::map_response(
+            |mut response: axum::response::Response| async move {
+                response.headers_mut().insert(
+                    "x-robots-tag",
+                    HeaderValue::from_static("noindex, nofollow, nosnippet"),
+                );
+                response
+            },
+        ))
+}
+
 /// The Kubernetes stores.
 struct Kube;
 
@@ -336,7 +354,7 @@ async fn run<S: KeyStore, B: Backend<Clock = SystemClock>>(
         http,
         used_states: OneTimeIds::default(),
     }))));
-    let app = limits(app);
+    let app = limits(crawler_policy(app));
     let listener = TcpListener::bind(config.listen).await?;
     tracing::info!(address = %listener.local_addr()?, issuer = %config.issuer, "listening");
 
@@ -405,6 +423,27 @@ mod tests {
 
     fn request(path: &str) -> Request<Body> {
         Request::builder().uri(path).body(Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn robots_allows_crawlers_to_read_the_noindex_header() {
+        let app = crawler_policy(axum::Router::new().route("/login", get(|| async { "Sign in" })));
+        let response = app.clone().oneshot(request("/robots.txt")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 128)
+            .await
+            .unwrap();
+        assert_eq!(body, "User-agent: *\nAllow: /\n");
+
+        let response = app.oneshot(request("/login")).await.unwrap();
+        assert_eq!(
+            response.headers()["x-robots-tag"],
+            "noindex, nofollow, nosnippet"
+        );
     }
 
     async fn assert_route_isolation(saturated: &'static str) {
