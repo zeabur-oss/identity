@@ -5,19 +5,45 @@ use jiff::Span;
 use zeabur_identity_core::config::{BaseUrl, ConfigError};
 use zeabur_identity_k8s::kube_config::{DiscoveryMode, Distro};
 
+use crate::guide::Topic;
+
 /// Administer Zeabur Identity with your own kubeconfig: install manifests, configure
 /// kube-apiserver, issue setup links and invitations, register clients.
 #[derive(Debug, Parser)]
-#[command(name = "zeabur-identityctl", version, about)]
+#[command(
+    name = "zeabur-identityctl",
+    version,
+    about,
+    after_help = "Agents: run `zeabur-identityctl guide` first. It lists the topics and the rules."
+)]
 pub(crate) struct Cli {
+    /// `json` prints an error as one JSON object on stderr and `client create` as one JSON
+    /// object on stdout.
+    #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]
+    pub output: OutputFormat,
     /// The command to run.
     #[command(subcommand)]
     pub command: Command,
 }
 
+/// Output format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum OutputFormat {
+    /// Plain text, and for `client create` the `OAuthClient` for `kubectl apply`.
+    Text,
+    /// JSON: one object for an error on stderr, and one for `client create` on stdout.
+    Json,
+}
+
 /// Subcommands.
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
+    /// Print how to use this tool: its topics and rules, or the steps of one topic. Read it
+    /// before anything else.
+    Guide {
+        /// The topic to print; without one, the list of topics and the rules.
+        topic: Option<Topic>,
+    },
     /// Print the custom resource definitions as a Kubernetes `List` (JSON), for
     /// `zeabur-identityctl crds | kubectl apply -f -`.
     Crds,
@@ -102,19 +128,6 @@ pub(crate) struct ClientCreateArgs {
     /// Namespace Zeabur Identity runs in.
     #[arg(long, env = "ZEABUR_IDENTITY_NAMESPACE", default_value = zeabur_identity_k8s::rbac::DEFAULT_NAMESPACE)]
     pub namespace: String,
-    /// What to print on stdout.
-    #[arg(long, value_enum, default_value_t = ClientOutput::Manifest)]
-    pub output: ClientOutput,
-}
-
-/// Output of `zeabur-identityctl client create`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum ClientOutput {
-    /// The `OAuthClient` for `kubectl apply`; a confidential client's secret goes to stderr.
-    Manifest,
-    /// One JSON object with `clientId`, `secret` (confidential clients only) and the
-    /// `OAuthClient` as `manifest`.
-    Json,
 }
 
 /// Client type.
