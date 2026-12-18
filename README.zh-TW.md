@@ -90,6 +90,16 @@ zeabur-identityctl setup-link --username admin
 - [管理使用者](docs/zh-TW/users/manage-users.mdx)：群組、管理員權限、遺失通行密鑰、移除成員；也可以寫一個小腳本[從目錄同步使用者](docs/zh-TW/users/provisioning.mdx)。
 - 用 `zeabur-identityctl invite --username alice` 傳一次性連結給別人。伺服器要像上面一樣加上 `--invitations` 啟動，否則連結無法使用。
 
+### 交給 Agent 安裝
+
+先把 `zeabur-oss` skill 加到你的 Agent：
+
+```sh
+npx skills add zeabur-oss/zeabur
+```
+
+這個 skill 會讓 Agent 先執行 `zeabur-identityctl guide`。詳見[用 Agent 安裝](https://oss.zeabur.com/zh-TW/docs/zeabur/install/agent)。如果你之前加過舊的 `zeabur` 和 `zeabur-install` skill，用 `npx skills remove zeabur zeabur-install` 移除。
+
 ## 文件
 
 給 Zeabur 開源版使用者：

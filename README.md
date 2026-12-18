@@ -118,6 +118,16 @@ Then:
 - `zeabur-identityctl invite --username alice` to send someone a one-time link. It needs the server
   started with `--invitations`, as above; without it the link cannot be redeemed.
 
+### Let an agent do it
+
+Add the `zeabur-oss` skill to your agent:
+
+```sh
+npx skills add zeabur-oss/zeabur
+```
+
+The skill has the agent run `zeabur-identityctl guide` first. See [Install with an agent](https://oss.zeabur.com/docs/zeabur/install/agent). If you added the old `zeabur` and `zeabur-install` skills, remove them with `npx skills remove zeabur zeabur-install`.
+
 ## Documentation
 
 For Zeabur OSS users:
