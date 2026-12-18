@@ -51,14 +51,14 @@ mod tests {
     }
 
     #[test]
-    fn an_unusable_kubeconfig_exits_3() {
+    fn an_unusable_kubeconfig_is_cannot_check_and_exits_3() {
         let output = run(&["account-type", "alice", "admin", "--output=json"]);
         assert_eq!(output.status.code(), Some(3));
         let report = report(&output);
-        assert_eq!(report.kind, "unreachable");
+        assert_eq!(report.kind, "cannot_check");
         assert_eq!(
             report.next,
-            ["kubectl cluster-info", "zeabur-identityctl guide invite"]
+            ["kubectl config view", "zeabur-identityctl guide invite"]
         );
     }
 

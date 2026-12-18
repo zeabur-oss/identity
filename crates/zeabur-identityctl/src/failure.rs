@@ -16,8 +16,11 @@ pub(crate) enum Kind {
     Failed,
     /// A flag or value is wrong.
     InvalidCommandLine,
-    /// The cluster cannot be reached with the person's kubeconfig.
+    /// The cluster cannot be reached.
     Unreachable,
+    /// The cluster or the kubeconfig is reached, but the check cannot run: the kubeconfig cannot
+    /// be read or names no usable context, or the cluster forbids a read.
+    CannotCheck,
     /// A required value is missing; the person has to supply it.
     NeedsInput,
 }
@@ -27,7 +30,7 @@ impl Kind {
     pub(crate) const fn exit_code(self) -> u8 {
         match self {
             Self::Failed | Self::InvalidCommandLine => 2,
-            Self::Unreachable => 3,
+            Self::Unreachable | Self::CannotCheck => 3,
             Self::NeedsInput => 4,
         }
     }
@@ -58,17 +61,23 @@ impl Failure {
         Self::new(Kind::Failed, detail)
     }
 
-    /// Classifies an error by the Kubernetes client error in its chain: no connection or no usable
-    /// kubeconfig is `unreachable`; every other error is `failed`.
+    /// Classifies an error by the Kubernetes client error in its chain: no connection is
+    /// `unreachable`; no usable kubeconfig or a `403` is `cannot_check`; every other error is
+    /// `failed`.
     pub(crate) fn from_error(error: &(dyn Error + 'static)) -> Self {
         let mut current = Some(error);
         while let Some(error) = current {
-            if let Some(kube_error) = error.downcast_ref::<kube::Error>()
-                && is_unreachable(kube_error)
-            {
-                let mut failure = Self::new(Kind::Unreachable, error_text(error));
-                failure.next.push("kubectl cluster-info".to_owned());
-                return failure;
+            if let Some(kube_error) = error.downcast_ref::<kube::Error>() {
+                if is_unreachable(kube_error) {
+                    let mut failure = Self::new(Kind::Unreachable, error_text(error));
+                    failure.next.push("kubectl cluster-info".to_owned());
+                    return failure;
+                }
+                if is_cannot_check(kube_error) {
+                    let mut failure = Self::new(Kind::CannotCheck, error_text(error));
+                    failure.next.push("kubectl config view".to_owned());
+                    return failure;
+                }
             }
             current = error.source();
         }
@@ -96,13 +105,16 @@ impl Failure {
 }
 
 const fn is_unreachable(error: &kube::Error) -> bool {
-    matches!(
-        error,
-        kube::Error::HyperError(_)
-            | kube::Error::Service(_)
-            | kube::Error::InferConfig(_)
-            | kube::Error::Auth(_)
-    )
+    matches!(error, kube::Error::HyperError(_) | kube::Error::Service(_))
+}
+
+/// A kubeconfig that cannot be used, or a `403` on a read.
+fn is_cannot_check(error: &kube::Error) -> bool {
+    match error {
+        kube::Error::InferConfig(_) | kube::Error::Auth(_) => true,
+        kube::Error::Api(status) => status.code == 403,
+        _ => false,
+    }
 }
 
 fn error_text(error: &(dyn Error + 'static)) -> String {
@@ -118,6 +130,7 @@ mod tests {
         assert_eq!(Kind::Failed.exit_code(), 2);
         assert_eq!(Kind::InvalidCommandLine.exit_code(), 2);
         assert_eq!(Kind::Unreachable.exit_code(), 3);
+        assert_eq!(Kind::CannotCheck.exit_code(), 3);
         assert_eq!(Kind::NeedsInput.exit_code(), 4);
     }
 
@@ -136,6 +149,13 @@ mod tests {
         let failure = Failure::from_error(&refused);
         assert_eq!(failure.kind, Kind::Unreachable);
         assert_eq!(failure.next, ["kubectl cluster-info"]);
+
+        let forbidden = kube::Error::Api(Box::new(
+            kube::core::Status::failure("pods is forbidden", "Forbidden").with_code(403),
+        ));
+        let failure = Failure::from_error(&forbidden);
+        assert_eq!(failure.kind, Kind::CannotCheck);
+        assert_eq!(failure.next, ["kubectl config view"]);
 
         let denied = std::io::Error::other("forbidden");
         assert_eq!(Failure::from_error(&denied).kind, Kind::Failed);

@@ -20,8 +20,9 @@ on stderr. In JSON mode an error is one JSON object on stderr, and stdout stays 
 
 - `failed`: the command ran and failed. Read `detail`.
 - `invalid_command_line`: a flag or value is wrong. Read `detail`, fix the command line.
-- `unreachable`: the cluster cannot be reached with the person's kubeconfig. Ask the person to
-  check `kubectl cluster-info`.
+- `unreachable`: the cluster cannot be reached. Ask the person to check `kubectl cluster-info`.
+- `cannot_check`: the kubeconfig cannot be read or names no usable context, or the cluster forbids
+  a read. Ask the person to fix the kubeconfig or the rights.
 - `needs_input`: a required value is missing. Ask the person for it. Do not guess one.
 
 `next` lists commands to run next. It never holds a secret, a token or a one-time link.
@@ -36,5 +37,5 @@ zeabur-identityctl client create kubectl --type public --redirect-uri http://127
 |---|---|
 | 0 | It worked. |
 | 2 | It failed, or the command line is invalid. |
-| 3 | The cluster cannot be reached. |
+| 3 | The cluster cannot be reached, or the kubeconfig or the rights do not allow the check. |
 | 4 | The person must decide: a required value is missing. |
