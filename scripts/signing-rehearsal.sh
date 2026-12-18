@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
 
-k3s_image="${K3S_IMAGE:-rancher/k3s:v1.37.3-k3s1}"
+k3s_image="${K3S_IMAGE:-rancher/k3s:v1.37.4-k3s1}"
 cluster=zeabur-identity-rehearsal
 work="$(mktemp -d -p "${TMPDIR:-/tmp}" zeabur-identity-rehearsal.XXXXXX)"
 
