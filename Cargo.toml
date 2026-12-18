@@ -86,10 +86,10 @@ tower-http = { version = "0.7", default-features = false, features = ["set-heade
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "std"] }
 url = "2"
-webauthn-rs = { version = "=0.6.2", features = ["conditional-ui", "danger-allow-state-serialisation", "danger-credential-internals"] }
+webauthn-rs = { version = "=0.6.3", features = ["conditional-ui", "danger-allow-state-serialisation", "danger-credential-internals"] }
 # The authenticator data parser and `ResidentKeyRequirement`, which webauthn-rs does not
 # re-export; same version as webauthn-rs.
-webauthn-rs-core = "=0.6.2"
+webauthn-rs-core = "=0.6.3"
 
 # Lint policy (see CONTRIBUTING.md).
 # Everything is `warn` so work in progress still compiles; CI runs with `-D warnings`.

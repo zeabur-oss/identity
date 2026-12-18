@@ -785,12 +785,6 @@ reason = "WebAuthn relying party"
 approved = "2026-10-29"
 
 [[crate]]
-name = "data-encoding"
-kind = "unsafe"
-reason = "WebAuthn relying party"
-approved = "2026-10-28"
-
-[[crate]]
 name = "der"
 kind = "unsafe"
 reason = "WebAuthn relying party: DER encoding of attestation certificates and keys (RustCrypto)"
@@ -810,12 +804,6 @@ approved = "2026-11-11"
 
 [[crate]]
 name = "flagset"
-kind = "unsafe"
-reason = "WebAuthn relying party"
-approved = "2026-10-28"
-
-[[crate]]
-name = "generic-array"
 kind = "unsafe"
 reason = "WebAuthn relying party"
 approved = "2026-10-28"
@@ -875,12 +863,6 @@ reason = "WebAuthn relying party"
 approved = "2026-10-28"
 
 [[crate]]
-name = "num-bigint"
-kind = "unsafe"
-reason = "WebAuthn relying party"
-approved = "2026-10-28"
-
-[[crate]]
 name = "pem-rfc7468"
 kind = "unsafe"
 reason = "WebAuthn relying party"
@@ -912,12 +894,6 @@ approved = "2026-10-28"
 
 [[crate]]
 name = "rand"
-kind = "unsafe"
-reason = "WebAuthn relying party"
-approved = "2026-10-28"
-
-[[crate]]
-name = "rand_core"
 kind = "unsafe"
 reason = "WebAuthn relying party"
 approved = "2026-10-28"
@@ -1028,12 +1004,6 @@ approved = "2026-10-28"
 
 [[crate]]
 name = "synstructure"
-kind = "unsafe"
-reason = "Build time only: procedural macros and parsers used while compiling the WebAuthn stack"
-approved = "2026-10-28"
-
-[[crate]]
-name = "time-macros"
 kind = "unsafe"
 reason = "Build time only: procedural macros and parsers used while compiling the WebAuthn stack"
 approved = "2026-10-28"
