@@ -177,6 +177,12 @@ fn client_create(args: ClientCreateArgs, format: OutputFormat) -> Result<(), Fai
         audiences: args.audiences,
         home_url: args.home_url,
     };
+    if new.redirect_uris.is_empty() && new.grant_types.contains(&GrantType::AuthorizationCode) {
+        return Err(Failure::new(
+            Kind::NeedsInput,
+            "the authorization_code grant needs a redirect URI; give one with --redirect-uri",
+        ));
+    }
     let registration = zeabur_identity_k8s::clients::register(new, &args.namespace)
         .map_err(|error| Failure::new(Kind::InvalidCommandLine, error.to_string()))?;
     if format == OutputFormat::Json {

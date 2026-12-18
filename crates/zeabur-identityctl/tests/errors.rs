@@ -58,6 +58,27 @@ mod tests {
     }
 
     #[test]
+    fn an_authorization_code_client_without_a_redirect_uri_exits_4() {
+        let output = run(&[
+            "client",
+            "create",
+            "grafana",
+            "--type",
+            "confidential",
+            "--output",
+            "json",
+        ]);
+        assert_eq!(output.status.code(), Some(4));
+        let report = report(&output);
+        assert_eq!(report.kind, "needs_input");
+        assert!(
+            report.detail.contains("--redirect-uri"),
+            "{}",
+            report.detail
+        );
+    }
+
+    #[test]
     fn an_unknown_topic_exits_2_and_lists_the_topics() {
         let output = run(&["guide", "nothing", "--output", "json"]);
         assert_eq!(output.status.code(), Some(2));
