@@ -110,11 +110,8 @@ const fn is_unreachable(error: &kube::Error) -> bool {
 
 /// A kubeconfig that cannot be used, or a `403` on a read.
 fn is_cannot_check(error: &kube::Error) -> bool {
-    match error {
-        kube::Error::InferConfig(_) | kube::Error::Auth(_) => true,
-        kube::Error::Api(status) => status.code == 403,
-        _ => false,
-    }
+    matches!(error, kube::Error::InferConfig(_) | kube::Error::Auth(_))
+        || matches!(error, kube::Error::Api(status) if status.code == 403)
 }
 
 fn error_text(error: &(dyn Error + 'static)) -> String {
