@@ -9,7 +9,7 @@ mod output;
 use std::process::ExitCode;
 
 use clap::Parser as _;
-use clap::error::ErrorKind as ClapErrorKind;
+use clap::error::{ContextKind, ContextValue, ErrorKind as ClapErrorKind};
 use zeabur_identity_api::user::AccountType;
 use zeabur_identity_core::clock::Clock as _;
 use zeabur_identity_core::config::{ConfigError, duration};
@@ -35,13 +35,24 @@ async fn main() -> ExitCode {
     }
 }
 
+/// Whether clap rejects the command line for a missing value: a required argument that is left
+/// out, or a flag that is given without its operand (clap's empty value error).
+fn needs_a_value(error: &clap::Error) -> bool {
+    let empty_operand = matches!(
+        error.get(ContextKind::InvalidValue),
+        Some(ContextValue::String(value)) if value.is_empty()
+    );
+    error.kind() == ClapErrorKind::MissingRequiredArgument
+        || (error.kind() == ClapErrorKind::InvalidValue && empty_operand)
+}
+
 /// Reports a command line clap rejects. Help and version go to stdout with exit code 0; a missing
 /// required value needs the person (exit code 4); anything else is an invalid command line.
 fn usage_failure(error: &clap::Error, json: bool) -> ExitCode {
     if !error.use_stderr() {
         error.exit();
     }
-    let kind = if error.kind() == ClapErrorKind::MissingRequiredArgument {
+    let kind = if needs_a_value(error) {
         Kind::NeedsInput
     } else {
         Kind::InvalidCommandLine

@@ -42,6 +42,22 @@ mod tests {
     }
 
     #[test]
+    fn a_flag_without_its_operand_exits_4() {
+        let args = [
+            "manifests",
+            "--issuer",
+            "https://login.example.com",
+            "--image",
+            "--output=json",
+        ];
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(4));
+        let report = report(&output);
+        assert_eq!(report.kind, "needs_input");
+        assert!(report.detail.contains("--image"), "{}", report.detail);
+    }
+
+    #[test]
     fn an_unknown_topic_exits_2_and_lists_the_topics() {
         let output = run(&["guide", "nothing", "--output", "json"]);
         assert_eq!(output.status.code(), Some(2));
