@@ -2,23 +2,110 @@
 #![forbid(unsafe_code)]
 
 mod cli;
+mod failure;
+mod guide;
 mod output;
 
 use std::process::ExitCode;
 
 use clap::Parser as _;
+use clap::error::{ContextKind, ContextValue, ErrorKind as ClapErrorKind};
 use zeabur_identity_api::user::AccountType;
 use zeabur_identity_core::clock::Clock as _;
 use zeabur_identity_core::config::{ConfigError, duration};
 
 use crate::cli::{
     AccountTypeArg, AccountTypeArgs, Cli, ClientCommand, ClientCreateArgs, ClientGrantType,
-    ClientKind, ClientOutput, Command, InviteArgs, KubeConfigArgs, SetupLinkArgs, SigningAlg,
+    ClientKind, Command, InviteArgs, KubeConfigArgs, OutputFormat, SetupLinkArgs, SigningAlg,
 };
+use crate::failure::{Failure, Kind};
+use crate::guide::Topic;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match Cli::parse().command {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => return usage_failure(&error, json_requested(std::env::args())),
+    };
+    let format = cli.output;
+    let topic = topic_of(&cli.command);
+    match run(cli).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => failure.with_guide(topic).report(format),
+    }
+}
+
+/// Whether clap rejects the command line for a missing value: a required argument that is left
+/// out, or a flag that is given without its operand (clap's empty value error).
+fn needs_a_value(error: &clap::Error) -> bool {
+    let empty_operand = matches!(
+        error.get(ContextKind::InvalidValue),
+        Some(ContextValue::String(value)) if value.is_empty()
+    );
+    error.kind() == ClapErrorKind::MissingRequiredArgument
+        || (error.kind() == ClapErrorKind::InvalidValue && empty_operand)
+}
+
+/// Reports a command line clap rejects. Help and version go to stdout with exit code 0; a missing
+/// required value needs the person (exit code 4); anything else is an invalid command line.
+fn usage_failure(error: &clap::Error, json: bool) -> ExitCode {
+    if !error.use_stderr() {
+        error.exit();
+    }
+    let kind = if needs_a_value(error) {
+        Kind::NeedsInput
+    } else {
+        Kind::InvalidCommandLine
+    };
+    if !json {
+        output::stderr(error.to_string().trim_end());
+        return ExitCode::from(kind.exit_code());
+    }
+    let message = error.to_string();
+    let detail = message
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let detail = detail.strip_prefix("error: ").unwrap_or(&detail);
+    let mut failure = Failure::new(kind, detail);
+    failure.next.push("zeabur-identityctl guide".to_owned());
+    failure.report(OutputFormat::Json)
+}
+
+/// Whether the arguments ask for `--output json`; clap cannot say when parsing failed.
+fn json_requested(args: impl Iterator<Item = String>) -> bool {
+    let mut previous_is_output = false;
+    for arg in args {
+        if arg == "--output=json" || (previous_is_output && arg == "json") {
+            return true;
+        }
+        previous_is_output = arg == "--output";
+    }
+    false
+}
+
+const fn topic_of(command: &Command) -> Topic {
+    match command {
+        Command::Crds
+        | Command::Rbac { .. }
+        | Command::Manifests(_)
+        | Command::Resources
+        | Command::KubeConfig(_) => Topic::Install,
+        Command::SetupLink(_) => Topic::SetupLink,
+        Command::Invite(_) | Command::AccountType(_) => Topic::Invite,
+        Command::Client { .. } => Topic::Client,
+        Command::Guide { .. } => Topic::Output,
+    }
+}
+
+async fn run(cli: Cli) -> Result<(), Failure> {
+    match cli.command {
+        Command::Guide { topic } => {
+            output::stdout(&topic.map_or_else(guide::index, |topic| topic.text().to_owned()));
+            Ok(())
+        }
         Command::SetupLink(args) => setup_link(&args).await,
         Command::Crds => print_json(zeabur_identity_api::definitions_json()),
         Command::Rbac { namespace } => {
@@ -39,16 +126,21 @@ async fn main() -> ExitCode {
         Command::AccountType(args) => account_type(&args).await,
         Command::Client {
             command: ClientCommand::Create(args),
-        } => client_create(args),
+        } => client_create(args, cli.output),
     }
 }
 
-fn resources() -> ExitCode {
-    let Some(request_memory_mib) = zeabur_identity_k8s::deployment::default_request_memory_mib()
-    else {
-        output::stderr("error: the Deployment's memory request is not a whole number of Mi");
-        return ExitCode::FAILURE;
-    };
+async fn kube_client() -> Result<kube::Client, Failure> {
+    kube::Client::try_default()
+        .await
+        .map_err(|error| Failure::from_error(&error))
+}
+
+fn resources() -> Result<(), Failure> {
+    let request_memory_mib = zeabur_identity_k8s::deployment::default_request_memory_mib()
+        .ok_or_else(|| {
+            Failure::failed("the Deployment's memory request is not a whole number of Mi")
+        })?;
     print_json(serde_json::to_string(&Resources { request_memory_mib }))
 }
 
@@ -59,7 +151,7 @@ struct Resources {
     request_memory_mib: u64,
 }
 
-fn client_create(args: ClientCreateArgs) -> ExitCode {
+fn client_create(args: ClientCreateArgs, format: OutputFormat) -> Result<(), Failure> {
     use kube::ResourceExt as _;
     use zeabur_identity_api::client::{ClientRegistration, ClientType, GrantType};
     let new = zeabur_identity_k8s::clients::NewClient {
@@ -85,35 +177,33 @@ fn client_create(args: ClientCreateArgs) -> ExitCode {
         audiences: args.audiences,
         home_url: args.home_url,
     };
-    let registration = match zeabur_identity_k8s::clients::register(new, &args.namespace) {
-        Ok(registration) => registration,
-        Err(error) => {
-            output::stderr(&format!("error: {error}"));
-            return ExitCode::FAILURE;
-        }
-    };
-    if args.output == ClientOutput::Json {
+    if new.redirect_uris.is_empty() && new.grant_types.contains(&GrantType::AuthorizationCode) {
+        return Err(Failure::new(
+            Kind::NeedsInput,
+            "the authorization_code grant needs a redirect URI; give one with --redirect-uri",
+        ));
+    }
+    let registration = zeabur_identity_k8s::clients::register(new, &args.namespace)
+        .map_err(|error| Failure::new(Kind::InvalidCommandLine, error.to_string()))?;
+    if format == OutputFormat::Json {
         return print_json(serde_json::to_string_pretty(&ClientRegistration {
             client_id: registration.client.name_any(),
             secret: registration.secret,
             manifest: registration.client,
         }));
     }
-    let code = print_json(serde_json::to_string_pretty(&registration.client));
+    print_json(serde_json::to_string_pretty(&registration.client))?;
     if let Some(secret) = registration.secret {
         output::stderr(
             "Client secret (shown only once; the cluster keeps only its hash, so a lost secret has to be replaced):",
         );
         output::stderr(&secret);
     }
-    code
+    Ok(())
 }
 
-async fn invite(args: &InviteArgs) -> ExitCode {
-    let valid_for = match duration("--valid-for", args.valid_for) {
-        Ok(length) => length,
-        Err(error) => return flag_error(&error),
-    };
+async fn invite(args: &InviteArgs) -> Result<(), Failure> {
+    let valid_for = flag_duration("--valid-for", args.valid_for)?;
     let invitee = zeabur_identity_k8s::invitations::Invitee {
         username: args.username.clone(),
         display_name: args.display_name.clone(),
@@ -124,85 +214,61 @@ async fn invite(args: &InviteArgs) -> ExitCode {
             AccountType::Regular
         },
     };
-    let result = async {
-        let client = kube::Client::try_default().await?;
-        zeabur_identity_k8s::invitations::invite(
-            client,
-            &args.namespace,
-            &args.issuer,
-            &invitee,
-            valid_for,
-            args.reset,
-            zeabur_identity_core::clock::SystemClock.now(),
-        )
-        .await
-        .map_err(|error| -> Box<dyn std::error::Error> { Box::new(error) })
+    let client = kube_client().await?;
+    let created = zeabur_identity_k8s::invitations::invite(
+        client,
+        &args.namespace,
+        &args.issuer,
+        &invitee,
+        valid_for,
+        args.reset,
+        zeabur_identity_core::clock::SystemClock.now(),
+    )
+    .await
+    .map_err(|error| Failure::from_error(&error))?;
+    if !created.created_user {
+        output::stderr(&format!(
+            "User {} already exists; this command left its groups and account type unchanged.",
+            args.username
+        ));
     }
-    .await;
-    match result {
-        Ok(created) => {
-            if !created.created_user {
-                output::stderr(&format!(
-                    "User {} already exists; this command left its groups and account type unchanged.",
-                    args.username
-                ));
-            }
-            output::stdout(&created.url);
-            output::stderr(&format!(
-                "Send this link to {}. It works once and expires in {}.",
-                args.username,
-                span(valid_for)
-            ));
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            output::stderr(&format!("error: {error}"));
-            ExitCode::FAILURE
-        }
-    }
+    output::stdout(&created.url);
+    output::stderr(&format!(
+        "Send this link to {}. It works once and expires in {}.",
+        args.username,
+        span(valid_for)
+    ));
+    Ok(())
 }
 
-async fn account_type(args: &AccountTypeArgs) -> ExitCode {
+async fn account_type(args: &AccountTypeArgs) -> Result<(), Failure> {
     let account_type = match args.account_type {
         AccountTypeArg::Admin => AccountType::Admin,
         AccountTypeArg::Regular => AccountType::Regular,
     };
-    let result = async {
-        let client = kube::Client::try_default().await?;
-        zeabur_identity_k8s::users::set_account_type(
-            client,
-            &args.namespace,
-            &args.username,
-            account_type,
-        )
-        .await
-    }
-    .await;
-    match result {
-        Ok(_) => {
-            let note = match account_type {
-                AccountType::Admin => {
-                    "is now an admin account. It signs in with a passkey only; sessions from GitHub or Google end at their next refresh."
-                }
-                AccountType::Regular => {
-                    "is now a regular account. Its tokens lose the admins group at the next refresh, within 5 minutes."
-                }
-            };
-            output::stderr(&format!("{} {note}", args.username));
-            ExitCode::SUCCESS
+    let client = kube_client().await?;
+    zeabur_identity_k8s::users::set_account_type(
+        client,
+        &args.namespace,
+        &args.username,
+        account_type,
+    )
+    .await
+    .map_err(|error| Failure::from_error(&error))?;
+    let note = match account_type {
+        AccountType::Admin => {
+            "is now an admin account. It signs in with a passkey only; sessions from GitHub or Google end at their next refresh."
         }
-        Err(error) => {
-            output::stderr(&format!("error: {error}"));
-            ExitCode::FAILURE
+        AccountType::Regular => {
+            "is now a regular account. Its tokens lose the admins group at the next refresh, within 5 minutes."
         }
-    }
+    };
+    output::stderr(&format!("{} {note}", args.username));
+    Ok(())
 }
 
-async fn kube_config(args: &KubeConfigArgs) -> ExitCode {
-    let max_token_lifetime = match duration("--max-token-lifetime", args.max_token_lifetime) {
-        Ok(length) => length,
-        Err(error) => return flag_error(&error),
-    };
+async fn kube_config(args: &KubeConfigArgs) -> Result<(), Failure> {
+    let max_token_lifetime = flag_duration("--max-token-lifetime", args.max_token_lifetime)?;
     let request = zeabur_identity_k8s::kube_config::Request {
         namespace: args.namespace.clone(),
         distro: args.distro,
@@ -211,75 +277,49 @@ async fn kube_config(args: &KubeConfigArgs) -> ExitCode {
         audiences: args.audiences.clone(),
         max_token_lifetime,
     };
-    let result = async {
-        let client = kube::Client::try_default().await?;
-        zeabur_identity_k8s::kube_config::prepare(client, &request)
-            .await
-            .map_err(|error| -> Box<dyn std::error::Error> { Box::new(error) })
-    }
-    .await;
-    match result {
-        Ok(configuration) => {
-            output::stdout(configuration.trim_end());
-            output::stderr(
-                zeabur_identity_k8s::kube_config::instructions(args.distro, args.discovery)
-                    .trim_end(),
-            );
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            output::stderr(&format!("error: {error}"));
-            ExitCode::FAILURE
-        }
-    }
+    let client = kube_client().await?;
+    let configuration = zeabur_identity_k8s::kube_config::prepare(client, &request)
+        .await
+        .map_err(|error| Failure::from_error(&error))?;
+    output::stdout(configuration.trim_end());
+    output::stderr(
+        zeabur_identity_k8s::kube_config::instructions(args.distro, args.discovery).trim_end(),
+    );
+    Ok(())
 }
 
-async fn setup_link(args: &SetupLinkArgs) -> ExitCode {
-    let valid_for = match duration("--valid-for", args.valid_for) {
-        Ok(length) => length,
-        Err(error) => return flag_error(&error),
-    };
-    let result = async {
-        let client = kube::Client::try_default().await?;
-        let now = zeabur_identity_core::clock::SystemClock.now();
-        zeabur_identity_k8s::setup::issue_setup_link(
-            client,
-            &args.namespace,
-            &args.issuer,
-            &args.username,
-            valid_for,
-            args.reset,
-            now,
-        )
-        .await
-        .map_err(|error| -> Box<dyn std::error::Error> { Box::new(error) })
-    }
-    .await;
-    match result {
-        Ok(link) => {
-            output::stdout(&link.url);
-            output::stderr(&format!(
-                "Open this link in a browser to enroll a passkey for {}. It works once and expires in {}.",
-                args.username,
-                span(valid_for)
-            ));
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            output::stderr(&format!("error: {error}"));
-            ExitCode::FAILURE
-        }
-    }
+async fn setup_link(args: &SetupLinkArgs) -> Result<(), Failure> {
+    let valid_for = flag_duration("--valid-for", args.valid_for)?;
+    let client = kube_client().await?;
+    let now = zeabur_identity_core::clock::SystemClock.now();
+    let link = zeabur_identity_k8s::setup::issue_setup_link(
+        client,
+        &args.namespace,
+        &args.issuer,
+        &args.username,
+        valid_for,
+        args.reset,
+        now,
+    )
+    .await
+    .map_err(|error| Failure::from_error(&error))?;
+    output::stdout(&link.url);
+    output::stderr(&format!(
+        "Open this link in a browser to enroll a passkey for {}. It works once and expires in {}.",
+        args.username,
+        span(valid_for)
+    ));
+    Ok(())
+}
+
+/// A flag value the command cannot use.
+fn flag_duration(flag: &'static str, value: jiff::Span) -> Result<std::time::Duration, Failure> {
+    duration(flag, value)
+        .map_err(|error: ConfigError| Failure::new(Kind::InvalidCommandLine, error.to_string()))
 }
 
 /// A duration in the largest whole unit that states it exactly: `7 days`, `12 hours`, `90
 /// minutes`, `45 seconds`.
-/// A flag value the command cannot use: exit code 2, as for clap's own errors.
-fn flag_error(error: &ConfigError) -> ExitCode {
-    output::stderr(&format!("error: {error}"));
-    ExitCode::from(2)
-}
-
 fn span(duration: std::time::Duration) -> String {
     let secs = duration.as_secs();
     let (count, unit) = [(86_400, "day"), (3_600, "hour"), (60, "minute")]
@@ -290,24 +330,16 @@ fn span(duration: std::time::Duration) -> String {
     format!("{count} {unit}{plural}")
 }
 
-fn print_json(json: serde_json::Result<String>) -> ExitCode {
-    match json {
-        Ok(json) => {
-            output::stdout(&json);
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            output::stderr(&format!("error: {error}"));
-            ExitCode::FAILURE
-        }
-    }
+fn print_json(json: serde_json::Result<String>) -> Result<(), Failure> {
+    output::stdout(&json.map_err(|error| Failure::failed(error.to_string()))?);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use super::span;
+    use super::{json_requested, span};
 
     #[test]
     fn spans_use_the_largest_exact_unit() {
@@ -317,5 +349,20 @@ mod tests {
         assert_eq!(span(Duration::from_mins(90)), "90 minutes");
         assert_eq!(span(Duration::from_secs(45)), "45 seconds");
         assert_eq!(span(Duration::from_secs(0)), "0 seconds");
+    }
+
+    #[test]
+    fn json_output_is_found_in_the_raw_arguments() {
+        let args = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert!(json_requested(
+            args(&["ctl", "invite", "--output", "json"]).into_iter()
+        ));
+        assert!(json_requested(
+            args(&["ctl", "--output=json", "invite"]).into_iter()
+        ));
+        assert!(!json_requested(
+            args(&["ctl", "--output", "text", "json"]).into_iter()
+        ));
+        assert!(!json_requested(args(&["ctl", "invite"]).into_iter()));
     }
 }
