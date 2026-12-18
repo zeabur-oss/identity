@@ -5,6 +5,16 @@ description: Install Zeabur Identity on an existing Kubernetes cluster, configur
 
 Use a cluster admin's kubeconfig to install Zeabur Identity, then configure kube-apiserver authentication. After setup, you sign in from the browser and `kubectl` obtains short-lived tokens.
 
+## Let an agent do it
+
+Add the `zeabur-oss` skill to your agent:
+
+```sh
+npx skills add zeabur-oss/zeabur
+```
+
+The skill has the agent run `zeabur-identityctl guide` first. See [Install with an agent](https://oss.zeabur.com/docs/zeabur/install/agent). If you added the old `zeabur` and `zeabur-install` skills, remove them with `npx skills remove zeabur zeabur-install`.
+
 ## Before you begin
 
 - Prepare a kubeconfig with `cluster-admin` permissions.

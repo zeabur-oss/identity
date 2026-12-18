@@ -5,6 +5,16 @@ description: 在已有 Kubernetes 集群上安装 Zeabur Identity，配置 kube-
 
 使用集群管理员的 kubeconfig 安装 Zeabur Identity，再将认证配置交给 kube-apiserver。完成后，你在浏览器中登录，`kubectl` 就能获取短期令牌。
 
+## 交给 Agent 安装
+
+先把 `zeabur-oss` skill 添加到你的 Agent：
+
+```sh
+npx skills add zeabur-oss/zeabur
+```
+
+这个 skill 会让 Agent 先运行 `zeabur-identityctl guide`。详见[用 Agent 安装](https://oss.zeabur.com/zh-CN/docs/zeabur/install/agent)。如果你之前添加过旧的 `zeabur` 和 `zeabur-install` skill，用 `npx skills remove zeabur zeabur-install` 移除。
+
 ## 开始前
 
 - 准备具有 `cluster-admin` 权限的 kubeconfig。
