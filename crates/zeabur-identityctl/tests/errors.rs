@@ -75,6 +75,6 @@ mod tests {
         let output = run(&["guide"]);
         assert_eq!(output.status.code(), Some(0));
         let stdout = String::from_utf8(output.stdout).unwrap();
-        assert!(stdout.contains("Rules:"), "{stdout}");
+        assert!(stdout.contains("Rules for every task:"), "{stdout}");
     }
 }

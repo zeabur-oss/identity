@@ -92,7 +92,7 @@ const fn topic_of(command: &Command) -> Topic {
 async fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
         Command::Guide { topic } => {
-            output::stdout(&topic.map_or_else(guide::overview, |topic| topic.text().to_owned()));
+            output::stdout(&topic.map_or_else(guide::index, |topic| topic.text().to_owned()));
             Ok(())
         }
         Command::SetupLink(args) => setup_link(&args).await,

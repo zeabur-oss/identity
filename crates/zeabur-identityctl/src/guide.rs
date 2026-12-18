@@ -38,31 +38,25 @@ impl Topic {
     }
 }
 
-/// What `guide` prints without a topic.
-pub(crate) fn overview() -> String {
-    let topics = Topic::value_variants()
+/// The rules for every task, printed by `zeabur-identityctl guide`.
+pub(crate) const RULES: &str = include_str!("guide/rules.md");
+
+/// The version, the topics with one line each, and the rules.
+pub(crate) fn index() -> String {
+    let topics: Vec<String> = Topic::value_variants()
         .iter()
-        .map(|topic| {
-            let about = topic
-                .to_possible_value()
-                .and_then(|value| value.get_help().map(ToString::to_string))
-                .unwrap_or_default();
-            format!("  {:<11} {about}", topic.name())
+        .filter_map(ValueEnum::to_possible_value)
+        .map(|value| {
+            let help = value.get_help().map_or_default(ToString::to_string);
+            format!("  {:<11} {help}", value.get_name())
         })
-        .collect::<Vec<_>>()
-        .join("\n");
+        .collect();
     format!(
-        "zeabur-identityctl {} administers Zeabur Identity with your own kubeconfig: install \
-         manifests, kube-apiserver configuration, setup links, invitations and OAuth clients.\n\n\
-         Topics (run `zeabur-identityctl guide <topic>`):\n{topics}\n\n\
-         Rules:\n\
-         - It uses the person's own kubeconfig, which needs admin rights.\n\
-         - Show the person each object before `kubectl apply`.\n\
-         - A setup or invitation link is for the person to open on their own device. Never open \
-         it. Never paste it anywhere except to the person.\n\
-         - A confidential client's secret is printed once. Never echo it again.\n\
-         - The command never prompts. A missing value is an error that names the flag.",
-        env!("CARGO_PKG_VERSION")
+        "zeabur-identityctl {}: install Zeabur Identity, configure kube-apiserver, and issue setup \
+         links, invitations and OAuth clients, with the person's own kubeconfig.\n\nTopics \
+         (zeabur-identityctl guide <topic>):\n{}\n\n{RULES}",
+        env!("CARGO_PKG_VERSION"),
+        topics.join("\n"),
     )
 }
 
@@ -74,30 +68,31 @@ mod tests {
     use super::*;
     use crate::cli::Cli;
 
-    /// The command lines in a topic's `sh` blocks, with `\` continuations joined and a trailing
-    /// `| kubectl …` pipe or `> file` redirect removed.
-    fn commands(markdown: &str) -> Vec<String> {
+    /// The `zeabur-identityctl` command lines in the fenced blocks of `text`, split into words:
+    /// `\` continuations joined, a leading `sudo` and a trailing pipe or redirect left out.
+    fn commands(text: &str) -> Vec<Vec<String>> {
         let mut found = Vec::new();
-        let mut in_sh = false;
+        let mut fenced = false;
         let mut pending = String::new();
-        for line in markdown.lines() {
+        for line in text.lines().map(str::trim) {
             if line.starts_with("```") {
-                in_sh = line == "```sh";
+                fenced = !fenced;
                 continue;
             }
-            if !in_sh {
+            if !fenced {
                 continue;
             }
-            if let Some(joined) = line.strip_suffix('\\') {
-                pending.push_str(joined);
+            if let Some(head) = line.strip_suffix('\\') {
+                pending.push_str(head);
                 continue;
             }
             pending.push_str(line);
             let full = std::mem::take(&mut pending);
+            let full = full.strip_prefix("sudo ").unwrap_or(&full);
             if full.starts_with("zeabur-identityctl ") {
                 let command = full.split(" | ").next().unwrap_or_default();
                 let command = command.split(" > ").next().unwrap_or_default();
-                found.push(command.to_owned());
+                found.push(words(command));
             }
         }
         found
@@ -120,37 +115,59 @@ mod tests {
         words
     }
 
+    /// Every `zeabur-identityctl` line in the guide parses, so the guide keeps up with the
+    /// commands. A line without `--issuer` relies on `ZEABUR_IDENTITY_ISSUER`, which
+    /// `guide install` exports first.
     #[test]
-    fn every_command_in_every_topic_parses() {
-        for topic in Topic::value_variants() {
-            let found = commands(topic.text());
-            assert!(!found.is_empty(), "topic {} has no command", topic.name());
-            for command in found {
-                let mut args = words(&command);
-                let mut parsed = Cli::try_parse_from(&args);
-                if let Err(error) = &parsed
-                    && error.kind() == ErrorKind::MissingRequiredArgument
-                {
-                    args.extend(["--issuer".into(), "https://login.example.com".into()]);
-                    parsed = Cli::try_parse_from(&args);
-                }
-                assert!(
-                    parsed.is_ok(),
-                    "topic {}: `{command}`: {:?}",
-                    topic.name(),
-                    parsed.err()
-                );
+    fn every_command_in_the_guide_parses() {
+        let texts = Topic::value_variants()
+            .iter()
+            .map(|topic| topic.text())
+            .chain([RULES]);
+        let found: Vec<_> = texts.flat_map(commands).collect();
+        assert!(
+            !found.is_empty(),
+            "the guide shows zeabur-identityctl commands"
+        );
+        for mut args in found {
+            let mut parsed = Cli::try_parse_from(&args);
+            if let Err(error) = &parsed
+                && error.kind() == ErrorKind::MissingRequiredArgument
+            {
+                args.extend(["--issuer".into(), "https://login.example.com".into()]);
+                parsed = Cli::try_parse_from(&args);
+            }
+            if let Err(error) = parsed {
+                assert_eq!(error.kind(), ErrorKind::DisplayVersion, "{args:?}: {error}");
             }
         }
     }
 
     #[test]
-    fn the_overview_lists_every_topic_and_the_rules() {
-        let overview = overview();
+    fn continuations_sudo_pipes_and_redirects_are_one_command() {
+        let text = "```sh\nsudo zeabur-identityctl crds \\\n  --namespace \"zeabur one\" | kubectl apply -f - > out.json\n```\n";
+        assert_eq!(
+            commands(text),
+            [["zeabur-identityctl", "crds", "--namespace", "zeabur one"]]
+        );
+    }
+
+    /// An unknown topic is an invalid command line, which exits 2 and lists the topics.
+    #[test]
+    fn an_unknown_topic_lists_the_topics() {
+        let error = Cli::try_parse_from(["zeabur-identityctl", "guide", "nope"])
+            .expect_err("nope is not a topic");
+        assert_eq!(error.kind(), ErrorKind::InvalidValue);
+        assert_eq!(error.exit_code(), 2);
+        assert!(error.to_string().contains("setup-link"), "{error}");
+    }
+
+    #[test]
+    fn the_index_lists_every_topic_and_the_rules() {
+        let index = index();
         for topic in Topic::value_variants() {
-            assert!(overview.contains(&topic.name()), "{overview}");
+            assert!(index.contains(&topic.name()), "{index}");
         }
-        assert!(overview.contains("Never open it"));
-        assert!(overview.contains("printed once"));
+        assert!(index.contains(RULES));
     }
 }
