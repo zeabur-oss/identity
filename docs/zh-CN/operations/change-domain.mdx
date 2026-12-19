@@ -11,6 +11,16 @@ description: 检查新的 issuer，先恢复现有管理员账号，再帮助用
 
 先测试[不依赖 Identity 的管理入口](emergency-access.mdx)，并[备份 Identity](backup-restore.mdx)。切换期间保留这份管理员 kubeconfig。提前告知用户重置会移除哪些登录方式，约定私下核实身份的渠道。保留旧 DNS 记录和配置，方便回滚。
 
+## 更新上游 OAuth 和 OIDC 的回调地址
+
+如果配置了[外部账号登录](../users/upstream-sign-in.mdx)，请到各提供商修改原有应用。保留 `UpstreamProvider` 名称，使用新的 Identity 主机名和实际提供商名称，按 `https://login.example.com/upstream/<name>/callback` 的格式注册完整地址。
+
+- GitHub OAuth App 的 **Authorization callback URL** 填写 `https://login.example.com/upstream/github/callback`。
+- 在 Google OAuth 客户端的 **Authorized redirect URIs** 中添加 `https://login.example.com/upstream/google/callback`。
+- 如果提供商名称是 `keycloak`，在有效的重定向 URI 中添加 `https://login.example.com/upstream/keycloak/callback`。
+
+提供商允许多个地址时，先添加新地址，测试成功后、放弃旧域名前移除旧地址。只允许一个地址时，在切换时替换。面板的 `/auth/callback` 仍使用面板的主机名。
+
 ## 重置前先检查新的 issuer
 
 把新域名指向 Ingress，准备好 HTTPS 证书。单独安装 Identity 时，将 chart 的 `issuer` 设为不含路径的新 HTTPS 地址。随 Zeabur 安装时，修改 Zeabur chart 的 `identity.issuer`。使用清单安装时，更新 `ZEABUR_IDENTITY_ISSUER`，沿用原来的选项重新生成清单。应用后，把下面的地址换成你的新地址。
@@ -21,6 +31,8 @@ curl -fsS "$ZEABUR_IDENTITY_ISSUER/.well-known/openid-configuration"
 ```
 
 返回的 `issuer` 必须与上面的地址完全一致。按照[现有集群的安装步骤](../get-started/existing-cluster.mdx)，沿用原来的发现方式更新每台 API 服务器的认证配置。同步更新 OIDC 客户端，包括用户 kubeconfig 中的 `--oidc-issuer-url`。如果无法读取发现文档、证书有误或 issuer 验证失败，请先修复。重置账号无法解决这些问题。
+
+重置前，先用已关联的账号在无痕窗口逐一测试各提供商，确认返回新域名后仍是同一位 Identity 用户。如果重定向 URI 不匹配，请核对注册的地址。如果提示账号尚未关联，请核对上游 issuer 和账号 ID（GitHub 数字 ID 或 OIDC `sub`）。采用成对标识符（pairwise）的提供商可能因回调域名改变而返回不同的 `sub`。重新关联前请核实本人身份。即使上游 ID 不变，**完整重置也会删除原有关联**。恢复后，如果策略允许，请在账号页重新关联。
 
 ## 先恢复一位管理员的账号
 

@@ -11,6 +11,16 @@ description: 確認新的 issuer，先救援既有管理員帳號，再協助使
 
 先測試[不經過 Identity 的管理入口](emergency-access.mdx)，並[備份 Identity](backup-restore.mdx)。切換期間保留這份管理員 kubeconfig。事先告知使用者重設會移除哪些登入方式，約定私下核對身分的管道。保留舊 DNS 紀錄和設定，方便復原。
 
+## 更新上游 OAuth 和 OIDC 的回呼網址
+
+如果有設定[外部帳號登入](../users/upstream-sign-in.mdx)，請到各提供者修改原本的應用程式。保留 `UpstreamProvider` 名稱，使用新的 Identity 主機名稱和實際的提供者名稱，依 `https://login.example.com/upstream/<name>/callback` 的格式註冊完整網址。
+
+- GitHub OAuth App 的 **Authorization callback URL** 填入 `https://login.example.com/upstream/github/callback`。
+- Google OAuth 用戶端的 **Authorized redirect URIs** 加入 `https://login.example.com/upstream/google/callback`。
+- 如果提供者名稱是 `keycloak`，在有效的重新導向 URI 加入 `https://login.example.com/upstream/keycloak/callback`。
+
+提供者允許多個網址時，先加入新網址，測試成功後、放棄舊網域前移除舊網址。只允許一個網址時，在切換時替換。面板的 `/auth/callback` 仍使用面板的主機名稱。
+
 ## 重設前先確認新的 issuer
 
 把新網域指向 Ingress，準備好 HTTPS 憑證。單獨安裝 Identity 時，將 chart 的 `issuer` 設為不含路徑的新 HTTPS 網址。隨 Zeabur 安裝時，改 Zeabur chart 的 `identity.issuer`。用 manifest 安裝時，更新 `ZEABUR_IDENTITY_ISSUER`，沿用原本的選項重新產生 manifest。套用後，把下面的網址換成你的新網址。
@@ -21,6 +31,8 @@ curl -fsS "$ZEABUR_IDENTITY_ISSUER/.well-known/openid-configuration"
 ```
 
 回傳的 `issuer` 必須與上面的網址完全相同。依照[既有叢集的安裝步驟](../get-started/existing-cluster.mdx)，沿用原本的探索方式更新每台 API 伺服器的驗證設定。同步更新 OIDC 用戶端，包括使用者 kubeconfig 裡的 `--oidc-issuer-url`。如果讀不到探索文件、憑證有誤或 issuer 驗證失敗，請先修復。重設帳號無法解決這些問題。
+
+重設前，先用已連結的帳號在無痕視窗逐一測試各提供者，確認回到新網域後仍是同一位 Identity 使用者。若重新導向 URI 不符，請核對註冊的網址。若顯示帳號尚未連結，請核對上游 issuer 和帳號 ID（GitHub 數字 ID 或 OIDC `sub`）。採用成對識別碼（pairwise）的提供者可能因回呼網域改變而傳回不同的 `sub`。重新連結前請核對本人身分。即使上游 ID 不變，**完整重設也會刪除既有連結**。救援後，若政策允許，請到帳號頁重新連結。
 
 ## 先救援一位管理員
 

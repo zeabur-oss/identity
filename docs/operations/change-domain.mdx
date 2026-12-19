@@ -11,6 +11,16 @@ A password may still let you sign in, but [adding a passkey on the account page]
 
 Test [access independent of Identity](emergency-access.mdx) and [back up Identity](backup-restore.mdx). Keep that administrator kubeconfig available throughout the move. Tell users which sign-in methods a reset removes and agree on a private way to verify each person. Keep the old DNS record and configuration for rollback.
 
+## Update upstream OAuth and OIDC callbacks
+
+If you use [external sign-in](../users/upstream-sign-in.mdx), edit each existing app at its provider. Keep the `UpstreamProvider` name and register the exact URL `https://login.example.com/upstream/<name>/callback` with your new Identity host and actual provider name.
+
+- In the GitHub OAuth App, set **Authorization callback URL** to `https://login.example.com/upstream/github/callback`.
+- In the Google OAuth client, add `https://login.example.com/upstream/google/callback` under **Authorized redirect URIs**.
+- For a provider named `keycloak`, register `https://login.example.com/upstream/keycloak/callback` as a valid redirect URI.
+
+Where supported, add the new URL before switching and remove the old one after testing, while you still control the old hostname. Otherwise replace it at cutover. The dashboard’s `/auth/callback` stays on the dashboard host.
+
 ## Check the new issuer before resetting anyone
 
 Point the new hostname at the ingress and provision HTTPS. Set `issuer` in the standalone Identity chart or `identity.issuer` in the Zeabur chart to the new HTTPS URL without a path. For manifests, update `ZEABUR_IDENTITY_ISSUER` and regenerate them with your existing options. After applying the change, substitute your URL below.
@@ -21,6 +31,8 @@ curl -fsS "$ZEABUR_IDENTITY_ISSUER/.well-known/openid-configuration"
 ```
 
 The returned `issuer` must exactly match the URL above. Follow [the cluster instructions](../get-started/existing-cluster.mdx) to update authentication on every API server using the same discovery mode as before. Update OIDC clients, including `--oidc-issuer-url` in user kubeconfigs. If discovery, TLS or issuer validation fails, fix that first. Resetting an account cannot fix it.
+
+Before any reset, test each provider in a private window with a linked account. Confirm you return to the new host as the same Identity user. For a redirect mismatch, check the registered URL. For an unlinked account, check the upstream issuer and account ID (GitHub numeric ID or OIDC `sub`). A pairwise `sub` can change with the redirect host. Verify ownership before relinking. **A full reset removes existing links** even if the upstream ID stayed the same. After recovery, link those accounts again on the account page if policy permits.
 
 ## Recover one administrator first
 
