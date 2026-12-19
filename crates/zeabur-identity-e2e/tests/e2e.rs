@@ -1329,9 +1329,13 @@ mod tests {
             for cert in CertificateDer::pem_slice_iter(&pem) {
                 roots.add(cert.unwrap()).unwrap();
             }
-            let config = rustls::ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+            let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
             Self {
                 issuer: env("ZEABUR_IDENTITY_E2E_KEYCLOAK_ISSUER"),
                 address: env("ZEABUR_IDENTITY_E2E_KEYCLOAK_ADDRESS"),
