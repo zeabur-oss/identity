@@ -17,6 +17,7 @@
   pages:
     emergency-access: 保留不经过 Zeabur Identity 的入口
     backup-restore: 备份与恢复
+    change-domain: 更换 Identity 域名后重新注册通行密钥
     upgrade: 升级与回滚
 - group: reference
   label: 参考

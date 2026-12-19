@@ -1,0 +1,54 @@
+---
+title: Register passkeys again after changing the Identity hostname
+description: Check the new issuer, recover an existing administrator account, and help users register passkeys on the new host.
+---
+
+If only the Zeabur dashboard URL changed, stop here. Zeabur Identity uses the issuer hostname as the WebAuthn RP ID. Moving from `identity.example.com` to `login.example.com` changes that ID. Even synced passkeys for the old host cannot be used on the new one.
+
+A password may still let you sign in, but [adding a passkey on the account page](../users/manage-users.mdx) requires confirmation with an existing passkey. Use account recovery only for people who need a new passkey and cannot complete that confirmation.
+
+## Before the move
+
+Test [access independent of Identity](emergency-access.mdx) and [back up Identity](backup-restore.mdx). Keep that administrator kubeconfig available throughout the move. Tell users which sign-in methods a reset removes and agree on a private way to verify each person. Keep the old DNS record and configuration for rollback.
+
+## Check the new issuer before resetting anyone
+
+Point the new hostname at the ingress and provision HTTPS. Set `issuer` in the standalone Identity chart or `identity.issuer` in the Zeabur chart to the new HTTPS URL without a path. For manifests, update `ZEABUR_IDENTITY_ISSUER` and regenerate them with your existing options. After applying the change, substitute your URL below.
+
+```sh
+export ZEABUR_IDENTITY_ISSUER=https://login.example.com
+curl -fsS "$ZEABUR_IDENTITY_ISSUER/.well-known/openid-configuration"
+```
+
+The returned `issuer` must exactly match the URL above. Follow [the cluster instructions](../get-started/existing-cluster.mdx) to update authentication on every API server using the same discovery mode as before. Update OIDC clients, including `--oidc-issuer-url` in user kubeconfigs. If discovery, TLS or issuer validation fails, fix that first. Resetting an account cannot fix it.
+
+## Recover one administrator first
+
+Use the independent administrator kubeconfig. In the same shell, substitute the actual namespace and existing username. Confirm the cluster, user name, UID and groups before continuing.
+
+```sh
+NS=zeabur-identity
+RECOVERY_USER=admin
+kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
+```
+
+<Callout type="warn">
+
+Stop if the lookup fails or the account is wrong. `setup-link` can create an administrator if the name does not exist. `--reset` deletes **all** passkeys, passwords, authenticator app settings, recovery codes, linked accounts, sessions and pending invitations for this user. Reverting DNS will not undo this.
+
+</Callout>
+
+Only after verifying the account owner and receiving their request for [account recovery](../users/offboarding.mdx), issue one link.
+
+```sh
+zeabur-identityctl setup-link --namespace "$NS" --issuer "$ZEABUR_IDENTITY_ISSUER" \
+  --username "$RECOVERY_USER" --reset
+```
+
+Check the hostname without opening the link. Send it privately to the owner only. It works once and expires after one hour by default. Anyone holding it can take over the account. Never put it in tickets or logs.
+
+## Register and test the new passkey
+
+The owner opens the link on their device, checks the new hostname, chooses **Create a passkey** and follows the browser prompts. Test a fresh sign-in at `https://login.example.com/account` in a private window. With a fresh OIDC login using the user’s kubeconfig, run `kubectl auth whoami` and check the expected username and groups. Test the dashboard if installed.
+
+Once the administrator can sign in, repeat the lookup and recovery for each affected user who requests it. Set up any other required sign-in methods again. Keep emergency access available until verification is complete.

@@ -1,0 +1,54 @@
+---
+title: 更换 Identity 域名后重新注册通行密钥
+description: 检查新的 issuer，先恢复现有管理员账号，再帮助用户在新域名下注册通行密钥。
+---
+
+如果只更换了 Zeabur 面板网址，就不需要以下操作。Zeabur Identity 用 issuer 的主机名作为 WebAuthn 的 RP ID。从 `identity.example.com` 迁移到 `login.example.com` 后，旧域名的通行密钥即使已同步到设备，也无法在新域名下使用。
+
+即使还能用密码登录，[在账号页添加通行密钥](../users/manage-users.mdx)仍需要用现有通行密钥确认身份。仅为需要新通行密钥且无法完成确认的用户恢复账号。
+
+## 切换前的准备
+
+先测试[不依赖 Identity 的管理入口](emergency-access.mdx)，并[备份 Identity](backup-restore.mdx)。切换期间保留这份管理员 kubeconfig。提前告知用户重置会移除哪些登录方式，约定私下核实身份的渠道。保留旧 DNS 记录和配置，方便回滚。
+
+## 重置前先检查新的 issuer
+
+把新域名指向 Ingress，准备好 HTTPS 证书。单独安装 Identity 时，将 chart 的 `issuer` 设为不含路径的新 HTTPS 地址。随 Zeabur 安装时，修改 Zeabur chart 的 `identity.issuer`。使用清单安装时，更新 `ZEABUR_IDENTITY_ISSUER`，沿用原来的选项重新生成清单。应用后，把下面的地址换成你的新地址。
+
+```sh
+export ZEABUR_IDENTITY_ISSUER=https://login.example.com
+curl -fsS "$ZEABUR_IDENTITY_ISSUER/.well-known/openid-configuration"
+```
+
+返回的 `issuer` 必须与上面的地址完全一致。按照[现有集群的安装步骤](../get-started/existing-cluster.mdx)，沿用原来的发现方式更新每台 API 服务器的认证配置。同步更新 OIDC 客户端，包括用户 kubeconfig 中的 `--oidc-issuer-url`。如果无法读取发现文档、证书有误或 issuer 验证失败，请先修复。重置账号无法解决这些问题。
+
+## 先恢复一位管理员的账号
+
+使用不依赖 Identity 的管理员 kubeconfig。在同一个 shell 中，把下面的命名空间和用户名换成实际值。确认集群、用户名、UID 和用户组都正确，再继续。
+
+```sh
+NS=zeabur-identity
+RECOVERY_USER=admin
+kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
+```
+
+<Callout type="warn">
+
+查不到账号或信息不符时，请停下来。用户名不存在时，`setup-link` 可能创建新的管理员。`--reset` 会删除该用户的**所有**通行密钥、密码、验证器应用设置、恢复码、已关联的账号、会话和尚未接受的邀请。改回旧 DNS 也无法恢复这些数据。
+
+</Callout>
+
+确认是账号本人提出[恢复请求](../users/offboarding.mdx)后，才执行以下命令生成一个链接。
+
+```sh
+zeabur-identityctl setup-link --namespace "$NS" --issuer "$ZEABUR_IDENTITY_ISSUER" \
+  --username "$RECOVERY_USER" --reset
+```
+
+核对链接的主机名，不要替对方打开。链接只能使用一次，默认一小时后失效。拿到链接的人就能接管账号，请只私下发给本人，不要贴到 Issue 或日志中。
+
+## 注册并测试新通行密钥
+
+账号本人在自己的设备上打开链接，确认是新域名，选择**创建通行密钥**，按浏览器提示完成注册。用无痕窗口打开 `https://login.example.com/account`，测试能否用新通行密钥登录。再用该用户的 kubeconfig 重新通过 OIDC 登录，运行 `kubectl auth whoami`，核对用户名和用户组。如果安装了 Zeabur 面板，也测试面板登录。
+
+确认管理员能登录后，再逐一为提出请求的用户核实并恢复账号。请每位用户重新设置需要的其他登录方式。验证完成前，保留紧急管理入口。

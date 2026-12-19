@@ -9,7 +9,7 @@
   pages: [manage-users, admin-sessions, offboarding, upstream-sign-in, provisioning, clients]
 - group: operations
   label: Operate
-  pages: [emergency-access, backup-restore, upgrade]
+  pages: [emergency-access, backup-restore, change-domain, upgrade]
 - group: reference
   label: Reference
   pages: [architecture, conformance, releases, security]

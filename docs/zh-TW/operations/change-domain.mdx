@@ -1,0 +1,54 @@
+---
+title: 更換 Identity 網域後重新註冊通行密鑰
+description: 確認新的 issuer，先救援既有管理員帳號，再協助使用者在新網域註冊通行密鑰。
+---
+
+如果只換了 Zeabur 面板網址，就不需要以下操作。Zeabur Identity 用 issuer 的主機名稱當作 WebAuthn 的 RP ID。從 `identity.example.com` 搬到 `login.example.com` 後，舊網域的通行密鑰即使已同步到裝置，也無法在新網域使用。
+
+即使還能用密碼登入，[在帳號頁新增通行密鑰](../users/manage-users.mdx)仍需要用既有通行密鑰確認身分。只替需要新通行密鑰、又無法完成確認的人救援帳號。
+
+## 切換前的準備
+
+先測試[不經過 Identity 的管理入口](emergency-access.mdx)，並[備份 Identity](backup-restore.mdx)。切換期間保留這份管理員 kubeconfig。事先告知使用者重設會移除哪些登入方式，約定私下核對身分的管道。保留舊 DNS 紀錄和設定，方便復原。
+
+## 重設前先確認新的 issuer
+
+把新網域指向 Ingress，準備好 HTTPS 憑證。單獨安裝 Identity 時，將 chart 的 `issuer` 設為不含路徑的新 HTTPS 網址。隨 Zeabur 安裝時，改 Zeabur chart 的 `identity.issuer`。用 manifest 安裝時，更新 `ZEABUR_IDENTITY_ISSUER`，沿用原本的選項重新產生 manifest。套用後，把下面的網址換成你的新網址。
+
+```sh
+export ZEABUR_IDENTITY_ISSUER=https://login.example.com
+curl -fsS "$ZEABUR_IDENTITY_ISSUER/.well-known/openid-configuration"
+```
+
+回傳的 `issuer` 必須與上面的網址完全相同。依照[既有叢集的安裝步驟](../get-started/existing-cluster.mdx)，沿用原本的探索方式更新每台 API 伺服器的驗證設定。同步更新 OIDC 用戶端，包括使用者 kubeconfig 裡的 `--oidc-issuer-url`。如果讀不到探索文件、憑證有誤或 issuer 驗證失敗，請先修復。重設帳號無法解決這些問題。
+
+## 先救援一位管理員
+
+使用不依賴 Identity 的管理員 kubeconfig。在同一個 shell 裡，把下方的 Namespace 和帳號名稱換成實際值。確認叢集、帳號名稱、UID 和群組都正確，再繼續。
+
+```sh
+NS=zeabur-identity
+RECOVERY_USER=admin
+kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
+```
+
+<Callout type="warn">
+
+查不到帳號或資料不符時，請停下來。名稱不存在時，`setup-link` 可能建立新的管理員。`--reset` 會刪除該使用者的**所有**通行密鑰、密碼、驗證器 App 設定、備援碼、已連結的帳號、工作階段及尚未接受的邀請。改回舊 DNS 也無法復原這些資料。
+
+</Callout>
+
+確認是帳號本人提出[救援要求](../users/offboarding.mdx)後，才執行下列指令產生一組連結。
+
+```sh
+zeabur-identityctl setup-link --namespace "$NS" --issuer "$ZEABUR_IDENTITY_ISSUER" \
+  --username "$RECOVERY_USER" --reset
+```
+
+核對連結的主機名稱，不要代替對方開啟。連結只能使用一次，預設一小時後失效。拿到連結的人就能接管帳號，請只私下交給本人，別貼到 Issue 或日誌裡。
+
+## 註冊並測試新通行密鑰
+
+帳號本人在自己的裝置開啟連結，確認是新網域，選擇**建立通行密鑰**，依瀏覽器提示完成註冊。用無痕視窗開啟 `https://login.example.com/account`，測試能否用新通行密鑰登入。再用該使用者的 kubeconfig 重新透過 OIDC 登入，執行 `kubectl auth whoami`，核對帳號和群組。有安裝 Zeabur 面板的話，也測試面板登入。
+
+確認管理員能登入後，再逐一替提出要求的使用者查核帳號並救援。請每位使用者重新設定需要的其他登入方式。驗證完成前，保留緊急管理入口。
