@@ -2432,7 +2432,7 @@ dependencies = [
  "passkey-authenticator",
  "passkey-crypto",
  "passkey-types",
- "public-suffix 0.2.0",
+ "public-suffix",
  "serde",
  "serde_json",
  "url",
@@ -2788,12 +2788,6 @@ dependencies = [
  "ar_archive_writer",
  "cc",
 ]
-
-[[package]]
-name = "public-suffix"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51315bca45305dd8aa64b831b33e71abac528ca8058c0651346a39b8d3009498"
 
 [[package]]
 name = "public-suffix"
@@ -4627,7 +4621,7 @@ dependencies = [
  "hyper-util",
  "passkey",
  "passkey-types",
- "public-suffix 0.1.3",
+ "public-suffix",
  "qrcode",
  "rustls",
  "schemars 1.2.3",
@@ -4666,7 +4660,7 @@ version = "0.3.13"
 dependencies = [
  "async-trait",
  "passkey",
- "public-suffix 0.1.3",
+ "public-suffix",
  "rcgen",
  "serde",
  "serde_json",
