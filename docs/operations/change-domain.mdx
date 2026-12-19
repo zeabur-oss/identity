@@ -1,0 +1,78 @@
+---
+title: Register passkeys again after changing the Identity hostname
+description: Check the new issuer, recover an existing administrator account, and help users register passkeys on the new host.
+---
+
+If you changed only the Zeabur dashboard URL, everyone can keep using their passkeys. Moving Zeabur Identity to a new hostname is different. Identity uses the hostname in its issuer URL as the WebAuthn relying party ID (RP ID). A passkey registered at `identity.example.com` won’t work at `login.example.com`, even if both names point to the same cluster and the passkey has synced to every device.
+
+Some users will still be able to sign in with a password. When they try to [add a passkey on the account page](../users/manage-users.mdx), however, Identity asks them to confirm the change with an existing passkey, which they can no longer use on the new host. These users need the same help as anyone who relied on a passkey to sign in. Users who can sign in and don’t need a new passkey can skip recovery.
+
+## Before you switch
+
+The change affects administrators, too. Make sure you can manage users with [an admin kubeconfig that works without Identity](emergency-access.mdx). Keep that kubeconfig available throughout the migration. [Back up Identity](backup-restore.mdx) and save the current DNS records and configuration in case you need to roll back.
+
+Tell users which sign-in methods they’ll need to set up again after a reset. Agree on a private channel where you can verify each person’s identity and send them a setup link.
+
+## Update OAuth and OIDC callbacks
+
+If you’ve set up [sign-in through an external provider](../users/upstream-sign-in.mdx), the provider needs to know where to send users after they sign in. Edit the existing app registration at each provider. Change the hostname in `https://login.example.com/upstream/<name>/callback` to your new Identity hostname and use the existing `UpstreamProvider` name for `<name>`. The dashboard has its own callback at `/auth/callback` on the dashboard host.
+
+- In the GitHub OAuth App, set **Authorization callback URL** to `https://login.example.com/upstream/github/callback`.
+- In the Google OAuth client, add `https://login.example.com/upstream/google/callback` under **Authorized redirect URIs**.
+- For a provider named `keycloak`, register `https://login.example.com/upstream/keycloak/callback` as a valid redirect URI.
+
+If the provider accepts more than one callback URL, add the new URL ahead of time. Remove the old one once you’ve tested sign-in and before you give up control of the old domain. If the provider accepts only one URL, replace it when you switch hosts.
+
+## Switch to the new issuer
+
+Point the new hostname at your ingress and make sure the TLS certificate covers it. If you installed Identity on its own, set `issuer` in the Identity chart. If you installed it with Zeabur, set `identity.issuer` in the Zeabur chart. Use the full HTTPS URL without a path in either case. For a manifest installation, update `ZEABUR_IDENTITY_ISSUER` and regenerate the manifests with the same options you used to install Identity.
+
+Once you’ve applied the changes, check the discovery document at your new URL. Replace `https://login.example.com` with your issuer URL.
+
+```sh
+export ZEABUR_IDENTITY_ISSUER=https://login.example.com
+curl -fsS "$ZEABUR_IDENTITY_ISSUER/.well-known/openid-configuration"
+```
+
+The `issuer` field in the response must match `ZEABUR_IDENTITY_ISSUER` exactly. Follow the [instructions for an existing cluster](../get-started/existing-cluster.mdx) to update each API server, keeping your current discovery method. Update the issuer in your OIDC clients as well, including `--oidc-issuer-url` in users’ kubeconfigs. Resolve any TLS, discovery or token validation errors before you start recovering accounts.
+
+### Test sign-in through each provider
+
+Ask someone with a linked account to sign in from a private browser window. Check that they land on the new host and have access to the same Identity account as before. Repeat this test for each provider.
+
+If the provider reports a redirect URI mismatch, compare the registered URL with the callback URL, including the provider name after `/upstream/`. If the browser makes it back to Identity but Identity can’t find the link, check the upstream issuer and account ID. GitHub uses a numeric account ID. For OIDC, check the `sub` claim. Providers that issue pairwise subject identifiers may return a different `sub` for the same user on the new host. Verify who owns the account before linking it again.
+
+## Start with one administrator account
+
+Use the admin kubeconfig you tested earlier. In the shell where you set `ZEABUR_IDENTITY_ISSUER`, look up an existing administrator by name. Replace `zeabur-identity` and `admin` with your namespace and username. Check that you’re connected to the right cluster and that the username, UID and groups match the account you intend to recover.
+
+```sh
+NS=zeabur-identity
+RECOVERY_USER=admin
+kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
+```
+
+<Callout type="warn">
+
+**Stop if the lookup fails or the details don’t match.** If the username doesn’t exist, `setup-link` can create a new administrator account.
+
+For an existing account, `--reset` deletes all passkeys, passwords, authenticator app settings, recovery codes, linked accounts, sessions and pending invitations. Restoring the old DNS records won’t bring them back.
+
+</Callout>
+
+Once you’ve verified that the account owner requested [recovery](../users/offboarding.mdx) and understands what the reset will remove, issue a single-use setup link.
+
+```sh
+zeabur-identityctl setup-link --namespace "$NS" --issuer "$ZEABUR_IDENTITY_ISSUER" \
+  --username "$RECOVERY_USER" --reset
+```
+
+Anyone with the link can take over the account until the link is used or expires. The default lifetime is one hour. If you’re helping someone else, check the hostname without opening the link and send it directly to them through the private channel you agreed on. Keep the link out of issue trackers and logs.
+
+## Register a passkey and verify access
+
+Have the account owner open the link on their own device, check the hostname and choose **Create a passkey**. Once they’ve followed the browser prompts, ask them to sign in at `https://login.example.com/account` in a private window using the new passkey. If they use the Zeabur dashboard, check that signing in takes them back to the dashboard.
+
+To verify cluster access, switch back to the administrator’s usual OIDC kubeconfig. Sign in again and run `kubectl auth whoami` to check the username and groups. Once the administrator has access, repeat the recovery process for each user who requests it.
+
+A reset removes external account links even if they still worked after the move. Remind users to link those accounts again on the account page if policy allows and to set up any other sign-in methods they need.
