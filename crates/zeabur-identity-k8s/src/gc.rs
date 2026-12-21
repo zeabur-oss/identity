@@ -158,8 +158,13 @@ impl Schedule {
     /// [`Self::postpone`].
     #[must_use]
     pub fn due(&self, now: UnixTime) -> Vec<Due> {
+        self.due_batch(now, usize::MAX)
+    }
+
+    fn due_batch(&self, now: UnixTime, limit: usize) -> Vec<Due> {
         self.queue
             .iter()
+            .take(limit)
             .take_while(|(due, _)| *due <= now)
             .filter_map(|(_, name)| {
                 self.entries.get(name).map(|entry| Due {
@@ -221,6 +226,9 @@ pub async fn run<K, C>(
     tracing::info!(%kind, "garbage collector started");
 
     loop {
+        if *shutdown.borrow() {
+            break;
+        }
         let now = clock.now();
         let sleep_for = schedule
             .next_due()
@@ -243,7 +251,7 @@ pub async fn run<K, C>(
                 None => break,
             },
             () = tokio::time::sleep(sleep_for) => {
-                collect(&api, &kind, &mut schedule, clock.now()).await;
+                collect(&api, &kind, &mut schedule, clock.now(), &shutdown).await;
             }
             _ = shutdown.changed() => break,
         }
@@ -251,11 +259,20 @@ pub async fn run<K, C>(
     tracing::info!(%kind, "garbage collector stopped");
 }
 
-async fn collect<K>(api: &Api<K>, kind: &str, schedule: &mut Schedule, now: UnixTime)
-where
+async fn collect<K>(
+    api: &Api<K>,
+    kind: &str,
+    schedule: &mut Schedule,
+    now: UnixTime,
+    shutdown: &watch::Receiver<bool>,
+) where
     K: Resource<Scope = NamespaceResourceScope> + Clone + DeserializeOwned + Debug + Send + Sync,
 {
-    for due in schedule.due(now) {
+    // Give the watch a chance to deliver changed expiries between batches.
+    for due in schedule.due_batch(now, 32) {
+        if shutdown.has_changed().unwrap_or(true) {
+            break;
+        }
         match delete_if_unchanged(api, &due.name, &due.uid, &due.resource_version).await {
             Ok(DeleteOutcome::Deleted) => {
                 tracing::debug!(%kind, "deleted expired object");
@@ -281,6 +298,64 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn batches_leave_the_remaining_expiries_scheduled() {
+        let mut schedule = Schedule::default();
+        schedule.apply(&meta("b", "2", Some(2)));
+        schedule.apply(&meta("a", "1", Some(1)));
+        assert_eq!(names(&schedule.due_batch(t(2), 1)), ["a"]);
+        schedule.remove("a");
+        assert_eq!(names(&schedule.due_batch(t(2), 1)), ["b"]);
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_deletes_after_the_in_flight_request() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::http::Method;
+        use axum::{Json, Router};
+        use k8s_openapi::api::core::v1::ConfigMap;
+        use serde_json::json;
+        use zeabur_identity_core::clock::SystemClock;
+
+        let (stop, shutdown) = watch::channel(false);
+        let deletes = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&deletes);
+        let app = Router::new().fallback(move |method: Method, uri: axum::http::Uri| {
+            let stop = stop.clone();
+            let count = Arc::clone(&count);
+            async move {
+                if method == Method::DELETE {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    stop.send_replace(true);
+                    return Json(json!({"kind":"Status","apiVersion":"v1","status":"Success"}));
+                }
+                if uri.query().unwrap_or_default().contains("watch=true") {
+                    std::future::pending::<()>().await;
+                }
+                Json(json!({"kind":"PartialObjectMetadataList","apiVersion":"meta.k8s.io/v1",
+                    "metadata":{"resourceVersion":"2"},
+                    "items":[{"metadata":meta("a","1",Some(1))},{"metadata":meta("b","2",Some(1))}]}))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = Client::try_from(kube::Config::new(
+            format!("http://{address}").parse().unwrap(),
+        ))
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            run::<ConfigMap, _>(client, "demo", SystemClock, shutdown),
+        )
+        .await
+        .unwrap();
+        server.abort();
+        assert_eq!(deletes.load(Ordering::SeqCst), 1);
+    }
 
     fn meta(name: &str, rv: &str, expires: Option<u64>) -> ObjectMeta {
         ObjectMeta {
