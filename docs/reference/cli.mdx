@@ -1,0 +1,45 @@
+---
+title: zeabur-identityctl output and exit codes
+description: How zeabur-identityctl separates results from messages, reports errors as JSON, and sets exit codes, and the rules an agent follows when it runs the tool.
+---
+
+`zeabur-identityctl` prints results to stdout and messages and progress to stderr. It never prompts. When a required value is missing, the command fails with an error that names the flag.
+
+`crds`, `rbac`, `manifests`, `resources` and `client create` print JSON that `kubectl apply -f -` reads. `kube-config` prints the `AuthenticationConfiguration` on stdout and the steps to install it on stderr. `setup-link` and `invite` print a one-time link on stdout.
+
+## Output format
+
+`--output text|json` applies to every command and defaults to `text`. In text mode, an error is one line on stderr: `error: <detail>`. In JSON mode, an error is one JSON object on stderr and stdout stays empty:
+
+```json
+{"kind": "needs_input", "detail": "the following required arguments were not provided: --image <IMAGE>", "next": ["https://oss.zeabur.com/docs/identity/get-started/existing-cluster.md"]}
+```
+
+| `kind` | Meaning | What to do |
+|---|---|---|
+| `failed` | The command ran and failed. | Read `detail`. |
+| `invalid_command_line` | A flag or value is wrong. | Read `detail` and fix the command line. |
+| `unreachable` | The cluster can't be reached. | Check `kubectl cluster-info`. |
+| `cannot_check` | The kubeconfig can't be read, names no usable context, or the cluster forbids a read. | Fix the kubeconfig or the rights. |
+| `needs_input` | A required value is missing. | Ask the person for it. |
+
+`next` lists what to read or run next: documentation pages as Markdown URLs, and commands such as `kubectl cluster-info`. It never holds a secret, a token or a one-time link.
+
+For `client create`, `--output json` prints one JSON object on stdout instead. See [Register clients](../users/clients.mdx).
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | It worked. |
+| 2 | It failed, or the command line is invalid. |
+| 3 | The cluster can't be reached, or the kubeconfig or the rights don't allow the check. |
+| 4 | A required value is missing. |
+
+## Rules for agents
+
+- Use the administrator's own kubeconfig. It needs cluster-admin rights.
+- Show the person each object before `kubectl apply`.
+- A setup link or an invitation link is for the person to open on their own device. Don't open it, and don't paste it anywhere except to the person.
+- A confidential client's secret is printed once. Don't print it again, write it to a committed file, or repeat it in a reply.
+- Don't guess a missing value. Ask the person.

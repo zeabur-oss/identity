@@ -126,7 +126,7 @@ Add the `zeabur-oss` skill to your agent:
 npx skills add zeabur-oss/zeabur
 ```
 
-The skill has the agent run `zeabur-identityctl guide` first. See [Install with an agent](https://oss.zeabur.com/docs/zeabur/install/agent). If you added the old `zeabur` and `zeabur-install` skills, remove them with `npx skills remove zeabur zeabur-install`.
+The skill has the agent read these docs as Markdown, starting from [llms.txt](https://oss.zeabur.com/llms.txt). See [Install with an agent](https://oss.zeabur.com/docs/zeabur/install/agent). If you added the old `zeabur` and `zeabur-install` skills, remove them with `npx skills remove zeabur zeabur-install`.
 
 ## Documentation
 

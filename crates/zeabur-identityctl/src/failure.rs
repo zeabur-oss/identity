@@ -6,7 +6,6 @@ use std::process::ExitCode;
 use serde::Serialize;
 
 use crate::cli::OutputFormat;
-use crate::guide::Topic;
 
 /// What went wrong, for the `kind` field and the exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -84,10 +83,9 @@ impl Failure {
         Self::failed(error_text(error))
     }
 
-    /// Adds the guide topic that explains the command that failed.
-    pub(crate) fn with_guide(mut self, topic: Topic) -> Self {
-        self.next
-            .push(format!("zeabur-identityctl guide {}", topic.name()));
+    /// Adds the documentation page that covers the command that failed.
+    pub(crate) fn with_docs(mut self, page: &str) -> Self {
+        self.next.push(page.to_owned());
         self
     }
 
@@ -133,10 +131,11 @@ mod tests {
 
     #[test]
     fn a_failure_is_one_object_with_kind_detail_and_next() {
-        let failure = Failure::new(Kind::NeedsInput, "missing --image").with_guide(Topic::Install);
+        let failure =
+            Failure::new(Kind::NeedsInput, "missing --image").with_docs(crate::docs::INSTALL);
         assert_eq!(
             serde_json::to_string(&failure).unwrap(),
-            r#"{"kind":"needs_input","detail":"missing --image","next":["zeabur-identityctl guide install"]}"#
+            r#"{"kind":"needs_input","detail":"missing --image","next":["https://oss.zeabur.com/docs/identity/get-started/existing-cluster.md"]}"#
         );
     }
 

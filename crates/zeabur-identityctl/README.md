@@ -17,9 +17,6 @@ export ZEABUR_IDENTITY_ISSUER=https://auth.example.com
 Replace the example URL with your own issuer. `zeabur-identityctl` reads `ZEABUR_IDENTITY_ISSUER` for
 `manifests`, `kube-config`, `setup-link` and `invite`, so those commands need no issuer flag.
 
-- `zeabur-identityctl guide [install|invite|setup-link|client|output]`: how to use the tool, compiled
-  into the binary. An agent needs only this command; the topics repeat the rules (show each object
-  before `kubectl apply`, never open a link, never echo a secret).
 - `zeabur-identityctl crds`: the custom resource definitions as a Kubernetes `List`, for
   `kubectl apply --server-side -f -`.
 - `zeabur-identityctl rbac`: the namespace, service account, `Role`, `RoleBinding`, the admin binding and

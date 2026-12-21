@@ -98,7 +98,7 @@ zeabur-identityctl setup-link --username admin
 npx skills add zeabur-oss/zeabur
 ```
 
-這個 skill 會讓 Agent 先執行 `zeabur-identityctl guide`。詳見[用 Agent 安裝](https://oss.zeabur.com/zh-TW/docs/zeabur/install/agent)。如果你之前加過舊的 `zeabur` 和 `zeabur-install` skill，用 `npx skills remove zeabur zeabur-install` 移除。
+這個 skill 會讓 Agent 以 Markdown 讀取這些文件，入口是 [llms.txt](https://oss.zeabur.com/llms.txt)。詳見[用 Agent 安裝](https://oss.zeabur.com/zh-TW/docs/zeabur/install/agent)。如果你之前加過舊的 `zeabur` 和 `zeabur-install` skill，用 `npx skills remove zeabur zeabur-install` 移除。
 
 ## 文件
 
