@@ -18,6 +18,14 @@ To move from Zeabur to your own server, or for anything else about Zeabur OSS, s
 
 Zeabur Identity replaces the admin kubeconfig that never expires. `kubectl` opens a browser, you sign in, and kube-apiserver checks the short-lived token on every request. Users, credentials, and clients are Kubernetes objects in the `zeabur-identity` Namespace, with no database.
 
+An agent such as Claude Code or Codex can follow these pages for you. Add the Zeabur Identity skill to it:
+
+```sh
+npx skills add zeabur-oss/identity
+```
+
+The skill points the agent to the page for each task and keeps one-time links and client secrets for you alone.
+
 ### Get started
 
 Each step ends with a command that checks it worked.

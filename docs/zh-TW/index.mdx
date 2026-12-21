@@ -18,6 +18,14 @@ Zeabur 開源版的登入頁就是 Zeabur Identity，所以執行 Zeabur 開源�
 
 Zeabur Identity 取代永不過期的管理員 kubeconfig。`kubectl` 會開啟瀏覽器讓你登入，kube-apiserver 每次請求都會檢查短效權杖。使用者、認證資訊和用戶端都是 `zeabur-identity` Namespace 裡的 Kubernetes 物件，不需要資料庫。
 
+Claude Code、Codex 這類 Agent 可以照著這些頁面替你操作。把 Zeabur Identity skill 加到 Agent：
+
+```sh
+npx skills add zeabur-oss/identity
+```
+
+這個 skill 會帶 Agent 找到每項工作該讀的頁面，一次性連結和用戶端密鑰也只會交給你。
+
 ### 開始使用
 
 每個步驟最後都有確認結果的指令。
