@@ -7,13 +7,13 @@ description: 在既有 Kubernetes 叢集安裝 Zeabur Identity，設定 kube-api
 
 ## 交給 Agent 安裝
 
-先把 `zeabur-oss` skill 加到你的 Agent：
+先把 Zeabur Identity skill 加到你的 Agent：
 
 ```sh
-npx skills add zeabur-oss/zeabur
+npx skills add zeabur-oss/identity
 ```
 
-這個 skill 會讓 Agent 以 Markdown 讀取這些文件，入口是 [llms.txt](https://oss.zeabur.com/llms.txt)。詳見[用 Agent 安裝](https://oss.zeabur.com/zh-TW/docs/zeabur/install/agent)。如果你之前加過舊的 `zeabur` 和 `zeabur-install` skill，用 `npx skills remove zeabur zeabur-install` 移除。
+這個 skill 會讓 Agent 以 Markdown 讀取這些文件，入口是 [llms.txt](https://oss.zeabur.com/llms.txt)。如果要安裝 Zeabur 開源版，它會一起裝好 Zeabur Identity，請改加 `zeabur-oss/zeabur`，並參考[用 Agent 安裝](https://oss.zeabur.com/zh-TW/docs/zeabur/install/agent)。如果你之前加過舊的 `zeabur` 和 `zeabur-install` skill，用 `npx skills remove zeabur zeabur-install` 移除。
 
 ## 開始前
 

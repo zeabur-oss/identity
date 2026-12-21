@@ -7,13 +7,13 @@ Use a cluster admin's kubeconfig to install Zeabur Identity, then configure kube
 
 ## Let an agent do it
 
-Add the `zeabur-oss` skill to your agent:
+Add the Zeabur Identity skill to your agent:
 
 ```sh
-npx skills add zeabur-oss/zeabur
+npx skills add zeabur-oss/identity
 ```
 
-The skill has the agent read these docs as Markdown, starting from [llms.txt](https://oss.zeabur.com/llms.txt). See [Install with an agent](https://oss.zeabur.com/docs/zeabur/install/agent). If you added the old `zeabur` and `zeabur-install` skills, remove them with `npx skills remove zeabur zeabur-install`.
+The skill has the agent read these docs as Markdown, starting from [llms.txt](https://oss.zeabur.com/llms.txt). To install Zeabur OSS, which brings Zeabur Identity with it, add `zeabur-oss/zeabur` instead and see [Install with an agent](https://oss.zeabur.com/docs/zeabur/install/agent). If you added the old `zeabur` and `zeabur-install` skills, remove them with `npx skills remove zeabur zeabur-install`.
 
 ## Before you begin
 
