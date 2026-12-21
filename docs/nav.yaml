@@ -12,4 +12,4 @@
   pages: [emergency-access, backup-restore, change-domain, upgrade]
 - group: reference
   label: Reference
-  pages: [architecture, conformance, releases, security]
+  pages: [architecture, conformance, releases, cli, security]

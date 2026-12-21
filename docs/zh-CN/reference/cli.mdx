@@ -1,0 +1,45 @@
+---
+title: zeabur-identityctl 输出与退出码
+description: zeabur-identityctl 如何区分结果与消息、以 JSON 报告错误、设置退出码，以及 Agent 运行这个工具时要遵守的规则。
+---
+
+`zeabur-identityctl` 把结果输出到 stdout，把消息与进度输出到 stderr。它不会交互式询问；缺少必要的值时，命令会失败，并在错误信息中指出对应的参数。
+
+`crds`、`rbac`、`manifests`、`resources` 和 `client create` 输出的 JSON，可以直接交给 `kubectl apply -f -`。`kube-config` 在 stdout 输出 `AuthenticationConfiguration`，在 stderr 输出安装步骤。`setup-link` 和 `invite` 在 stdout 输出一次性链接。
+
+## 输出格式
+
+`--output text|json` 适用于所有命令，默认是 `text`。文本模式下，错误是 stderr 上的一行：`error: <detail>`。JSON 模式下，错误是 stderr 上的一个 JSON 对象，stdout 不输出内容：
+
+```json
+{"kind": "needs_input", "detail": "the following required arguments were not provided: --image <IMAGE>", "next": ["https://oss.zeabur.com/docs/identity/get-started/existing-cluster.md"]}
+```
+
+| `kind` | 含义 | 该怎么做 |
+|---|---|---|
+| `failed` | 命令运行了，但失败。 | 阅读 `detail`。 |
+| `invalid_command_line` | 参数或值不正确。 | 阅读 `detail`，修正命令。 |
+| `unreachable` | 连不上集群。 | 检查 `kubectl cluster-info`。 |
+| `cannot_check` | 读不到 kubeconfig、没有可用的 context，或集群不允许这次读取。 | 修正 kubeconfig 或权限。 |
+| `needs_input` | 缺少必要的值。 | 向用户询问。 |
+
+`next` 列出接下来该读或该运行的内容：Markdown 文档的网址，以及 `kubectl cluster-info` 这类命令。它不会包含密钥、令牌或一次性链接。
+
+`client create` 加上 `--output json` 时，改为在 stdout 输出一个 JSON 对象。详见[注册客户端](../users/clients.mdx)。
+
+## 退出码
+
+| 代码 | 含义 |
+|---|---|
+| 0 | 成功。 |
+| 2 | 失败，或命令不正确。 |
+| 3 | 连不上集群，或 kubeconfig、权限不允许这次检查。 |
+| 4 | 缺少必要的值。 |
+
+## Agent 要遵守的规则
+
+- 使用管理员自己的 kubeconfig，它需要 cluster-admin 权限。
+- 运行 `kubectl apply` 前，先让用户看过每个对象。
+- 设置链接和邀请链接要由用户在自己的设备上打开。不要自己打开，也不要粘贴到用户以外的地方。
+- 机密客户端的密钥只会输出一次。不要再次输出、写入会提交的文件，或在回复中重复。
+- 缺少的值不要猜，向用户询问。

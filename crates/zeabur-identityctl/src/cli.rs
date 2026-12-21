@@ -5,8 +5,6 @@ use jiff::Span;
 use zeabur_identity_core::config::{BaseUrl, ConfigError};
 use zeabur_identity_k8s::kube_config::{DiscoveryMode, Distro};
 
-use crate::guide::Topic;
-
 /// Administer Zeabur Identity with your own kubeconfig: install manifests, configure
 /// kube-apiserver, issue setup links and invitations, register clients.
 #[derive(Debug, Parser)]
@@ -14,7 +12,7 @@ use crate::guide::Topic;
     name = "zeabur-identityctl",
     version,
     about,
-    after_help = "Agents: run `zeabur-identityctl guide` first. It lists the topics and the rules."
+    after_help = "Agents: read https://oss.zeabur.com/llms.txt for the documentation."
 )]
 pub(crate) struct Cli {
     /// `json` prints an error as one JSON object on stderr and `client create` as one JSON
@@ -38,12 +36,6 @@ pub(crate) enum OutputFormat {
 /// Subcommands.
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Print how to use this tool: its topics and rules, or the steps of one topic. Read it
-    /// before anything else.
-    Guide {
-        /// The topic to print; without one, the list of topics and the rules.
-        topic: Option<Topic>,
-    },
     /// Print the custom resource definitions as a Kubernetes `List` (JSON), for
     /// `zeabur-identityctl crds | kubectl apply -f -`.
     Crds,

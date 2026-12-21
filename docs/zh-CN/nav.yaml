@@ -25,4 +25,5 @@
     architecture: 架构
     conformance: 规范符合度
     releases: 发行文件与验证
+    cli: zeabur-identityctl 输出与退出码
     security: 安全与支持政策

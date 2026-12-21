@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod cli;
+mod docs;
 mod failure;
-mod guide;
 mod output;
 
 use std::process::ExitCode;
@@ -19,7 +19,6 @@ use crate::cli::{
     ClientKind, Command, InviteArgs, KubeConfigArgs, OutputFormat, SetupLinkArgs, SigningAlg,
 };
 use crate::failure::{Failure, Kind};
-use crate::guide::Topic;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -28,10 +27,10 @@ async fn main() -> ExitCode {
         Err(error) => return usage_failure(&error, json_requested(std::env::args())),
     };
     let format = cli.output;
-    let topic = topic_of(&cli.command);
+    let page = docs_of(&cli.command);
     match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
-        Err(failure) => failure.with_guide(topic).report(format),
+        Err(failure) => failure.with_docs(page).report(format),
     }
 }
 
@@ -70,7 +69,7 @@ fn usage_failure(error: &clap::Error, json: bool) -> ExitCode {
         .join(" ");
     let detail = detail.strip_prefix("error: ").unwrap_or(&detail);
     let mut failure = Failure::new(kind, detail);
-    failure.next.push("zeabur-identityctl guide".to_owned());
+    failure.next.push(docs::OUTPUT.to_owned());
     failure.report(OutputFormat::Json)
 }
 
@@ -86,26 +85,22 @@ fn json_requested(args: impl Iterator<Item = String>) -> bool {
     false
 }
 
-const fn topic_of(command: &Command) -> Topic {
+/// The documentation page that covers `command`.
+const fn docs_of(command: &Command) -> &'static str {
     match command {
         Command::Crds
         | Command::Rbac { .. }
         | Command::Manifests(_)
         | Command::Resources
-        | Command::KubeConfig(_) => Topic::Install,
-        Command::SetupLink(_) => Topic::SetupLink,
-        Command::Invite(_) | Command::AccountType(_) => Topic::Invite,
-        Command::Client { .. } => Topic::Client,
-        Command::Guide { .. } => Topic::Output,
+        | Command::KubeConfig(_)
+        | Command::SetupLink(_) => docs::INSTALL,
+        Command::Invite(_) | Command::AccountType(_) => docs::INVITE,
+        Command::Client { .. } => docs::CLIENT,
     }
 }
 
 async fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
-        Command::Guide { topic } => {
-            output::stdout(&topic.map_or_else(guide::index, |topic| topic.text().to_owned()));
-            Ok(())
-        }
         Command::SetupLink(args) => setup_link(&args).await,
         Command::Crds => print_json(zeabur_identity_api::definitions_json()),
         Command::Rbac { namespace } => {

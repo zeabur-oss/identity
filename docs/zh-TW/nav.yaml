@@ -25,4 +25,5 @@
     architecture: 架構
     conformance: 規格符合度
     releases: 發行檔與驗證
+    cli: zeabur-identityctl 輸出與結束碼
     security: 安全性與支援政策
