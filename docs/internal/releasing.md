@@ -22,13 +22,10 @@ A tag is a SemVer 2.0.0 version with a `v` and no build metadata. `vX.Y.Z` is a 
 latest. A pre-release has a `CHANGELOG.md` section of its own (`## 0.1.2-beta.1 (YYYY-MM-DD)`), and
 the crates and `ui/package.json` carry the full version (`0.1.2-beta.1`).
 
-1. Run the **Release pull request** workflow (Actions, **Run workflow** on `main`), with
-   `prerelease: rc` for a release candidate. knope turns the change files in `.changeset/` into the
-   next `CHANGELOG.md` section and sets the version in `Cargo.toml`, `Cargo.lock` and
-   `ui/package.json`, and zeabur-oss-bot opens
-   `chore(release): vX.Y.Z`. Edit `CHANGELOG.md` on that branch to add the platform scope and known
-   limitations. Use level-three headings within each version and keep each
-   paragraph and list item on one line; the release notes are the matching version section as it is.
+1. Review the bot's `release/next` PR and its dependency table. Knope updates Cargo, the UI
+   package and the changelog from changesets on main. Put platform scope and limitations in
+   those changesets, since the bot regenerates the branch. Run **Release pull request** manually
+   for a version override or a release candidate (`prerelease: rc`).
 2. In GitHub Actions, select **Release → Run workflow**, choose `release/next` and enter
    the matching version, such as `v0.1.1`. This builds and smokes both platforms without
    publishing.
