@@ -4,11 +4,11 @@
   "workspaces": {
     "": {
       "dependencies": {
-        "@zeabur-oss/release": "github:zeabur-oss/.github#504fcd8ea660e3472c75ced3b1ecfb45f6618cf0",
+        "@zeabur-oss/release": "github:zeabur-oss/.github#89908012fba446e41eaf03cc7307ba319e2af913",
       },
     },
   },
   "packages": {
-    "@zeabur-oss/release": ["@zeabur-oss/release@github:zeabur-oss/.github#504fcd8", { "bin": { "zeabur-oss-release": "./release/cli.ts", "zeabur-oss-unsafe-report": "./checks/unsafe-report.ts", "zeabur-oss-levels": "./checks/levels.ts" } }, "zeabur-oss-.github-504fcd8", "sha512-hjAuOIMkLY1kNaYq2aSsiIHX86J4n3vSuTNGXf3qOshk+cMHp7H4klVrKzMJjlP4XIwZL9giecm/YnVEPRkeFA=="],
+    "@zeabur-oss/release": ["@zeabur-oss/release@github:zeabur-oss/.github#8990801", { "bin": { "zeabur-oss-release": "./release/cli.ts", "zeabur-oss-unsafe-report": "./checks/unsafe-report.ts", "zeabur-oss-levels": "./checks/levels.ts" } }, "zeabur-oss-.github-8990801", "sha512-3hdzjlTO4qaYQWNIm14yTbAv9Dv46w2n9hY9zYYANoHj9UdKxOH0prFPDuYpVB8b/X6nl7OgoqhSSIlH3O1vTA=="],
   }
 }

@@ -2,8 +2,8 @@ name: Release
 
 # Tag vX.Y.Z or vX.Y.Z-<pre-release> on main: build and smoke the CLI and the image on both
 # architectures, push the image and the Helm chart by digest, sign it and attest its SBOMs, create the draft release
-# with the assets, and verify the draft on both architectures (docs/internal/releasing.md). A
-# maintainer publishes the draft. Manual run: rehearse, which builds and smokes and publishes
+# with the assets, and verify the draft on both architectures (docs/internal/releasing.md). The workflow then
+# publishes the verified release. Manual run: rehearse, which builds and smokes and publishes
 # nothing.
 on:
   push:
@@ -81,6 +81,7 @@ jobs:
           retention-days: 7
 
   publish:
+    name: Push images and chart
     if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-26.04
@@ -160,6 +161,7 @@ jobs:
           subject-digest: ${{ matrix.digest }}
 
   release:
+    name: Create draft release
     needs: [publish, attest]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -200,7 +202,7 @@ jobs:
           docs: https://oss.zeabur.com/docs/identity/
 
   verify:
-    name: verify (${{ matrix.arch }})
+    name: Verify draft (${{ matrix.arch }})
     needs: release
     strategy:
       fail-fast: false
@@ -224,3 +226,9 @@ jobs:
           RELEASE_SOURCE_REPOSITORY: ${{ github.repository }}
           RELEASE_SOURCE_REF: refs/tags/${{ env.VERSION }}
         run: scripts/release-verify.sh "$VERSION" downloaded
+
+  publish-release:
+    needs: verify
+    permissions:
+      contents: write
+    uses: zeabur-oss/.github/.github/workflows/publish-release.yml@89908012fba446e41eaf03cc7307ba319e2af913 # main
