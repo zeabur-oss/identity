@@ -209,6 +209,8 @@ pub fn deployment(namespace: &str, issuer: &BaseUrl, options: &Options) -> Deplo
                     ..ObjectMeta::default()
                 }),
                 spec: Some(PodSpec {
+                    // Leave ten seconds beyond the server's shared drain deadline.
+                    termination_grace_period_seconds: Some(30),
                     service_account_name: Some(NAME.to_owned()),
                     containers: vec![container(issuer, options)],
                     volumes: options.config_secret.as_ref().map(|secret| {

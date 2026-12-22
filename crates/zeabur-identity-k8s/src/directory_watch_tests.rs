@@ -791,9 +791,17 @@ async fn cancelling_constructor_closes_both_initial_list_streams() {
 }
 
 #[tokio::test]
+async fn directory_reports_a_stopped_watch_while_still_in_use() {
+    let (_mock, directory) = Mock::new(vec![], vec![]).await;
+    assert!(futures_util::FutureExt::now_or_never(directory.watch_stopped()).is_none());
+    directory.watcher.0.abort();
+    bounded(directory.watch_stopped()).await;
+}
+
+#[tokio::test]
 async fn clones_keep_watchers_alive_until_last_directory_drops() {
     let (mock, directory) = Mock::new(vec![], vec![]).await;
-    let KubeDirectory { _watcher: task, .. } = &directory;
+    let KubeDirectory { watcher: task, .. } = &directory;
     let watcher = task.0.abort_handle();
     let clone = directory.clone();
     drop(directory);

@@ -22,7 +22,6 @@ use bytes::Bytes;
 use k8s_openapi::api::core::v1::Secret;
 use kube::Api;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
 use zeabur_identity_core::config::BaseUrl;
 use zeabur_identity_k8s::internal_tls;
 use zeabur_identity_keys::manager::PublishedKeys;
@@ -55,13 +54,25 @@ pub async fn run(
 ) {
     let (metadata_tx, metadata_rx) = watch::channel(Bytes::new());
     let server = start(listener, &config, metadata_rx, keys, &shutdown);
+    tokio::pin!(server);
+    tokio::select! {
+        () = &mut server => return,
+        _ = reload(resolver, config, secrets, metadata_tx) => return,
+        _ = shutdown.changed() => {}
+    }
+    server.await;
+}
+
+async fn reload(
+    resolver: Arc<Resolver>,
+    config: InternalConfig,
+    secrets: Api<Secret>,
+    metadata_tx: watch::Sender<Bytes>,
+) -> ! {
     let mut reported_missing = false;
     let mut interval = tokio::time::interval(RELOAD_INTERVAL);
     loop {
-        tokio::select! {
-            _ = interval.tick() => {}
-            _ = shutdown.changed() => break,
-        }
+        interval.tick().await;
         let material = match secrets.get_opt(internal_tls::SECRET).await {
             Ok(Some(secret)) => match internal_tls::parse(&secret) {
                 Ok(material) => material,
@@ -111,9 +122,6 @@ pub async fn run(
         });
         resolver.set(Arc::clone(&material.key));
     }
-    if let Err(error) = server.await {
-        tracing::error!(%error, reason = "internal_task_failed", "internal listener failed");
-    }
 }
 
 fn start(
@@ -122,10 +130,10 @@ fn start(
     metadata: watch::Receiver<Bytes>,
     keys: PublishedKeys,
     shutdown: &watch::Receiver<bool>,
-) -> JoinHandle<()> {
+) -> impl Future<Output = ()> + Send + 'static + use<> {
     let app = router(AppState::dynamic(metadata, keys, config.max_age));
     let mut shutdown = shutdown.clone();
-    tokio::spawn(async move {
+    async move {
         let stopped = async move {
             drop(shutdown.wait_for(|stop| *stop).await);
         };
@@ -135,7 +143,7 @@ fn start(
         {
             tracing::error!(%error, reason = "http_failed", "internal listener stopped");
         }
-    })
+    }
 }
 
 #[cfg(test)]
@@ -199,7 +207,7 @@ mod tests {
             url: None,
             max_age: Duration::from_mins(5),
         };
-        let server = start(listener, &config, metadata, keys, &shutdown_rx);
+        let server = tokio::spawn(start(listener, &config, metadata, keys, &shutdown_rx));
 
         let fetch = |ca: String| async move {
             let tcp = TcpStream::connect(address).await.unwrap();
