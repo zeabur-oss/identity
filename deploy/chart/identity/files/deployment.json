@@ -145,7 +145,8 @@
                 "type": "RuntimeDefault"
               }
             },
-            "serviceAccountName": "zeabur-identity"
+            "serviceAccountName": "zeabur-identity",
+            "terminationGracePeriodSeconds": 30
           }
         }
       }

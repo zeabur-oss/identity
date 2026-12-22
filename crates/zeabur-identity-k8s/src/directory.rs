@@ -60,7 +60,7 @@ pub struct KubeDirectory {
     users: Api<UserObject>,
     client_index: Store<OAuthClient>,
     user_index: Store<PartialObjectMeta<UserObject>>,
-    _watcher: Arc<WatchTask>,
+    watcher: Arc<WatchTask>,
 }
 
 impl Debug for KubeDirectory {
@@ -70,7 +70,7 @@ impl Debug for KubeDirectory {
 }
 
 /// The last directory clone owns cancellation; construction failure also drops this guard.
-struct WatchTask(JoinHandle<()>);
+struct WatchTask(JoinHandle<()>, tokio::sync::watch::Sender<()>);
 
 impl Drop for WatchTask {
     fn drop(&mut self) {
@@ -79,6 +79,12 @@ impl Drop for WatchTask {
 }
 
 impl KubeDirectory {
+    /// Resolves if either metadata stream terminates, including a watcher panic.
+    /// The directory retains the last snapshots for requests already in progress.
+    pub async fn watch_stopped(&self) {
+        self.watcher.1.closed().await;
+    }
+
     fn config_maps(&self) -> Api<ConfigMap> {
         let client = self.users.clone().into_client();
         match self.users.namespace() {
@@ -103,16 +109,21 @@ impl KubeDirectory {
         let (user_index, user_writer) = reflector::store();
         let client_api = clients.clone();
         let user_metadata = metadata_api(&users);
-        let watcher = Arc::new(WatchTask(tokio::spawn(async move {
-            tokio::join!(
-                run_index(client_api, client_writer, "client", |client| {
-                    client.spec.secret_hash = None;
-                    client.spec.redirect_uris = Vec::new();
-                    client.spec.audiences = Vec::new();
-                }),
-                run_index(user_metadata, user_writer, "user", |_| {}),
-            );
-        })));
+        let (monitor, lifetime) = tokio::sync::watch::channel(());
+        let watcher = Arc::new(WatchTask(
+            tokio::spawn(async move {
+                let _lifetime = lifetime;
+                tokio::select! {
+                    () = run_index(client_api, client_writer, "client", |client| {
+                        client.spec.secret_hash = None;
+                        client.spec.redirect_uris = Vec::new();
+                        client.spec.audiences = Vec::new();
+                    }) => {},
+                    () = run_index(user_metadata, user_writer, "user", |_| {}) => {},
+                }
+            }),
+            monitor,
+        ));
         tokio::time::timeout(INITIAL_SYNC_TIMEOUT, async {
             tokio::try_join!(
                 client_index.wait_until_ready(),
@@ -133,7 +144,7 @@ impl KubeDirectory {
             users,
             client_index,
             user_index,
-            _watcher: watcher,
+            watcher,
         })
     }
 

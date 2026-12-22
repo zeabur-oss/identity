@@ -89,6 +89,8 @@ async fn serve(args: &ServeArgs) -> ExitCode {
                 ServeError::Upstream(_) => "upstream_providers_unavailable",
                 ServeError::Crypto => "sealing_key_failed",
                 ServeError::Config(_) => "invalid_configuration",
+                ServeError::Worker(_) => "worker_failed",
+                ServeError::Timeout(_) => "shutdown_timeout",
                 ServeError::Io(_) => "http_failed",
             };
             tracing::error!(reason, %error, "exiting");

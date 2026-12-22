@@ -9,6 +9,8 @@
 //! the last published keys; logins and refreshes that need a write fail closed, and the background
 //! tasks retry.
 
+mod supervisor;
+
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,7 +23,6 @@ use kube::api::Api;
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
 use zeabur_identity_api::grant::Grant;
 use zeabur_identity_api::invitation::Invitation;
 use zeabur_identity_api::upstream_provider::UpstreamProvider;
@@ -47,6 +48,7 @@ use zeabur_identity_signin::upstream::{self, Upstream};
 use zeabur_identity_signin::{Backend, SignIn, pages};
 use zeabur_identity_tls::listener::{Resolver, TlsListener, server_config};
 
+use self::supervisor::{Role, Workers};
 use crate::config::{ServeConfig, Store};
 use crate::internal::{self, InternalConfig};
 use crate::providers::Builder;
@@ -87,6 +89,12 @@ pub enum ServeError {
     /// The configuration cannot be used (for example as a WebAuthn origin).
     #[error("configuration: {0}")]
     Config(String),
+    /// A required background service stopped.
+    #[error("required task stopped: {0}")]
+    Worker(&'static str),
+    /// The shared drain deadline expired.
+    #[error("shutdown timed out waiting for {0:?}")]
+    Timeout(Vec<&'static str>),
     /// Binding or serving failed.
     #[error("serving HTTP: {0}")]
     Io(#[from] io::Error),
@@ -126,30 +134,42 @@ pub async fn serve(config: ServeConfig) -> Result<(), ServeError> {
         Api::namespaced(client.clone(), &namespace),
         key_secret.clone(),
     );
-    let mut background = Vec::new();
+    let mut background = Workers::default();
     let directory = KubeDirectory::new(
         Api::namespaced(client.clone(), &namespace),
         Api::namespaced(client.clone(), &namespace),
     )
     .await?;
+    let watched = directory.clone();
+    let mut stop = shutdown_rx.clone();
+    background.spawn("directory", Role::Required, async move {
+        tokio::select! {
+            () = watched.watch_stopped() => {},
+            _ = stop.changed() => {},
+        }
+    });
     let grants = KubeGrantStore::new(Api::namespaced(client.clone(), &namespace));
     let credentials = KubeCredentialStore::new(Api::namespaced(client.clone(), &namespace));
     let mut setup = KubeSetupStore::new(Api::namespaced(client.clone(), &namespace));
     if config.invitations {
         setup = setup.with_invitations(Api::namespaced(client.clone(), &namespace));
-        background.push(tokio::spawn({
+        background.spawn("invitation_gc", Role::Cleanup, {
             let (client, namespace, shutdown) =
                 (client.clone(), namespace.clone(), shutdown_rx.clone());
             async move {
                 gc::run::<Invitation, _>(client, &namespace, SystemClock, shutdown).await;
             }
-        }));
+        });
     }
     let providers = Arc::new(Providers::default());
-    background.push(watch_providers(&client, &namespace, &providers, shutdown_rx.clone()).await?);
+    background.spawn(
+        "providers",
+        Role::Required,
+        watch_providers(&client, &namespace, &providers, shutdown_rx.clone()).await?,
+    );
     let internal_secrets = Api::namespaced(client.clone(), &namespace);
     let password_key = password_key::load_or_init(&internal_secrets).await?;
-    let gc = tokio::spawn({
+    background.spawn("grant_gc", Role::Cleanup, {
         let shutdown = shutdown_rx.clone();
         async move { gc::run::<Grant, _>(client, &namespace, SystemClock, shutdown).await }
     });
@@ -157,7 +177,7 @@ pub async fn serve(config: ServeConfig) -> Result<(), ServeError> {
         &config,
         (keys, directory, grants, credentials, setup),
         (providers, password_key),
-        background.into_iter().chain([gc]).collect(),
+        background,
         (internal_listener, resolver, internal_secrets),
         shutdown_tx,
     )
@@ -171,7 +191,7 @@ async fn watch_providers(
     namespace: &str,
     registry: &Arc<Providers>,
     mut shutdown: watch::Receiver<bool>,
-) -> Result<JoinHandle<()>, ServeError> {
+) -> Result<impl Future<Output = ()> + Send + 'static + use<>, ServeError> {
     let api: Api<UpstreamProvider> = Api::namespaced(client.clone(), namespace);
     let mut builder = Builder::new(
         Api::namespaced(client.clone(), namespace),
@@ -182,12 +202,12 @@ async fn watch_providers(
         .map_err(ServeError::Upstream)?;
     initial.sort_by(|a, b| a.metadata.name.cmp(&b.metadata.name));
     builder.publish(&initial);
-    Ok(tokio::spawn(async move {
+    Ok(async move {
         tokio::select! {
             () = kube_upstream::watch(api, |objects| builder.publish(&objects)) => {}
             _ = shutdown.wait_for(|stop| *stop) => {}
         }
-    }))
+    })
 }
 
 fn admission_error(error: &axum::BoxError) -> axum::response::Response {
@@ -279,7 +299,7 @@ async fn run<S: KeyStore, B: Backend<Clock = SystemClock>>(
         B::Setup,
     ),
     (providers, password_key): (Arc<Providers>, [u8; password_key::KEY_LEN]),
-    mut background: Vec<JoinHandle<()>>,
+    mut background: Workers,
     (listener, resolver, secrets): (TlsListener, Arc<Resolver>, Api<Secret>),
     shutdown_tx: watch::Sender<bool>,
 ) -> Result<(), ServeError> {
@@ -287,7 +307,7 @@ async fn run<S: KeyStore, B: Backend<Clock = SystemClock>>(
     // Refuse to start without keys rather than serve an empty JWK set.
     manager.reconcile().await?;
 
-    let rotator = tokio::spawn({
+    background.spawn("key_rotation", Role::Required, {
         let manager = Arc::clone(&manager);
         let shutdown = shutdown_tx.subscribe();
         async move { manager.run(RECONCILE_INTERVAL, shutdown).await }
@@ -299,14 +319,18 @@ async fn run<S: KeyStore, B: Backend<Clock = SystemClock>>(
             url: config.internal_url.clone(),
             max_age: config.metadata_max_age,
         };
-        background.push(tokio::spawn(internal::run(
-            listener,
-            resolver,
-            internal,
-            secrets,
-            manager.subscribe(),
-            shutdown_tx.subscribe(),
-        )));
+        background.spawn(
+            "internal_tls",
+            Role::Required,
+            internal::run(
+                listener,
+                resolver,
+                internal,
+                secrets,
+                manager.subscribe(),
+                shutdown_tx.subscribe(),
+            ),
+        );
     }
 
     let metadata = ProviderMetadata::new(&config.issuer, &config.issuer).to_bytes();
@@ -358,19 +382,9 @@ async fn run<S: KeyStore, B: Backend<Clock = SystemClock>>(
     let listener = TcpListener::bind(config.listen).await?;
     tracing::info!(address = %listener.local_addr()?, issuer = %config.issuer, "listening");
 
-    let outcome = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await;
-    shutdown_tx.send_replace(true);
-    for task in background.into_iter().chain([rotator]) {
-        if let Err(error) = task.await {
-            tracing::error!(%error, reason = "background_task_failed", "background task failed");
-        }
-    }
-    outcome?;
+    background
+        .serve(listener, app, shutdown_tx, shutdown_signal())
+        .await?;
     tracing::info!(event = "server.stopped", "stopped");
     Ok(())
 }
