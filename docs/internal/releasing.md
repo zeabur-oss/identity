@@ -40,27 +40,11 @@ the crates and `ui/package.json` carry the full version (`0.1.2-beta.1`).
    works before making the release public.
 4. Merge the release pull request to `main` once its CI has passed. zeabur-oss-bot tags the
    merge commit as soon as it lands, which starts the **Release** run.
-5. Watch the **Release** run in GitHub Actions. A successful run leaves a **draft release**;
-   it never makes the GitHub release public automatically.
-6. Download the draft assets with a maintainer's authenticated GitHub CLI:
-
-   ```sh
-   gh release download v0.1.1 --repo zeabur-oss/identity --dir downloaded
-   ```
-
-   Draft assets are not anonymously downloadable. For the download step in
-   [Get started](../get-started/quickstart.mdx), transfer these exact assets to the clean test server and
-   perform the same signature and checksum verification; do not rebuild the CLI or image.
-   Complete the [installation checklist](release-check.md) on Linux amd64 and arm64.
-   Record the release commit, CLI checksums, image digests, cluster versions and observed
-   outcomes in the release tracking issue. Keep acceptance failures
-   visible; a green release workflow is not a substitute for this checklist.
-7. Only after the workflow and installation acceptance pass, make the release public:
-
-   ```sh
-   gh release edit v0.1.1 --repo zeabur-oss/identity --draft=false
-   ```
-
+5. Watch the **Release** run. After both architectures pass verification, the workflow
+   publishes the release automatically. A verification failure leaves the draft unpublished.
+6. Complete the [installation checklist](release-check.md) on Linux amd64 and arm64 before
+   announcing the release. Record the commit, CLI checksums, image digests, cluster versions
+   and observed outcomes in the release tracking issue.
    Repeat the guide's unauthenticated downloads and signature/checksum verification against
    the public URLs. Announce the release only after those checks succeed.
 
@@ -70,8 +54,7 @@ CLI archives and images it will publish. It then signs and uploads the artifacts
 on fresh runners, and verifies and runs them while the release stays a draft. Signing uses
 GitHub's short-lived identity token through Sigstore. The download verification job needs
 `contents: write`: GitHub exposes draft releases only to tokens with push access, even in a
-public repository. It does not publish or edit the release; making it public remains a separate
-maintainer action.
+public repository. The separate `publish-release` job makes the verified draft public.
 
 Image tags are public while the GitHub release is still a draft. Do not treat an image tag or
 a successful build as installation acceptance. Use the `index` digest in the release's

@@ -2,8 +2,8 @@ name: Release
 
 # Tag vX.Y.Z or vX.Y.Z-<pre-release> on main: build and smoke the CLI and the image on both
 # architectures, push the image and the Helm chart by digest, sign it and attest its SBOMs, create the draft release
-# with the assets, and verify the draft on both architectures (docs/internal/releasing.md). A
-# maintainer publishes the draft. Manual run: rehearse, which builds and smokes and publishes
+# with the assets, and verify the draft on both architectures (docs/internal/releasing.md). The workflow then
+# publishes the verified release. Manual run: rehearse, which builds and smokes and publishes
 # nothing.
 on:
   push:
@@ -224,3 +224,17 @@ jobs:
           RELEASE_SOURCE_REPOSITORY: ${{ github.repository }}
           RELEASE_SOURCE_REF: refs/tags/${{ env.VERSION }}
         run: scripts/release-verify.sh "$VERSION" downloaded
+
+  publish-release:
+    needs: verify
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the verified draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --tag "$VERSION" --verify-tag --draft=false
