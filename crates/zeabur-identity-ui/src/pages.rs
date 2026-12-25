@@ -482,6 +482,8 @@ struct AccountItems<'a> {
     password: Option<PasswordView>,
     password_addable: bool,
     passkey_confirms: bool,
+    /// The user has one way to sign in, of the passkeys, the password and the linked accounts.
+    only_way: bool,
     this_session: Option<SessionItem<'a>>,
     other_sessions: Vec<SessionItem<'a>>,
 }
@@ -544,6 +546,8 @@ pub fn account_page(lang: Lang, view: Option<AccountView<'_>>) -> Response {
         password: view.password,
         password_addable: view.password_addable,
         passkey_confirms: view.passkey_confirms,
+        only_way: view.passkeys.len() + view.linked.len() + usize::from(view.password.is_some())
+            == 1,
         this_session: view
             .sessions
             .iter()
@@ -588,6 +592,81 @@ mod tests {
             assert!(!forms.is_empty(), "{name} has no script-driven form");
             for tag in forms {
                 assert!(tag.contains(r#"method="post""#), "{name}: <form{tag}>");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_account_page_suggests_a_second_way_only_to_a_user_with_one() {
+        const PASSKEY: PasskeyRow<'static> = PasskeyRow {
+            name: "cred-1",
+            label: None,
+            added: None,
+            last_used: None,
+            storage: Storage::Unknown,
+            this_device: true,
+        };
+        const LINKED: LinkedRow<'static> = LinkedRow {
+            name: "cred-2",
+            provider: ProviderButton {
+                id: "github",
+                label: "GitHub",
+                icon: "Key",
+            },
+            linked: None,
+        };
+        let password = Some(PasswordView {
+            authenticator: true,
+        });
+        let backup = |m: &Messages| Some(m.backup_title);
+        let only = |m: &Messages| Some(m.only_way_title);
+        let none = |_: &Messages| None;
+        type Advice = fn(&Messages) -> Option<&'static str>;
+        let cases: [(
+            &[PasskeyRow<'_>],
+            &[LinkedRow<'_>],
+            Option<PasswordView>,
+            Advice,
+        ); 6] = [
+            (&[PASSKEY], &[], None, backup),
+            (&[], &[], password, only),
+            (&[], &[LINKED], None, only),
+            (&[PASSKEY, PASSKEY], &[], None, none),
+            (&[PASSKEY], &[], password, none),
+            (&[], &[LINKED], password, none),
+        ];
+        for lang in Lang::ALL {
+            for (passkeys, linked, password, advice) in cases {
+                let page = account_page(
+                    lang,
+                    Some(AccountView {
+                        username: "alice",
+                        passkeys,
+                        linked,
+                        providers: &[],
+                        providers_held_back: false,
+                        password,
+                        password_addable: false,
+                        passkey_confirms: !passkeys.is_empty(),
+                        sessions: &[],
+                    }),
+                );
+                let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body = std::str::from_utf8(&body).unwrap();
+                let m = lang.messages();
+                let shown: Vec<_> = [m.backup_title, m.only_way_title]
+                    .into_iter()
+                    .filter(|title| body.contains(title))
+                    .collect();
+                assert_eq!(
+                    shown,
+                    advice(m).into_iter().collect::<Vec<_>>(),
+                    "{lang:?}: {} passkeys, {} linked, {password:?}",
+                    passkeys.len(),
+                    linked.len()
+                );
             }
         }
     }

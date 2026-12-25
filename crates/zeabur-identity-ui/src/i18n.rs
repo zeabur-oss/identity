@@ -208,6 +208,9 @@ pub struct Messages {
     pub backup_title: &'static str,
     pub backup_body: &'static str,
     pub backup_new_link: &'static str,
+    /// The only way to sign in is a password or a linked account.
+    pub only_way_title: &'static str,
+    pub only_way_body: &'static str,
     pub account_title: &'static str,
     pub account_signed_out: &'static str,
     /// With the username.

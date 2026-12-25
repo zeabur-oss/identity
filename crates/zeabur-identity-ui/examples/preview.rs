@@ -320,6 +320,16 @@ async fn account(Path(state): Path<String>, RawQuery(q): RawQuery, h: HeaderMap)
             view.sessions = &PASSWORD_SESSIONS;
             account_page(lang, Some(view))
         }
+        "only-password" => {
+            let mut view = view(&[], &[], false);
+            view.password = Some(PasswordView {
+                authenticator: false,
+            });
+            view.password_addable = false;
+            view.passkey_confirms = false;
+            view.sessions = &PASSWORD_SESSIONS;
+            account_page(lang, Some(view))
+        }
         "signed-out" => account_page(lang, None),
         _ => StatusCode::NOT_FOUND.into_response(),
     }

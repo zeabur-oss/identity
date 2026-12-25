@@ -85,6 +85,8 @@ pub(super) const MESSAGES: Messages = Messages {
     backup_title: "Add a backup passkey",
     backup_body: "Unless this passkey syncs to your other devices, add a second one on another device, such as your phone, so losing one device doesn’t lock you out.",
     backup_new_link: "This link works only once. To get another, ask an administrator to create an invitation in Zeabur OSS, under Members, or ask whoever runs the server to run this command on the server:",
+    only_way_title: "You have only one way to sign in",
+    only_way_body: "If you can’t use it anymore, you can’t sign in until an administrator sends you a setup link. Ask an administrator now for a link to add a passkey, so you have a second way.",
     account_title: "Account",
     account_signed_out: "Sign in to see your passkeys and where you’re signed in.",
     signed_in_as: |user| format!("Signed in as {user}"),
