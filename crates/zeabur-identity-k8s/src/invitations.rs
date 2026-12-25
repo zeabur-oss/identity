@@ -132,9 +132,9 @@ pub async fn invite(
         },
     };
     let invitations: Api<Invitation> = Api::namespaced(client.clone(), namespace);
-    let created = invitations.create(&pp, &invitation).await?;
     let note = issued_note(Some(&name), expires_at, reset);
     record_issued(&client, namespace, &user, "InvitationIssued", note, now).await?;
+    let created = invitations.create(&pp, &invitation).await?;
     Ok(Invited {
         name: created.name_any(),
         url: link(issuer, &token),

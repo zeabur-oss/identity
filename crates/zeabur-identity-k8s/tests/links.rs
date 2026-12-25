@@ -20,8 +20,11 @@ mod tests {
     use serde::de::DeserializeOwned;
     use serde::{Deserialize, Serialize};
     use zeabur_identity_api::USER_LABEL;
-    use zeabur_identity_api::credential::{Credential, CredentialKind, CredentialSpec, Passkey};
+    use zeabur_identity_api::credential::{
+        Credential, CredentialKind, CredentialSpec, Passkey, Password,
+    };
     use zeabur_identity_api::invitation::Invitation;
+    use zeabur_identity_api::upstream::{ExternalId, Issuer, Subject};
     use zeabur_identity_api::user::{AccountType, User as UserObject, UserSpec};
     use zeabur_identity_core::clock::UnixTime;
     use zeabur_identity_core::config::BaseUrl;
@@ -44,10 +47,16 @@ mod tests {
         setup: Option<Secret>,
         /// Another writer stores this setup Secret right before the next deletion of it.
         replaced_by: Option<Secret>,
+        /// Another writer stores this credential right before the next deletion of a credential.
+        credential_replaced_by: Option<Credential>,
         /// Secrets created.
         secrets: Vec<Secret>,
         /// Refuse to create events.
         refuse_events: bool,
+        /// Refuse to delete credentials.
+        refuse_credential_deletions: bool,
+        /// Refuse to create the setup Secret and invitations.
+        refuse_links: bool,
     }
 
     /// A `Status` with the `kind` that clients look for.
@@ -59,7 +68,7 @@ mod tests {
         status: Status,
     }
 
-    /// The `DELETE` options that a deletion of the setup Secret sends.
+    /// The `DELETE` options that a deletion of one object sends.
     #[derive(Deserialize)]
     struct DeleteBody {
         preconditions: Preconditions,
@@ -68,7 +77,17 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Preconditions {
+        uid: Option<String>,
         resource_version: Option<String>,
+    }
+
+    impl Preconditions {
+        /// Whether the API server deletes the stored object with `meta`.
+        fn hold(&self, meta: &ObjectMeta) -> bool {
+            (self.uid.is_none() || self.uid == meta.uid)
+                && (self.resource_version.is_none()
+                    || self.resource_version == meta.resource_version)
+        }
     }
 
     fn status(code: StatusCode, status: Status) -> Response {
@@ -97,6 +116,40 @@ mod tests {
         (StatusCode::CREATED, Json(object)).into_response()
     }
 
+    fn forbidden() -> Response {
+        status(
+            StatusCode::FORBIDDEN,
+            Status::failure("forbidden", "Forbidden"),
+        )
+    }
+
+    fn not_found() -> Response {
+        status(
+            StatusCode::NOT_FOUND,
+            Status::failure("not found", "NotFound"),
+        )
+    }
+
+    fn delete_credential(state: &mut Backend, name: &str, bytes: &[u8]) -> Response {
+        if state.refuse_credential_deletions {
+            return forbidden();
+        }
+        let named = |credential: &Credential| credential.metadata.name.as_deref() == Some(name);
+        if let Some(other) = state.credential_replaced_by.take() {
+            state.credentials.retain(|credential| !named(credential));
+            state.credentials.push(other);
+        }
+        let sent: DeleteBody = serde_json::from_slice(bytes).unwrap();
+        let Some(index) = state.credentials.iter().position(named) else {
+            return not_found();
+        };
+        if !sent.preconditions.hold(&state.credentials[index].metadata) {
+            return status(StatusCode::CONFLICT, Status::failure("changed", "Conflict"));
+        }
+        state.credentials.remove(index);
+        ok(&status_body(Status::success()))
+    }
+
     async fn kubernetes(
         State(state): State<Arc<Mutex<Backend>>>,
         request: Request<Body>,
@@ -109,12 +162,6 @@ mod tests {
             let write = (method.clone(), segment.clone());
             state.lock().unwrap().writes.push(write);
         }
-        let not_found = || {
-            status(
-                StatusCode::NOT_FOUND,
-                Status::failure("not found", "NotFound"),
-            )
-        };
         match (method, segment.as_str()) {
             (Method::GET, "alice") => {
                 let mut user = UserObject::new(
@@ -136,9 +183,8 @@ mod tests {
                 items: state.lock().unwrap().credentials.clone(),
             }),
             (Method::DELETE, "invitations" | "grants") => ok(&status_body(Status::success())),
-            (Method::DELETE, "credentials") => {
-                state.lock().unwrap().credentials.clear();
-                ok(&status_body(Status::success()))
+            (Method::DELETE, name) if path.contains("/credentials/") => {
+                delete_credential(&mut state.lock().unwrap(), name, &bytes)
             }
             (Method::GET, "zeabur-identity-setup") => state
                 .lock()
@@ -157,12 +203,15 @@ mod tests {
                 }
                 let read: DeleteBody = serde_json::from_slice(&bytes).unwrap();
                 let stored = &state.setup.as_ref().unwrap().metadata;
-                if read.preconditions.resource_version != stored.resource_version {
+                if !read.preconditions.hold(stored) {
                     return status(StatusCode::CONFLICT, Status::failure("changed", "Conflict"));
                 }
                 state.setup = None;
                 drop(state);
                 ok(&status_body(Status::success()))
+            }
+            (Method::POST, "secrets" | "invitations") if state.lock().unwrap().refuse_links => {
+                forbidden()
             }
             (Method::POST, "secrets") => {
                 let secret = serde_json::from_slice(&bytes).unwrap();
@@ -173,10 +222,7 @@ mod tests {
             (Method::POST, "events") => {
                 let mut state = state.lock().unwrap();
                 if state.refuse_events {
-                    return status(
-                        StatusCode::FORBIDDEN,
-                        Status::failure("forbidden", "Forbidden"),
-                    );
+                    return forbidden();
                 }
                 state.events.push(serde_json::from_slice(&bytes).unwrap());
                 drop(state);
@@ -219,6 +265,8 @@ mod tests {
         );
         object.metadata = ObjectMeta {
             name: object.metadata.name,
+            uid: Some(format!("uid-cred-{owner}")),
+            resource_version: Some("1".into()),
             labels: Some(BTreeMap::from([(
                 USER_LABEL.to_owned(),
                 "alice".to_owned(),
@@ -323,10 +371,113 @@ mod tests {
                 .collect();
             assert_eq!(
                 deletes,
-                ["invitations", "credentials", "grants"],
+                ["invitations", "cred-uid-alice", "grants"],
                 "{link:?}"
             );
             assert!(created(&writes, stored(link)), "{link:?}");
+        }
+    }
+
+    /// A credential of `owner` with its own name and UID.
+    fn named(name: &str, owner: &str, kind: CredentialKind) -> Credential {
+        let mut object = credential(owner);
+        object.metadata.name = Some(name.into());
+        object.metadata.uid = Some(format!("uid-{name}"));
+        object.spec.kind = kind;
+        object
+    }
+
+    /// The UIDs of the credentials that are left.
+    fn uids(state: &Mutex<Backend>) -> Vec<String> {
+        let state = state.lock().unwrap();
+        let credentials = state.credentials.iter();
+        credentials
+            .filter_map(|credential| credential.metadata.uid.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_reset_removes_every_credential_of_that_user_and_no_other() {
+        let password = CredentialKind::Password(Password {
+            hash: "$argon2id$".into(),
+            totp: None,
+        });
+        let account = CredentialKind::External(ExternalId {
+            issuer: Issuer::new("https://github.com").unwrap(),
+            subject: Subject::new("1").unwrap(),
+        });
+        // Stored while the `User` was missing. It counts as a way to sign in, so it goes too.
+        let mut ownerless = credential("nobody");
+        ownerless.metadata.owner_references = None;
+        for link in [Link::Setup, Link::Invitation] {
+            let (client, state) = fake(vec![
+                credential("uid-alice"),
+                credential("uid-old"),
+                named("password", "uid-alice", password.clone()),
+                named("account", "uid-alice", account.clone()),
+                ownerless.clone(),
+            ])
+            .await;
+            issue(client, link, Duration::from_hours(1), true)
+                .await
+                .unwrap();
+            assert_eq!(uids(&state), ["uid-cred-uid-old"], "{link:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reset_keeps_a_credential_made_again_meanwhile() {
+        let listed = credential("uid-alice");
+        let mut used = listed.clone();
+        used.metadata.resource_version = Some("2".into());
+        let mut again = used.clone();
+        again.metadata.uid = Some("uid-again".into());
+        for (stored, left) in [(used, vec![]), (again, vec!["uid-again"])] {
+            let (client, state) = fake(vec![listed.clone()]).await;
+            state.lock().unwrap().credential_replaced_by = Some(stored);
+            issue(client, Link::Setup, Duration::from_hours(1), true)
+                .await
+                .unwrap();
+            assert_eq!(uids(&state), left);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reset_succeeds_when_a_listed_credential_is_gone() {
+        let (client, state) = fake(vec![credential("uid-alice")]).await;
+        // The other writer's object has another name, so the listed one is not found.
+        let other = named("other", "uid-alice", credential("uid-alice").spec.kind);
+        {
+            let mut state = state.lock().unwrap();
+            state.credential_replaced_by = Some(other);
+        }
+        issue(client, Link::Setup, Duration::from_hours(1), true)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_reset_that_cannot_remove_a_credential_makes_no_link() {
+        for link in [Link::Setup, Link::Invitation] {
+            let (client, state) = fake(vec![credential("uid-alice")]).await;
+            state.lock().unwrap().refuse_credential_deletions = true;
+            let error = issue(client.clone(), link, Duration::from_hours(1), true)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, LinkError::Kubernetes(_)),
+                "{link:?}: {error}"
+            );
+            assert!(
+                !created(&state.lock().unwrap().writes, stored(link)),
+                "{link:?}"
+            );
+
+            state.lock().unwrap().refuse_credential_deletions = false;
+            issue(client, link, Duration::from_hours(1), true)
+                .await
+                .unwrap();
+            assert_eq!(state.lock().unwrap().credentials.len(), 0, "{link:?}");
         }
     }
 
@@ -475,14 +626,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_link_whose_event_fails_is_not_shown() {
+    async fn a_link_whose_event_fails_is_not_stored() {
         for link in [Link::Setup, Link::Invitation] {
-            let (client, state) = fake(Vec::new()).await;
-            state.lock().unwrap().refuse_events = true;
-            let error = issue(client, link, Duration::from_hours(1), false)
+            for reset in [false, true] {
+                let (client, state) = fake(Vec::new()).await;
+                state.lock().unwrap().refuse_events = true;
+                let error = issue(client, link, Duration::from_hours(1), reset)
+                    .await
+                    .unwrap_err();
+                assert!(matches!(error, LinkError::Event(_)), "{link:?}: {error}");
+                assert!(
+                    !created(&state.lock().unwrap().writes, stored(link)),
+                    "{link:?}, reset {reset}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_link_that_cannot_be_stored_can_be_issued_again() {
+        for link in [Link::Setup, Link::Invitation] {
+            let (client, state) = fake(vec![credential("uid-alice")]).await;
+            state.lock().unwrap().refuse_links = true;
+            let error = issue(client.clone(), link, Duration::from_hours(1), true)
                 .await
                 .unwrap_err();
-            assert!(matches!(error, LinkError::Event(_)), "{link:?}: {error}");
+            assert!(
+                matches!(error, LinkError::Kubernetes(_)),
+                "{link:?}: {error}"
+            );
+            assert_eq!(state.lock().unwrap().events.len(), 1, "{link:?}");
+
+            state.lock().unwrap().refuse_links = false;
+            issue(client, link, Duration::from_hours(1), true)
+                .await
+                .unwrap();
         }
     }
 }
