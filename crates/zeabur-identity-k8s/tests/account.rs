@@ -1098,12 +1098,14 @@ mod tests {
 
     #[tokio::test]
     async fn no_read_returns_a_session_whose_credential_is_gone_or_changed() {
+        type Change = fn(&mut Credential);
+
         let mut backend = two_passkeys();
         backend.insert(grant("s-1", Some(ALICE_UID)));
         let mock = mock(backend).await;
         assert_eq!(known(&grants(&mock)).await, [true; 5]);
 
-        let changes: [(&str, Option<fn(&mut Credential)>); 3] = [
+        let changes: [(&str, Option<Change>); 3] = [
             ("removed", None),
             ("changed", Some(|a| a.metadata.generation = Some(2))),
             (
