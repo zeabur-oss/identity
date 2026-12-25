@@ -1,6 +1,7 @@
 //! Serves every page state with made-up data, for looking at the pages in a browser:
 //! `cargo run -p zeabur-identity-ui --example preview`, then open <http://localhost:8090/>.
-//! Add `?lang=zh-TW` or `?lang=zh-CN` to any page.
+//! Add `?lang=zh-TW` or `?lang=zh-CN` to any page. A page offers a password and a passkey only, as
+//! most installations do; its `many` state adds the sign-in providers.
 
 use std::time::Duration;
 
@@ -22,7 +23,6 @@ const GITHUB: ProviderButton<'static> = ProviderButton {
     label: "GitHub",
     icon: "GithubLogo",
 };
-const PROVIDERS: [ProviderButton<'static>; 1] = [GITHUB];
 /// Several providers of any kind, one with a display name at the 64-character limit.
 const MANY: [ProviderButton<'static>; 4] = [
     ProviderButton {
@@ -153,21 +153,27 @@ async fn index() -> Html<String> {
         "/login/request",
         "/login/ending",
         "/login/hint",
-        "/login/no-providers",
+        "/login/ending-no-apps",
+        "/login/github",
         "/login/many",
         "/setup",
+        "/setup/github",
         "/setup/many",
         "/setup#token=preview",
         "/device",
         "/device?user_code=WDJB-MJHT",
         "/device#approval=preview",
         "/linked",
+        "/linked/no-apps",
         "/account",
         "/account/one",
-        "/account/linked",
+        "/account/many",
+        "/account/one-many",
         "/account/admin",
         "/account/password",
+        "/account/password-linked",
         "/account/password-only",
+        "/account/no-password",
         "/account/signed-out",
     ]
     .map(String::from);
@@ -188,24 +194,25 @@ const PENDING: Duration = Duration::from_mins(10);
 async fn login(Path(state): Path<String>, RawQuery(q): RawQuery, h: HeaderMap) -> Response {
     let lang = lang(q.as_deref(), &h);
     match state.as_str() {
-        "apps" => login_page(lang, None, None, &PROVIDERS, &APPS),
-        "request" => login_page(lang, Some(("Zeabur", PENDING)), None, &PROVIDERS, &APPS),
+        "apps" => login_page(lang, None, None, &[], &APPS),
+        "request" => login_page(lang, Some(("Zeabur", PENDING)), None, &[], &APPS),
         // The request ends a few seconds after the page loads.
         "ending" => login_page(
             lang,
             Some(("Zeabur", Duration::from_secs(5))),
             None,
-            &PROVIDERS,
+            &[],
             &APPS,
         ),
-        "hint" => login_page(
+        "hint" => login_page(lang, Some(("Zeabur", PENDING)), Some("admin"), &[], &[]),
+        "ending-no-apps" => login_page(
             lang,
-            Some(("Zeabur", PENDING)),
-            Some("admin"),
-            &PROVIDERS,
+            Some(("Zeabur", Duration::from_secs(5))),
+            None,
+            &[],
             &[],
         ),
-        "no-providers" => login_page(lang, Some(("Zeabur", PENDING)), None, &[], &[]),
+        "github" => login_page(lang, Some(("Zeabur", PENDING)), None, &[GITHUB], &[]),
         "many" => login_page(lang, Some(("Zeabur", PENDING)), None, &MANY, &[]),
         _ => StatusCode::NOT_FOUND.into_response(),
     }
@@ -279,60 +286,80 @@ const PASSWORD_SESSIONS: [SessionRow<'static>; 2] = [
 ];
 
 async fn account(Path(state): Path<String>, RawQuery(q): RawQuery, h: HeaderMap) -> Response {
-    let lang = lang(q.as_deref(), &h);
-    let view = |passkeys, linked: &'static [LinkedRow<'static>], admin| AccountView {
-        username: "admin",
-        passkeys,
-        linked,
-        providers: if linked.is_empty() {
-            &MANY
-        } else {
-            &MANY_UNLINKED
-        },
-        providers_held_back: admin,
-        password: admin.then_some(PasswordView {
+    const PLAIN: Option<PasswordView> = Some(PasswordView {
+        authenticator: false,
+    });
+    // Three passkeys, a password with an authenticator, and no provider.
+    let all = AccountView {
+        username: "alice",
+        passkeys: &PASSKEYS,
+        linked: &[],
+        providers: &[],
+        providers_held_back: false,
+        password: Some(PasswordView {
             authenticator: true,
         }),
-        password_addable: !admin,
+        password_addable: false,
         passkey_confirms: true,
         sessions: &SESSIONS,
     };
-    match state.as_str() {
-        "all" => account_page(lang, Some(view(&PASSKEYS, &[], false))),
-        "one" => account_page(lang, Some(view(&PASSKEYS[..1], &[], false))),
-        "linked" => account_page(lang, Some(view(&PASSKEYS[..1], &LINKED, false))),
-        "admin" => account_page(lang, Some(view(&PASSKEYS[..1], &LINKED, true))),
-        "password" => {
-            let mut view = view(&PASSKEYS[..1], &[], false);
-            view.password = Some(PasswordView {
-                authenticator: false,
-            });
-            view.password_addable = false;
-            account_page(lang, Some(view))
-        }
-        "password-only" => {
-            let mut view = view(&[], &LINKED, false);
-            view.password = Some(PasswordView {
-                authenticator: false,
-            });
-            view.password_addable = false;
-            view.passkey_confirms = false;
-            view.sessions = &PASSWORD_SESSIONS;
-            account_page(lang, Some(view))
-        }
-        "only-password" => {
-            let mut view = view(&[], &[], false);
-            view.password = Some(PasswordView {
-                authenticator: false,
-            });
-            view.password_addable = false;
-            view.passkey_confirms = false;
-            view.sessions = &PASSWORD_SESSIONS;
-            account_page(lang, Some(view))
-        }
-        "signed-out" => account_page(lang, None),
-        _ => StatusCode::NOT_FOUND.into_response(),
-    }
+    let one = AccountView {
+        passkeys: &PASSKEYS[..1],
+        password: None,
+        password_addable: true,
+        sessions: &SESSIONS[..1],
+        ..all
+    };
+    let password_only = AccountView {
+        passkeys: &[],
+        password: PLAIN,
+        passkey_confirms: false,
+        sessions: &PASSWORD_SESSIONS,
+        ..all
+    };
+    let many = AccountView {
+        linked: &LINKED,
+        providers: &MANY_UNLINKED,
+        ..all
+    };
+    let view = match state.as_str() {
+        "all" => all,
+        "one" => one,
+        "many" => many,
+        "one-many" => AccountView {
+            providers: &MANY,
+            ..one
+        },
+        "admin" => AccountView {
+            providers: &MANY_UNLINKED[..1],
+            providers_held_back: true,
+            ..many
+        },
+        "password" => AccountView {
+            password: PLAIN,
+            ..all
+        },
+        "password-linked" => AccountView {
+            linked: &LINKED,
+            providers: &MANY_UNLINKED,
+            ..password_only
+        },
+        "password-only" => password_only,
+        // The settings allow no password.
+        "no-password" => AccountView {
+            password: None,
+            ..all
+        },
+        "signed-out" => return account_page(lang(q.as_deref(), &h), None),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    account_page(lang(q.as_deref(), &h), Some(view))
+}
+
+fn linked(RawQuery(q): RawQuery, h: &HeaderMap, apps: &[AppLink<'_>]) -> Response {
+    let lang = lang(q.as_deref(), h);
+    let m = lang.messages();
+    notice_page(lang, m.upstream_linked_title, m.upstream_linked_body, apps)
 }
 
 /// A challenge the browser can wait on for passkey autofill; nothing ever completes it.
@@ -371,12 +398,18 @@ async fn device_decision(body: String) -> Response {
 }
 
 fn problem(status: StatusCode, kind: &str, weakness: Option<&str>) -> Response {
-    let kind = format!("urn:zeabur-identity:problem:{kind}");
-    let status_code = status.as_u16();
-    let body = weakness.map_or_else(
-        || json!({ "type": kind, "title": "", "status": status_code }),
-        |weakness| json!({ "type": kind, "title": "", "status": status_code, "weakness": weakness }),
-    );
+    let next = match kind {
+        "setup-invalid" => Some("new-link"),
+        "code-needed" => Some("code"),
+        _ => None,
+    };
+    let body = json!({
+        "type": format!("urn:zeabur-identity:problem:{kind}"),
+        "title": "",
+        "status": status.as_u16(),
+        "next": next,
+        "weakness": weakness,
+    });
     (
         status,
         [(header::CONTENT_TYPE, "application/problem+json")],
@@ -539,7 +572,7 @@ async fn main() -> std::io::Result<()> {
         .route(
             "/login",
             get(|RawQuery(q): RawQuery, h: HeaderMap| async move {
-                login_page(lang(q.as_deref(), &h), None, None, &PROVIDERS, &[])
+                login_page(lang(q.as_deref(), &h), None, None, &[], &[])
             }),
         )
         .route("/login/{state}", get(login))
@@ -548,7 +581,13 @@ async fn main() -> std::io::Result<()> {
         .route(
             "/setup",
             get(|RawQuery(q): RawQuery, h: HeaderMap| async move {
-                setup_page(lang(q.as_deref(), &h), None, &PROVIDERS, &APPS)
+                setup_page(lang(q.as_deref(), &h), None, &[], &APPS)
+            }),
+        )
+        .route(
+            "/setup/github",
+            get(|RawQuery(q): RawQuery, h: HeaderMap| async move {
+                setup_page(lang(q.as_deref(), &h), None, &[GITHUB], &APPS)
             }),
         )
         .route(
@@ -605,11 +644,11 @@ async fn main() -> std::io::Result<()> {
         .route("/device/decision", post(device_decision))
         .route(
             "/linked",
-            get(|RawQuery(q): RawQuery, h: HeaderMap| async move {
-                let lang = lang(q.as_deref(), &h);
-                let m = lang.messages();
-                notice_page(lang, m.upstream_linked_title, m.upstream_linked_body, &APPS)
-            }),
+            get(|q: RawQuery, h: HeaderMap| async move { linked(q, &h, &APPS) }),
+        )
+        .route(
+            "/linked/no-apps",
+            get(|q: RawQuery, h: HeaderMap| async move { linked(q, &h, &[]) }),
         )
         .route(
             "/error/{reason}",
