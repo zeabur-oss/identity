@@ -3147,7 +3147,7 @@ mod tests {
             let path = &(Method::POST, "/account/recovery-codes");
             let reply = confirmed(&h, path, &session, &device, &Confirm::default()).await;
             assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-            assert!(!shown_codes(&reply).is_empty());
+            assert_ne!(shown_codes(&reply), Vec::<String>::new());
             assert!(reply.parse::<RecoveryCodes>().others_left);
         }
 
