@@ -1855,41 +1855,41 @@ mod tests {
         env.cleanup().await;
     }
 
-    /// One object holds the password through every change, and only a password can change.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[ignore = "needs a Kubernetes cluster (KUBECONFIG)"]
-    async fn a_password_changes_in_one_write_and_other_credentials_never() {
-        use zeabur_identity_api::credential::{Credential, CredentialKind};
-        use zeabur_identity_core::clock::UnixTime;
-        use zeabur_identity_k8s::credentials::KubeCredentialStore;
-        use zeabur_identity_store::{
-            CredentialStore as _, NewPasskey, PasswordState, PasswordWrite, Saved, StoredTotp,
-            passkey_credential_name,
-        };
-
-        let env = Env::new().await;
-        let pp = PostParams::default();
+    /// Creates the regular account `name` and returns it as the store reads it.
+    async fn stored_user(env: &Env, name: &str) -> zeabur_identity_store::User {
         let users: Api<User> = env.admin_api();
-        let uid = users
-            .create(&pp, &user_object("alice"))
+        let created = users
+            .create(&PostParams::default(), &user_object(name))
             .await
-            .unwrap()
-            .uid()
             .unwrap();
-        let alice = zeabur_identity_store::User {
-            name: "alice".into(),
-            subject: uid,
-            username: "alice".into(),
+        zeabur_identity_store::User {
+            name: name.into(),
+            subject: created.uid().unwrap(),
+            username: name.into(),
             display_name: None,
             groups: vec![],
             disabled: false,
             account_type: zeabur_identity_core::account::AccountType::Regular,
+        }
+    }
+
+    /// One object holds the password through every change.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs a Kubernetes cluster (KUBECONFIG)"]
+    async fn a_password_changes_in_one_write() {
+        use zeabur_identity_api::credential::Credential;
+        use zeabur_identity_k8s::credentials::KubeCredentialStore;
+        use zeabur_identity_store::{
+            CredentialStore as _, PasswordState, PasswordWrite, Saved, StoredTotp,
         };
+
+        let env = Env::new().await;
+        let alice = stored_user(&env, "alice").await;
         let credentials: Api<Credential> = env.zeabur_identity_api();
         let store = KubeCredentialStore::new(credentials.clone());
         let totp = StoredTotp {
             secret: "sealed".into(),
-            recovery: vec!["00".into(), "01".into()],
+            recovery: vec!["0".repeat(64), "1".repeat(64)],
             enrolled_step: 1,
         };
 
@@ -1940,6 +1940,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stale, Saved::Conflict);
+        env.cleanup().await;
+    }
+
+    /// A credential keeps its user and its kind, and a passkey keeps its key.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs a Kubernetes cluster (KUBECONFIG)"]
+    async fn only_the_password_of_a_credential_changes() {
+        use zeabur_identity_api::credential::{Credential, CredentialKind};
+        use zeabur_identity_core::clock::UnixTime;
+        use zeabur_identity_k8s::credentials::KubeCredentialStore;
+        use zeabur_identity_store::{
+            CredentialStore as _, NewPasskey, PasswordWrite, passkey_credential_name,
+        };
+
+        let env = Env::new().await;
+        let pp = PostParams::default();
+        let alice = stored_user(&env, "alice").await;
+        let credentials: Api<Credential> = env.zeabur_identity_api();
+        let store = KubeCredentialStore::new(credentials.clone());
+        store
+            .set_password(&alice, "first", None, PasswordWrite::Add)
+            .await
+            .unwrap();
+        let first = store.password(&alice).await.unwrap().unwrap();
 
         let passkey = NewPasskey {
             name: passkey_credential_name(b"cred"),
@@ -1952,7 +1976,7 @@ mod tests {
             created_at: UnixTime::from_secs(0),
         };
         store.create(&passkey).await.unwrap();
-        let password = credentials.get(&second.name).await.unwrap();
+        let password = credentials.get(&first.name).await.unwrap();
         let mut other_user = password.clone();
         other_user.spec.user = "mallory".into();
         let mut other_key = credentials.get(&passkey.name).await.unwrap();
