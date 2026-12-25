@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun scripts/gen-classes.ts && tailwindcss --input styles/app.css --output dist/app.css --minify",
+    "build": "bun scripts/gen-classes.ts && tailwindcss --input styles/app.css --output dist/app.css --minify && bun scripts/drop-unread.ts dist/app.css",
     "typecheck": "tsc -b",
     "lint": "oxlint --deny-warnings",
     "fallow": "bunx fallow@3.33.1",
@@ -19,6 +19,7 @@
     "@types/bun": "1.4.5",
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",
+    "lightningcss": "1.33.0",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
     "tailwindcss": "4.3.5",
