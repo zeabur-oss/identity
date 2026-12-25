@@ -1103,8 +1103,7 @@ mod tests {
         let mock = mock(backend).await;
         assert_eq!(known(&grants(&mock)).await, [true; 5]);
 
-        type Change = fn(&mut Credential);
-        let changes: [(&str, Option<Change>); 3] = [
+        let changes: [(&str, Option<fn(&mut Credential)>); 3] = [
             ("removed", None),
             ("changed", Some(|a| a.metadata.generation = Some(2))),
             (
