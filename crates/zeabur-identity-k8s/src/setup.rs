@@ -2,7 +2,7 @@
 //!
 //! The cluster admin runs `zeabur-identityctl setup-link` with their own kubeconfig. It creates the
 //! `User` as an admin account (`accountType: Admin`). With `--reset` it also removes the user's
-//! pending invitations, old passkeys and sessions. It writes the Secret `zeabur-identity-setup`
+//! pending links, old passkeys and sessions. It writes the Secret `zeabur-identity-setup`
 //! holding only the SHA-256 of a fresh 256-bit token. Zeabur Identity's service account can only
 //! `get` and `delete` that Secret, so it can redeem a token but never create one.
 //!
@@ -25,10 +25,11 @@
 //! Each issued link is recorded as an `Event` on the `User`, and Zeabur Identity records each
 //! redemption the same way. If the `Event` fails, the command does not show the link.
 //!
-//! Reset deletes the user's invitations first, then credentials, then grants. Each invitation can
-//! enrol another passkey, so none may remain. Reset always deletes all three collections, even when
-//! they look empty, because a retry cannot use a count as evidence that the rest are gone. No setup
-//! Secret is written until every deletion succeeds. An enrolment that redeemed its link before the
+//! Reset deletes the user's setup Secret and invitations first, then credentials, then grants. Each
+//! link can enrol another passkey, so none may remain. A setup Secret of another user stays. Reset
+//! always deletes all three collections, even when they look empty, because a retry cannot use a
+//! count as evidence that the rest are gone. No setup Secret is written until every deletion
+//! succeeds. An enrolment that redeemed its link before the
 //! reset but stores its passkey after the credentials are deleted survives the reset. That window
 //! is one request long. `kubectl get zbcred -l identity.zeabur.com/user=<name>` shows such a
 //! credential. The reset revokes refresh tokens on a security event, as [RFC 9700 §4.14.2] permits.
@@ -57,7 +58,7 @@ use zeabur_identity_core::crypto::random;
 use zeabur_identity_core::protocol::SETUP_PATH;
 use zeabur_identity_store::{
     AccountEvent, Consume, CredentialStore as _, SetupStore, SetupToken, StoreError,
-    invitation_name,
+    invitation_name, retry_on_conflict,
 };
 
 use super::MANAGED_BY;
@@ -228,6 +229,9 @@ pub enum LinkError {
     /// The Kubernetes API failed (often: the kubeconfig lacks the rights).
     #[error("Kubernetes API request failed: {0}")]
     Kubernetes(#[from] kube::Error),
+    /// The setup Secret changed at every attempt to delete it.
+    #[error("unable to end the earlier setup link: {0}")]
+    Store(#[from] StoreError),
     /// The user can already sign in; a link would let its holder add another passkey.
     #[error(
         "user {user} can already sign in (passkeys and linked accounts: {count}); pass --reset to remove them, their sessions, and pending invitations"
@@ -287,8 +291,33 @@ pub(crate) fn issued_note(link: Option<&str>, expires_at: UnixTime, reset: bool)
     format!("{invitation}expires_at={}{reset}", expires_at.as_secs())
 }
 
+/// Deletes the setup Secret if it belongs to the `User` with UID `subject`. A Secret that changed
+/// since it was read can hold a new link of another user, so its owner is read again.
+async fn delete_setup_secret(
+    client: &Client,
+    namespace: &str,
+    subject: &str,
+) -> Result<(), LinkError> {
+    let secrets: Api<Secret> = Api::namespaced(client.clone(), namespace);
+    retry_on_conflict(async || {
+        let Some(secret) = secrets.get_opt(SETUP_SECRET).await? else {
+            return Ok(Some(()));
+        };
+        if user_owner_uid(&secret.metadata) != Some(subject) {
+            return Ok(Some(()));
+        }
+        let uid = secret.metadata.uid.as_deref().unwrap_or_default();
+        let version = secret.metadata.resource_version.as_deref();
+        match delete_if_unchanged(&secrets, SETUP_SECRET, uid, version.unwrap_or_default()).await? {
+            DeleteOutcome::Deleted | DeleteOutcome::NotFound => Ok(Some(())),
+            DeleteOutcome::Changed => Ok(None),
+        }
+    })
+    .await
+}
+
 /// Refuses a link for `user` if the user can already sign in, unless `reset` is true. With
-/// `reset`, deletes the user's invitations, then credentials, then grants.
+/// `reset`, deletes the user's setup Secret and invitations, then credentials, then grants.
 pub(crate) async fn prepare_enrolment(
     client: &Client,
     namespace: &str,
@@ -313,7 +342,8 @@ pub(crate) async fn prepare_enrolment(
         });
     }
     if reset {
-        // Pending invitations first: each could enrol a passkey into the recovered account.
+        // Pending links first: each could enrol a passkey into the recovered account.
+        delete_setup_secret(client, namespace, &subject).await?;
         let invitations: Api<Invitation> = Api::namespaced(client.clone(), namespace);
         invitations
             .delete_collection(&DeleteParams::default(), &selector)

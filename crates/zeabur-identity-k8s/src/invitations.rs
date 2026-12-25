@@ -63,7 +63,7 @@ pub fn link(issuer: &BaseUrl, token: &str) -> String {
 /// Creates the user (if missing) and an invitation, with the caller's (admin's) credentials.
 ///
 /// A user who already has passkeys or linked accounts gets an invitation only with `reset`, which
-/// first deletes the user's invitations, credentials and grants, as for a setup link (see
+/// first deletes the user's pending links, credentials and grants, as for a setup link (see
 /// [`crate::setup`]).
 ///
 /// # Errors
