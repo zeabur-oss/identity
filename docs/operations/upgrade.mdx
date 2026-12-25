@@ -13,6 +13,27 @@ Resource versions are still `v1alpha1`, and there's no conversion mechanism betw
 
 Zeabur Identity runs a single replica. Updates replace that replica rather than perform a rolling update. An upgrade briefly interrupts service, and users who are signing in at that time must sign in again. Don't add replicas to hide the interruption.
 
+### CRDs when you use the Helm chart
+
+The chart of Zeabur OSS includes the Helm chart of Zeabur Identity, which updates the CRDs for you. Before `helm upgrade` changes any other resource, the Job `zeabur-identity-crds` applies the CRDs of the new version. If the Job fails, the upgrade stops and the old version keeps running. The Job's log shows the reason and the command that updates the CRDs by hand:
+
+```sh
+kubectl -n zeabur-identity logs job/zeabur-identity-crds
+```
+
+`helm rollback` keeps the newer CRDs.
+
+- **Argo CD** applies the CRDs itself when it syncs, and the Job doesn't run there. Keep `skipCrds` off. If an `OAuthClient` stays **OutOfSync** after the upgrade, Argo CD still compares it with the old CRD. Restart its application controller.
+- **Flux** runs the Job, so you don't need to set anything. Keep `upgrade.disableHooks` off.
+
+To update the CRDs yourself, set `crds.upgrade` to `false` (`identity.crds.upgrade` in the Zeabur OSS chart). Then download `zeabur-identityctl` of the version you upgrade to, and run this before each upgrade:
+
+```sh
+zeabur-identityctl crds | kubectl apply --server-side --force-conflicts -f -
+```
+
+Helm wrote these fields when it installed the CRDs, so kubectl needs `--force-conflicts` to change them.
+
 ## Upgrade notes
 
 Each version below lists what you must do before you upgrade to it. If you skip versions, read every section from the version you run now to the version you're moving to. The newest version is at the top.
@@ -50,7 +71,7 @@ Back it up with the signing keys. See [Back up and restore](./backup-restore.mdx
 
 #### 3. Apply the new CRDs before the new Deployment
 
-v0.4.0 changes a password by updating its `Credential`, which the CRDs of v0.3 refuse. Follow the order in the **Review and apply the manifests** step. With the old CRDs, changing a password on the account page fails and the old password keeps working.
+v0.4.0 changes a password by updating its `Credential`, which the CRDs of v0.3 refuse. The Helm chart updates the CRDs for you. If you apply the manifests yourself, follow the order in the **Review and apply the manifests** step. With the old CRDs, changing a password on the account page fails and the old password keeps working.
 
 #### Roll back to v0.3.1 or later
 

@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod cert_manager;
+pub mod crds;
 pub mod credentials;
 pub mod deployment;
 pub mod directory;
