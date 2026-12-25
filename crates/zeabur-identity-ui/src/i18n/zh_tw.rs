@@ -84,7 +84,7 @@ pub(super) const MESSAGES: Messages = Messages {
     backup_body: "如果此通行密鑰不會同步到其他裝置，建議在另一台裝置（例如手機）上再建立一個。遺失其中一台裝置時，仍可用另一台裝置登入。",
     backup_new_link: "此連結只能使用一次。如需新的連結，可以請管理員在 Zeabur 開源版的「成員」頁面建立邀請，或請管理伺服器的人在伺服器上執行：",
     only_way_title: "你只有一種登入方式",
-    only_way_body: "如果這個方式不能用了，要等管理員給你設定連結，才能再登入。建議現在就請管理員給你連結，新增一個通行密鑰。",
+    only_way_body: "如果這個方式不能用了，你就無法登入。請用設定連結新增一個通行密鑰，管理員可以在 Zeabur 開源版的「成員」頁面建立連結。",
     account_title: "帳號",
     account_signed_out: "登入後可以檢視你的通行密鑰和目前的工作階段。",
     signed_in_as: |user| format!("目前以 {user} 登入"),

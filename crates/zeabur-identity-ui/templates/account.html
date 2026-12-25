@@ -96,7 +96,9 @@
   <section aria-labelledby="methods-title" class="flex flex-col gap-4">
     <div class="flex flex-col gap-1">
       <h2 id="methods-title" class="text-base leading-6 font-semibold text-main">{{ m.methods_title }}</h2>
+      {%- if !view.passkeys.is_empty() %}
       <p class="text-[0.8125rem] leading-5 text-pretty text-secondary">{{ m.methods_note }}</p>
+      {%- endif %}
     </div>
     <ul class="flex flex-col divide-y divide-v2-border">
       <li id="passkeys" class="flex flex-col gap-3 py-3 first:pt-0 last:pb-0">
