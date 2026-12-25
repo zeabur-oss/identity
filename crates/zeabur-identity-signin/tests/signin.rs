@@ -3148,7 +3148,7 @@ mod tests {
             let reply = confirmed(&h, path, &session, &device, &Confirm::default()).await;
             assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
             assert!(!shown_codes(&reply).is_empty());
-            assert!(reply.body.contains("\"others_left\":true"));
+            assert!(reply.parse::<RecoveryCodes>().others_left);
         }
 
         #[tokio::test]
@@ -3424,6 +3424,8 @@ mod tests {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct RecoveryCodes {
+            #[serde(default)]
+            others_left: bool,
             recovery_codes: Option<Vec<String>>,
         }
 
