@@ -69,8 +69,8 @@ pub fn link(issuer: &BaseUrl, token: &str) -> String {
 /// # Errors
 ///
 /// [`LinkError`] if `valid_for` is longer than [`MAX_VALID_FOR`](crate::setup::MAX_VALID_FOR), an
-/// API call fails, or the user already has credentials and `reset` is false. Records an
-/// `InvitationIssued` `Event` on the `User`.
+/// API call fails, the user already has credentials and `reset` is false, or the user does not
+/// exist and `reset` is true. Records an `InvitationIssued` `Event` on the `User`.
 pub async fn invite(
     client: Client,
     namespace: &str,
@@ -85,6 +85,10 @@ pub async fn invite(
     let users: Api<User> = Api::namespaced(client.clone(), namespace);
     let (user, created_user) = if let Some(user) = users.get_opt(&invitee.username).await? {
         (user, false)
+    } else if reset {
+        return Err(LinkError::NoSuchUser {
+            user: invitee.username.clone(),
+        });
     } else {
         let user = User::new(
             &invitee.username,

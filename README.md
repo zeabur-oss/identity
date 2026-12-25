@@ -29,7 +29,8 @@ To move from Zeabur to your own server, or for anything else about Zeabur OSS, s
 ## What it does for you
 
 - **An account for each person.** Nobody copies one admin file to every laptop. When someone
-  leaves, end their sessions and their access stops within ten minutes.
+  leaves, disable their account, then end their sessions, and their access stops within ten
+  minutes.
 - **Sign in the way you already do.** A passkey (Touch ID, Windows Hello, or a security key),
   GitHub, Google, your company's sign-in, or a password.
 - **Two factors for admins.** By default, an admin signs in with a passkey, or with a password and
@@ -79,8 +80,9 @@ admin signs in with a password and an authenticator code, and the restart goes t
   they sign in with a passkey, or a password and an authenticator code, and their tokens last 5
   minutes. To require
   security keys only, see [Admin accounts and sessions](docs/users/admin-sessions.mdx).
-- **Access ends when you say so.** End a person's sessions and their access stops when the token
-  in hand expires, within ten minutes.
+- **Access ends when you say so.** Disable a person's account, then end their sessions, and their
+  access stops when the token in hand expires, within ten minutes. See
+  [how to do it](docs/users/offboarding.mdx).
 - **Runs inside the cluster it protects.** One small pod, no database, no extra servers. Users,
   credentials and clients are Kubernetes objects. Tested in CI on k3s; RKE2 uses the same
   configuration. OpenID Connect apps such as Argo CD or Grafana can use the same issuer.

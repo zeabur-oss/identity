@@ -54,9 +54,7 @@ kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
 
 <Callout type="warn">
 
-**Stop if the lookup fails or the details don’t match.** If the username doesn’t exist, `setup-link` can create a new administrator account.
-
-For an existing account, `--reset` deletes all passkeys, passwords, authenticator app settings, recovery codes, linked accounts, sessions and pending invitations. Restoring the old DNS records won’t bring them back.
+**Stop if the lookup fails or the details don’t match.** `--reset` deletes all passkeys, passwords, authenticator app settings, recovery codes, linked accounts, sessions and pending invitations. Restoring the old DNS records won’t bring them back.
 
 </Callout>
 

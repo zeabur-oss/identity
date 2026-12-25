@@ -30,8 +30,8 @@ Replace the example URL with your own issuer. `zeabur-identityctl` reads `ZEABUR
   `AuthenticationConfiguration` on stdout and how to install it on stderr. `k3s` covers K3s/RKE2.
 - `zeabur-identityctl setup-link [--username admin] [--reset]`: a one-time link that
   enrols a passkey for the first admin (created as an admin account, with no groups), or recovers
-  the account with `--reset`, which first deletes the user's pending invitations, passkeys,
-  linked accounts and sessions. It expires after 60 minutes by default, 7 days at most.
+  an existing account with `--reset`, which first deletes the user's pending invitations,
+  passkeys, linked accounts and sessions. It expires after 60 minutes by default, 7 days at most.
 - `zeabur-identityctl invite --username <name> [--admin] [--reset]`: creates the `User` if
   needed and a one-time enrolment link (7 days by default and at most), printed for you to send.
   A user who already has a passkey or a linked account gets a link only with `--reset`, which
@@ -71,7 +71,8 @@ long the link can be redeemed (default `7d`, at most `7d`). Send the printed lin
 
 `invite` refuses a user who already has a passkey or a linked account: whoever holds the link
 could add a passkey and sign in as that user. `--reset` first deletes the user's pending
-invitations, credentials and sessions, as `setup-link --reset` does.
+invitations, credentials and sessions, as `setup-link --reset` does. With `--reset`, both
+commands refuse a name that no user has.
 
 `invite` and `setup-link` record each link as an `Event` on the `User` (`InvitationIssued`,
 `SetupLinkIssued`). If the `Event` fails, the command prints no link; your kubeconfig needs

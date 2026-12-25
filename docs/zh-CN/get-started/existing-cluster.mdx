@@ -19,7 +19,7 @@ npx skills add zeabur-oss/identity
 
 - 准备具有 `cluster-admin` 权限的 kubeconfig。
 - 安装 [cert-manager](https://cert-manager.io/docs/installation/kubectl/)。`kube-config` 用它签发内部证书，供 kube-apiserver 连接 Zeabur Identity。未安装 cert-manager 时要加上 `--discovery public`，否则命令会失败。
-- 准备可访问的 HTTPS Issuer 地址。浏览器必须信任这个地址的 HTTPS 证书，才能创建通行密钥。
+- 选择一个 HTTPS Issuer 地址，例如 `https://login.example.com`，域名的 DNS 记录要由你管理。还要有 Ingress controller，以及这个主机名的证书。浏览器必须信任这张证书，才能创建通行密钥。
 - 确认你保留了[不经过 Zeabur Identity 的入口](../operations/emergency-access.mdx)：使用客户端证书的管理员 kubeconfig，以及每台控制平面节点的 SSH 或控制台访问权限。
 - 记录 kube-apiserver 当前的启动方式和认证配置，并备份配置文件。使用 `generic` 时，还要先确认如何在无法访问 Kubernetes API 的情况下恢复配置。
 
@@ -43,18 +43,68 @@ npx skills add zeabur-oss/identity
 
 ### 安装 CRD 和清单
 
-使用具有 `cluster-admin` 权限的 kubeconfig 执行：
+使用具有 `cluster-admin` 权限的 kubeconfig 执行以下命令，并将 `https://login.example.com` 换成你的 HTTPS Issuer 地址：
 
 ```sh
 export ZEABUR_IDENTITY_ISSUER=https://login.example.com
-zeabur-identityctl crds | kubectl apply --server-side -f -
-zeabur-identityctl manifests --image "$ZEABUR_IDENTITY_IMAGE" --serve-arg=--invitations | kubectl apply --server-side -f -
-kubectl -n zeabur-identity rollout status deploy/zeabur-identity --timeout=180s
+(
+  set -euo pipefail
+  zeabur-identityctl crds | kubectl apply --server-side -f -
+  zeabur-identityctl manifests --image "$ZEABUR_IDENTITY_IMAGE" --serve-arg=--invitations | kubectl apply --server-side -f -
+  kubectl -n zeabur-identity rollout status deploy/zeabur-identity --timeout=180s
+)
 ```
 
-最后一条命令会打印 `deployment "zeabur-identity" successfully rolled out`。将 `https://login.example.com` 换成你的 HTTPS Issuer 地址，并确认该地址可访问。
+最后一条命令会打印 `deployment "zeabur-identity" successfully rolled out`。
 
 `--serve-arg=--invitations` 会启用邀请功能。未启用时，用户无法兑换 `invite` 生成的邀请链接。
+
+</Step>
+
+<Step>
+
+### 让 Issuer 地址指向 Zeabur Identity
+
+Zeabur Identity 通过 Service `zeabur-identity` 的 80 端口提供服务。先将主机名的 DNS 记录指向你的 Ingress controller，再将下面的 Ingress 保存为 `ingress.yaml`，换成你的主机名、Ingress class 和 cert-manager ClusterIssuer 的名称：
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: zeabur-identity
+  namespace: zeabur-identity
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [login.example.com]
+      secretName: zeabur-identity-tls
+  rules:
+    - host: login.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: zeabur-identity
+                port:
+                  number: 80
+```
+
+
+要使用现有的证书，就去掉 `annotations`，将证书存入 Secret `zeabur-identity-tls`。接着应用这个文件：
+
+```sh
+kubectl apply -f ingress.yaml
+```
+
+证书就绪后，检查这个地址。返回的 JSON 中，`issuer` 就是你的 Issuer 地址：
+
+```sh
+curl -fsS "$ZEABUR_IDENTITY_ISSUER/.well-known/openid-configuration"
+```
 
 </Step>
 

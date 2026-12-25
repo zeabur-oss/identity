@@ -89,49 +89,55 @@ Zeabur Identity 用 `User` 物件的 UID 識別每個人。每個權杖的 `sub`
 
 ### 停止 Zeabur Identity 並匯出資源
 
-以下腳本會記錄原本的副本數、停止 Zeabur Identity，並匯出資源與掛載的 Secret。
+以下腳本會記錄原本的副本數、停止 Zeabur Identity，並匯出資源與掛載的 Secret。有指令失敗時，腳本就會停下來。
 
 ```sh
 umask 077
 NS=zeabur-identity
 BACKUP=$(mktemp -d "$HOME/zeabur-identity-backup.XXXXXXXX")
 
-# Remember how many replicas Zeabur Identity had, then stop it.
-kubectl -n "$NS" get deploy zeabur-identity -o json > "$BACKUP/deployment.json"
-jq -r '.spec.replicas // 1' "$BACKUP/deployment.json" > "$BACKUP/replicas.txt"
-kubectl -n "$NS" scale deploy/zeabur-identity --replicas=0
-kubectl -n "$NS" wait --for=delete pod \
-  -l app.kubernetes.io/name=zeabur-identity --timeout=180s
+(
+  set -euo pipefail
 
-for resource in users credentials oauthclients upstreamproviders grants invitations; do
-  kubectl -n "$NS" get "$resource.identity.zeabur.com" -o json \
-    > "$BACKUP/$resource.json"
-done
-kubectl -n "$NS" get secret zeabur-identity-signing-keys zeabur-identity-internal-ca \
-  zeabur-identity-password-key -o json \
-  > "$BACKUP/identity-secrets.json"
-kubectl -n "$NS" get secret zeabur-identity-upstream -o json --ignore-not-found \
-  > "$BACKUP/upstream-secret.json"
-kubectl -n "$NS" get svc zeabur-identity -o json > "$BACKUP/service.json"
-kubectl -n "$NS" get serviceaccount/zeabur-identity role/zeabur-identity rolebinding/zeabur-identity -o json \
-  > "$BACKUP/namespaced-rbac.json"
-kubectl get clusterrolebinding zeabur-identity-cluster-admins -o json \
-  > "$BACKUP/admin-bindings.json"
-kubectl -n "$NS" get configmap zeabur-identity-settings -o json --ignore-not-found \
-  > "$BACKUP/settings.json"
-kubectl get crd users.identity.zeabur.com credentials.identity.zeabur.com \
-  oauthclients.identity.zeabur.com grants.identity.zeabur.com \
-  invitations.identity.zeabur.com upstreamproviders.identity.zeabur.com -o json > "$BACKUP/crds.json"
+  # Remember how many replicas Zeabur Identity had, then stop it.
+  kubectl -n "$NS" get deploy zeabur-identity -o json > "$BACKUP/deployment.json"
+  jq -r '.spec.replicas // 1' "$BACKUP/deployment.json" > "$BACKUP/replicas.txt"
+  kubectl -n "$NS" scale deploy/zeabur-identity --replicas=0
+  kubectl -n "$NS" wait --for=delete pod \
+    -l app.kubernetes.io/name=zeabur-identity --timeout=180s
 
-# Save every Secret mounted into Zeabur Identity, whatever it's called.
-jq -r '.spec.template.spec.volumes[]? | .secret.secretName // empty' \
-  "$BACKUP/deployment.json" | while IFS= read -r secret; do
-    kubectl -n "$NS" get secret "$secret" -o json \
-      > "$BACKUP/mounted-secret-$secret.json"
+  for resource in users credentials oauthclients upstreamproviders grants invitations; do
+    kubectl -n "$NS" get "$resource.identity.zeabur.com" -o json \
+      > "$BACKUP/$resource.json"
   done
+  kubectl -n "$NS" get secret zeabur-identity-signing-keys zeabur-identity-internal-ca \
+    zeabur-identity-password-key -o json \
+    > "$BACKUP/identity-secrets.json"
+  kubectl -n "$NS" get secret zeabur-identity-upstream -o json --ignore-not-found \
+    > "$BACKUP/upstream-secret.json"
+  kubectl -n "$NS" get svc zeabur-identity -o json > "$BACKUP/service.json"
+  kubectl -n "$NS" get serviceaccount/zeabur-identity role/zeabur-identity rolebinding/zeabur-identity -o json \
+    > "$BACKUP/namespaced-rbac.json"
+  kubectl get clusterrolebinding zeabur-identity-cluster-admins -o json \
+    > "$BACKUP/admin-bindings.json"
+  kubectl -n "$NS" get configmap zeabur-identity-settings -o json --ignore-not-found \
+    > "$BACKUP/settings.json"
+  kubectl get crd users.identity.zeabur.com credentials.identity.zeabur.com \
+    oauthclients.identity.zeabur.com grants.identity.zeabur.com \
+    invitations.identity.zeabur.com upstreamproviders.identity.zeabur.com -o json > "$BACKUP/crds.json"
+
+  # Save every Secret mounted into Zeabur Identity, whatever it's called.
+  jq -r '.spec.template.spec.volumes[]? | .secret.secretName // empty' \
+    "$BACKUP/deployment.json" | while IFS= read -r secret; do
+      kubectl -n "$NS" get secret "$secret" -o json \
+        > "$BACKUP/mounted-secret-$secret.json"
+    done
+
+  echo "Exported to $BACKUP"
+)
 ```
 
-如果任何指令失敗，先重新啟動 Zeabur Identity，再排查原因，避免備份作業延長停機時間。
+最後一行會顯示 `Exported to` 和目錄。沒有出現這一行，就是有指令失敗：先重新啟動 Zeabur Identity 再排查原因，停機時間才不會因為備份延長。
 
 ```sh
 kubectl -n "$NS" scale deploy/zeabur-identity --replicas="$(cat "$BACKUP/replicas.txt")"
@@ -148,16 +154,22 @@ kubectl -n "$NS" scale deploy/zeabur-identity --replicas="$(cat "$BACKUP/replica
 如果你使用[在 k3s 上安裝並登入](../get-started/quickstart.mdx)的設定，匯出以下資源：
 
 ```sh
-kubectl -n "$NS" get secret zeabur-identity-tls -o json > "$BACKUP/public-tls.json"
-kubectl -n "$NS" get ingress zeabur-identity -o json > "$BACKUP/ingress.json"
+(
+  set -euo pipefail
+  kubectl -n "$NS" get secret zeabur-identity-tls -o json > "$BACKUP/public-tls.json"
+  kubectl -n "$NS" get ingress zeabur-identity -o json > "$BACKUP/ingress.json"
+)
 ```
 
 如果你也啟用了入門指南的登入速率限制，一併儲存相關設定：
 
 ```sh
-kubectl -n "$NS" get ingress zeabur-identity-rate-limited -o json > "$BACKUP/rate-limited-ingress.json"
-kubectl -n "$NS" get middleware.traefik.io zeabur-identity-rate-limit -o json > "$BACKUP/rate-limit.json"
-kubectl -n kube-system get helmchartconfig traefik -o json > "$BACKUP/traefik-config.json"
+(
+  set -euo pipefail
+  kubectl -n "$NS" get ingress zeabur-identity-rate-limited -o json > "$BACKUP/rate-limited-ingress.json"
+  kubectl -n "$NS" get middleware.traefik.io zeabur-identity-rate-limit -o json > "$BACKUP/rate-limit.json"
+  kubectl -n kube-system get helmchartconfig traefik -o json > "$BACKUP/traefik-config.json"
+)
 ```
 
 </Step>
@@ -171,19 +183,23 @@ kubectl -n kube-system get helmchartconfig traefik -o json > "$BACKUP/traefik-co
 接著重新啟動 Zeabur Identity，並加密匯出檔：
 
 ```sh
-kubectl -n "$NS" scale deploy/zeabur-identity \
-  --replicas="$(cat "$BACKUP/replicas.txt")"
+(
+  set -euo pipefail
+  kubectl -n "$NS" scale deploy/zeabur-identity \
+    --replicas="$(cat "$BACKUP/replicas.txt")"
 
-# age asks for a passphrase. Store it somewhere you can reach when the cluster is gone.
-cd ~
-ARCHIVE="$(basename "$BACKUP").tar.gz.age"
-tar -C "$BACKUP" -czf "$BACKUP.tar.gz" .
-age -p -o "$ARCHIVE" "$BACKUP.tar.gz"
-rm "$BACKUP.tar.gz"
-shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
+  # age asks for a passphrase. Store it somewhere you can reach when the cluster is gone.
+  cd ~
+  ARCHIVE="$(basename "$BACKUP").tar.gz.age"
+  tar -C "$BACKUP" -czf "$BACKUP.tar.gz" .
+  age -p -o "$ARCHIVE" "$BACKUP.tar.gz"
+  rm "$BACKUP.tar.gz"
+  shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
+  echo "Encrypted as $ARCHIVE"
+)
 ```
 
-這裡單獨執行 `tar`，方便你看見無法讀取檔案的錯誤。如果它回報錯誤，不要保留該封存檔。
+最後一行顯示 `Encrypted as` 和檔名時，這份封存檔才能保留。沒有出現這一行，就是有指令失敗：排除原因後，重新執行這一段。
 
 </Step>
 
@@ -343,21 +359,24 @@ kubectl -n "$NS" delete secret zeabur-identity-setup --ignore-not-found
 
 ```sh
 NS=zeabur-identity   # the namespace you are restoring into
-for resource in users oauthclients upstreamproviders; do
-  jq --arg ns "$NS" '
-    {apiVersion:"v1", kind:"List", items:[.items[] |
-      {apiVersion, kind,
-       metadata: ({name:.metadata.name, namespace:$ns,
-                   labels:(.metadata.labels // {}),
-                   annotations:((.metadata.annotations // {}) |
-                     del(."kubectl.kubernetes.io/last-applied-configuration"))}),
-       spec:(if .kind == "User" then .spec + {disabled:true} else .spec end)}]}
-  ' "$resource.json" > "$resource.restore.json"
-  kubectl create -f "$resource.restore.json"
-done
+(
+  set -euo pipefail
+  for resource in users oauthclients upstreamproviders; do
+    jq --arg ns "$NS" '
+      {apiVersion:"v1", kind:"List", items:[.items[] |
+        {apiVersion, kind,
+         metadata: ({name:.metadata.name, namespace:$ns,
+                     labels:(.metadata.labels // {}),
+                     annotations:((.metadata.annotations // {}) |
+                       del(."kubectl.kubernetes.io/last-applied-configuration"))}),
+         spec:(if .kind == "User" then .spec + {disabled:true} else .spec end)}]}
+    ' "$resource.json" > "$resource.restore.json"
+    kubectl create -f "$resource.restore.json"
+  done
+)
 ```
 
-如果 `create` 失敗，停止操作並查明原因。不要改成強制套用，也不要刪除擋住操作的既有物件。
+`create` 失敗時，腳本會停下來，請先查明原因。不要改成強制套用，也不要刪除擋住操作的既有物件。
 
 </Step>
 
@@ -368,18 +387,21 @@ done
 啟動 Zeabur Identity 前，先還原簽署金鑰、內部 CA、公開 TLS 與設定 Secret：
 
 ```sh
-for file in identity-secrets.json upstream-secret.json mounted-secret-*.json public-tls.json; do
-  [ -s "$file" ] || continue
-  jq --arg ns "$NS" '
-    {apiVersion:"v1", kind:"List", items:[(if .kind == "List" then .items[] else . end) |
-      {apiVersion, kind, type, data,
-       metadata:{name:.metadata.name, namespace:$ns,
-         labels:(.metadata.labels // {}),
-         annotations:((.metadata.annotations // {}) |
-           del(."kubectl.kubernetes.io/last-applied-configuration"))}}]}
-  ' "$file" > "${file%.json}.restore.json"
-  kubectl apply --server-side -f "${file%.json}.restore.json"
-done
+(
+  set -euo pipefail
+  for file in identity-secrets.json upstream-secret.json mounted-secret-*.json public-tls.json; do
+    [ -s "$file" ] || continue
+    jq --arg ns "$NS" '
+      {apiVersion:"v1", kind:"List", items:[(if .kind == "List" then .items[] else . end) |
+        {apiVersion, kind, type, data,
+         metadata:{name:.metadata.name, namespace:$ns,
+           labels:(.metadata.labels // {}),
+           annotations:((.metadata.annotations // {}) |
+             del(."kubectl.kubernetes.io/last-applied-configuration"))}}]}
+    ' "$file" > "${file%.json}.restore.json"
+    kubectl apply --server-side -f "${file%.json}.restore.json"
+  done
+)
 ```
 
 如果你匯出了 `settings.json`，也一併還原 `teams` 與 `admin-sign-in` 設定：
@@ -414,19 +436,27 @@ done
 
 依下方內部憑證的處理方式，讓內部憑證與 kube-apiserver 設定一致。還原路由，並在仍隔離一般使用者的狀態下啟動 Zeabur Identity。
 
-從還原的使用者中選一位既有管理員，確認身分後，啟用帳號並產生設定連結：
+從還原的使用者中選一位既有管理員，查看這個帳號：
 
 ```sh
 ZEABUR_IDENTITY_ISSUER=https://identity.example.test   # the original issuer
 RECOVERY_USER=alice                         # the admin you are bringing back
 kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
-kubectl -n "$NS" patch users.identity.zeabur.com "$RECOVERY_USER" \
-  --type=merge -p '{"spec":{"disabled":false}}'
-zeabur-identityctl setup-link --namespace "$NS" --issuer "$ZEABUR_IDENTITY_ISSUER" \
-  --username "$RECOVERY_USER" --reset
 ```
 
-繼續操作前，看一下 `get` 列出的是不是你要的帳號。如果名稱不存在，`setup-link` 會建立新的管理員帳號。
+確認這就是你要的帳號，也確認對方的身分，再啟用帳號並產生設定連結。`--reset` 只能用在已經存在的使用者：
+
+```sh
+(
+  set -euo pipefail
+  kubectl -n "$NS" patch users.identity.zeabur.com "$RECOVERY_USER" \
+    --type=merge -p '{"spec":{"disabled":false}}'
+  zeabur-identityctl setup-link --namespace "$NS" --issuer "$ZEABUR_IDENTITY_ISSUER" \
+    --username "$RECOVERY_USER" --reset
+)
+```
+
+備份裡沒有能恢復的管理員時，就建立一位：執行 `setup-link` 時用新的名稱，不加 `--reset`。
 
 持有設定連結的人能接管該帳號。請當面交付，或使用你信任的管道傳送。
 
