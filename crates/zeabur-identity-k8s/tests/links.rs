@@ -389,10 +389,10 @@ mod tests {
 
     /// The UIDs of the credentials that are left.
     fn uids(state: &Mutex<Backend>) -> Vec<String> {
-        let state = state.lock().unwrap();
-        let credentials = state.credentials.iter();
+        let credentials = state.lock().unwrap().credentials.clone();
         credentials
-            .filter_map(|credential| credential.metadata.uid.clone())
+            .into_iter()
+            .filter_map(|credential| credential.metadata.uid)
             .collect()
     }
 
