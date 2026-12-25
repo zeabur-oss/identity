@@ -1749,6 +1749,27 @@ mod tests {
             with_invitations.load(&tokens[1]).await.unwrap().is_some(),
             "--reset left eve's invitation alone"
         );
+
+        // root's setup link survives a reset of eve, and ends with one of root.
+        for (username, stays) in [("eve", true), ("root", false)] {
+            zeabur_identity_k8s::invitations::invite(
+                env.admin.clone(),
+                &env.namespace,
+                &issuer,
+                &pending(username),
+                Duration::from_hours(1),
+                true,
+                t0,
+            )
+            .await
+            .unwrap();
+            let left = env
+                .admin_api::<Secret>()
+                .get_opt("zeabur-identity-setup")
+                .await
+                .unwrap();
+            assert_eq!(left.is_some(), stays, "after a reset of {username}");
+        }
         env.cleanup().await;
     }
 

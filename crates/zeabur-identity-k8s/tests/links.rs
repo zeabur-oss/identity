@@ -40,6 +40,8 @@ mod tests {
         writes: Vec<(Method, String)>,
         /// Events created.
         events: Vec<Event>,
+        /// The setup Secret of an earlier link.
+        setup: Option<Secret>,
         /// Secrets created.
         secrets: Vec<Secret>,
         /// Refuse to create events.
@@ -124,7 +126,20 @@ mod tests {
                 state.lock().unwrap().credentials.clear();
                 ok(&status_body(Status::success()))
             }
-            (Method::GET, "zeabur-identity-setup") => not_found(),
+            (Method::GET, "zeabur-identity-setup") => state
+                .lock()
+                .unwrap()
+                .setup
+                .as_ref()
+                .map_or_else(not_found, ok),
+            (Method::PUT, "zeabur-identity-setup") => {
+                state.lock().unwrap().setup = serde_json::from_slice(&bytes).unwrap();
+                ok(&state.lock().unwrap().setup)
+            }
+            (Method::DELETE, "zeabur-identity-setup") => {
+                state.lock().unwrap().setup = None;
+                ok(&status_body(Status::success()))
+            }
             (Method::POST, "secrets") => {
                 let secret = serde_json::from_slice(&bytes).unwrap();
                 state.lock().unwrap().secrets.push(secret);
@@ -152,6 +167,18 @@ mod tests {
         }
     }
 
+    /// The owner reference of the `User` alice with UID `uid`.
+    fn user(uid: &str) -> OwnerReference {
+        OwnerReference {
+            api_version: "identity.zeabur.com/v1alpha1".into(),
+            kind: "User".into(),
+            name: "alice".into(),
+            uid: uid.into(),
+            controller: None,
+            block_owner_deletion: None,
+        }
+    }
+
     fn credential(owner: &str) -> Credential {
         let mut object = Credential::new(
             &format!("cred-{owner}"),
@@ -172,14 +199,7 @@ mod tests {
                 USER_LABEL.to_owned(),
                 "alice".to_owned(),
             )])),
-            owner_references: Some(vec![OwnerReference {
-                api_version: "identity.zeabur.com/v1alpha1".into(),
-                kind: "User".into(),
-                name: "alice".into(),
-                uid: owner.into(),
-                controller: None,
-                block_owner_deletion: None,
-            }]),
+            owner_references: Some(vec![user(owner)]),
             ..ObjectMeta::default()
         };
         object
@@ -283,6 +303,26 @@ mod tests {
                 "{link:?}"
             );
             assert!(created(&writes, stored(link)), "{link:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reset_ends_the_setup_link_of_that_user_and_no_other() {
+        for (owner, stays) in [("uid-alice", false), ("uid-root", true)] {
+            let (client, state) = fake(vec![credential("uid-alice")]).await;
+            state.lock().unwrap().setup = Some(Secret {
+                metadata: ObjectMeta {
+                    name: Some("zeabur-identity-setup".into()),
+                    uid: Some("uid-setup".into()),
+                    owner_references: Some(vec![user(owner)]),
+                    ..ObjectMeta::default()
+                },
+                ..Secret::default()
+            });
+            issue(client, Link::Invitation, Duration::from_hours(1), true)
+                .await
+                .unwrap();
+            assert_eq!(state.lock().unwrap().setup.is_some(), stays, "{owner}");
         }
     }
 
