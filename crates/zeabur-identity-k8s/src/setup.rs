@@ -44,7 +44,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::Secret;
-use kube::api::{Api, DeleteParams, ListParams, ObjectMeta, PostParams, Preconditions};
+use kube::api::{Api, DeleteParams, ListParams, ObjectMeta, PostParams};
 use kube::{Client, Resource as _, ResourceExt as _};
 use thiserror::Error;
 use zeabur_identity_api::credential::Credential;
@@ -58,12 +58,12 @@ use zeabur_identity_core::crypto::random;
 use zeabur_identity_core::protocol::SETUP_PATH;
 use zeabur_identity_store::{
     AccountEvent, Consume, CredentialStore as _, SetupStore, SetupToken, StoreError,
-    invitation_name,
+    invitation_name, retry_on_conflict,
 };
 
 use super::MANAGED_BY;
 use super::credentials::KubeCredentialStore;
-use super::objects::{DeleteOutcome, delete_if_unchanged, status_code};
+use super::objects::{DeleteOutcome, delete_if_unchanged};
 use super::users::{owned_by_another, user_owner_uid};
 
 /// Name of the setup Secret.
@@ -229,6 +229,9 @@ pub enum LinkError {
     /// The Kubernetes API failed (often: the kubeconfig lacks the rights).
     #[error("Kubernetes API request failed: {0}")]
     Kubernetes(#[from] kube::Error),
+    /// The setup Secret changed at every attempt to delete it.
+    #[error("unable to end the earlier setup link: {0}")]
+    Store(#[from] StoreError),
     /// The user can already sign in; a link would let its holder add another passkey.
     #[error(
         "user {user} can already sign in (passkeys and linked accounts: {count}); pass --reset to remove them, their sessions, and pending invitations"
@@ -288,31 +291,29 @@ pub(crate) fn issued_note(link: Option<&str>, expires_at: UnixTime, reset: bool)
     format!("{invitation}expires_at={}{reset}", expires_at.as_secs())
 }
 
-/// Deletes the setup Secret if it belongs to the `User` with UID `subject`.
+/// Deletes the setup Secret if it belongs to the `User` with UID `subject`. A Secret that changed
+/// since it was read can hold a new link of another user, so its owner is read again.
 async fn delete_setup_secret(
     client: &Client,
     namespace: &str,
     subject: &str,
-) -> Result<(), kube::Error> {
+) -> Result<(), LinkError> {
     let secrets: Api<Secret> = Api::namespaced(client.clone(), namespace);
-    let Some(secret) = secrets.get_opt(SETUP_SECRET).await? else {
-        return Ok(());
-    };
-    if user_owner_uid(&secret.metadata) != Some(subject) {
-        return Ok(());
-    }
-    let params = DeleteParams {
-        preconditions: Some(Preconditions {
-            uid: secret.uid(),
-            resource_version: None,
-        }),
-        ..DeleteParams::default()
-    };
-    match secrets.delete(SETUP_SECRET, &params).await {
-        // A redemption deleted it first.
-        Err(error) if status_code(&error) == Some(404) => Ok(()),
-        deleted => deleted.map(|_| ()),
-    }
+    retry_on_conflict(async || {
+        let Some(secret) = secrets.get_opt(SETUP_SECRET).await? else {
+            return Ok(Some(()));
+        };
+        if user_owner_uid(&secret.metadata) != Some(subject) {
+            return Ok(Some(()));
+        }
+        let uid = secret.metadata.uid.as_deref().unwrap_or_default();
+        let version = secret.metadata.resource_version.as_deref();
+        match delete_if_unchanged(&secrets, SETUP_SECRET, uid, version.unwrap_or_default()).await? {
+            DeleteOutcome::Deleted | DeleteOutcome::NotFound => Ok(Some(())),
+            DeleteOutcome::Changed => Ok(None),
+        }
+    })
+    .await
 }
 
 /// Refuses a link for `user` if the user can already sign in, unless `reset` is true. With
