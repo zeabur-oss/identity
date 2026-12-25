@@ -45,12 +45,12 @@ https://github.com/user-attachments/assets/ddb72043-07fc-4a30-b39c-a1e749c33361
 <table>
   <tr>
     <td width="50%"><picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/images/sign-in-dark.avif">
-      <img alt="登录页，有用户名和密码、通行密钥按钮和“使用 GitHub 继续”" src="docs/images/sign-in-light.avif">
+      <source media="(prefers-color-scheme: dark)" srcset="docs/images/sign-in-zh-CN-dark.avif">
+      <img alt="登录页，有用户名和密码、通行密钥按钮和“使用 GitHub 继续”" src="docs/images/sign-in-zh-CN-light.avif">
     </picture></td>
     <td width="50%"><picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/images/setup-dark.avif">
-      <img alt="用一次性链接设置登录方式的页面，可以选“创建通行密钥”或“使用密码”" src="docs/images/setup-light.avif">
+      <source media="(prefers-color-scheme: dark)" srcset="docs/images/setup-zh-CN-dark.avif">
+      <img alt="用一次性链接设置登录方式的页面，可以选通行密钥、密码或 GitHub" src="docs/images/setup-zh-CN-light.avif">
     </picture></td>
   </tr>
   <tr>

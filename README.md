@@ -64,7 +64,7 @@ admin signs in with a password and an authenticator code, and the restart goes t
     </picture></td>
     <td width="50%"><picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/images/setup-dark.avif">
-      <img alt="Setup page from a one-time link, with Create passkey and Use a password" src="docs/images/setup-light.avif">
+      <img alt="Setup page from a one-time link, with a passkey, a password and GitHub to choose from" src="docs/images/setup-light.avif">
     </picture></td>
   </tr>
   <tr>
