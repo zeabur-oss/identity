@@ -80,8 +80,8 @@ async function decide(approval: string, approve: boolean): Promise<void> {
   write(document.getElementById("done-body"), text(`msg${outcome}Body`))
   show(["confirm", "confirm-header"], false)
   languageLinks("")
-  show(["done"], true)
-  document.getElementById("done")?.focus()
+  show(["done-header"], true)
+  document.getElementById("done-header")?.focus()
 }
 
 const approval = new URLSearchParams(window.location.hash.slice(1)).get("approval")

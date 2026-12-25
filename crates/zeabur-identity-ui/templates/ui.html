@@ -2,21 +2,56 @@
 {%- import "ds.html" as ds -%}
 {#- The design system's components as askama macros; their classes come from ds.html. -#}
 
-{%- macro card() -%}
-<div data-slot="card" class="{{ ds::card() }}">{{ caller() }}</div>
+{%- macro brand() -%}
+<div data-slot="brand" class="flex items-center gap-2.5">{{ ds::mark("size-7") }}<span class="text-base leading-6 font-semibold text-main">Zeabur Identity</span></div>
 {%- endmacro -%}
 
-{%- macro card_header(title, description = "") -%}
-<div data-slot="card-header" class="{{ ds::card_header() }}">
-  <h1 data-slot="card-title" class="{{ ds::card_title() }}">{{ title }}</h1>
+{%- macro title() -%}
+type-title break-words text-main md:text-[1.75rem] md:leading-9
+{%- endmacro -%}
+
+{%- macro subtitle() -%}
+text-base leading-6 text-pretty break-words text-secondary
+{%- endmacro -%}
+
+{#- The title of a short task and one line about it, in the frame's first column. -#}
+{%- macro heading(title, description = "") -%}
+<div class="flex flex-col gap-2">
+  <h1 class="{{ title() }}">{{ title }}</h1>
   {%- if !description.is_empty() %}
-  <p data-slot="card-description" class="{{ ds::card_description() }}">{{ description }}</p>
+  <p class="{{ subtitle() }}">{{ description }}</p>
   {%- endif %}
 </div>
 {%- endmacro -%}
 
-{%- macro card_content() -%}
-<div data-slot="card-content" class="{{ ds::card_content() }}">{{ caller() }}</div>
+{#- Where a page reports progress and failure. Present and empty from first paint, so screen
+    readers announce what the script writes. -#}
+{%- macro status() -%}
+<div id="status" role="status" aria-live="polite" class="empty:sr-only type-body text-secondary"></div>
+<div id="error" role="alert" class="empty:sr-only type-body text-pretty text-fail-strong"></div>
+{%- endmacro -%}
+
+{#- The same for one row or section of the account page. -#}
+{%- macro row_status() -%}
+<p data-status role="status" aria-live="polite" class="empty:sr-only type-body text-secondary"></p>
+<p data-error role="alert" class="empty:sr-only type-body text-pretty text-fail-strong"></p>
+{%- endmacro -%}
+
+{#- The gray header of the design system's Container; the call body is its action. The section
+    around it is `group()`, the content below it `group_content()`. -#}
+{%- macro group() -%}
+min-w-0 overflow-hidden rounded-lg border border-main bg-surface-frame
+{%- endmacro -%}
+
+{%- macro group_header(id, title) -%}
+<div class="flex min-h-11 items-center justify-between gap-2 px-4 py-1.5">
+  <h2 id="{{ id }}" class="text-xs font-medium text-secondary">{{ title }}</h2>
+  {{ caller() }}
+</div>
+{%- endmacro -%}
+
+{%- macro group_content() -%}
+rounded-t-lg border-t border-main bg-card
 {%- endmacro -%}
 
 {#- variant: "default" | "warn" | "destructive"; live: the role, "alert" | "status" | "" for none. -#}
@@ -57,12 +92,17 @@
 </div>
 {%- endmacro -%}
 
+{#- A command that breaks only between its words, unless a word is wider than its box. -#}
+{%- macro words(text) -%}
+{%- for word in text.split(' ') %}{% if !loop.first %} {% endif %}<span class="inline-block max-w-full">{{ word }}</span>{% endfor -%}
+{%- endmacro -%}
+
 {#- A command to run, selected whole on click so it copies in one step. Lines break only between
     words, unless a word is wider than the block; `words = false` keeps raw text as one run. -#}
 {%- macro command(text, words = true) -%}
 <pre data-slot="command" class="type-mono rounded-md border border-v2-border bg-v2-surface-hover px-3 py-2 break-words whitespace-pre-wrap text-main select-all"><code>
 {%- if words -%}
-{%- for word in text.split(' ') %}{% if !loop.first %} {% endif %}<span class="inline-block max-w-full">{{ word }}</span>{% endfor -%}
+{{ words(text) }}
 {%- else -%}
 {{ text }}
 {%- endif -%}
@@ -89,14 +129,42 @@
 </dialog>
 {%- endmacro -%}
 
-{#- A collapsed disclosure; the call body is its content. -#}
-{%- macro disclosure(summary, id = "", center = false) -%}
-<details data-slot="disclosure"{% if !id.is_empty() %} id="{{ id }}"{% endif %} class="group/disclosure flex flex-col text-[0.8125rem] leading-5">
-  <summary class="{% if center %}self-center {% else %}self-start {% endif %}inline-flex min-h-6 cursor-pointer list-none items-center gap-1.5 rounded-md text-secondary select-none hover:text-main [&::-webkit-details-marker]:hidden">
-    {{- icons::icon("CaretRight", "size-3.5 transition-transform duration-150 group-open/disclosure:rotate-90 motion-reduce:transition-none") }}{{ summary -}}
-  </summary>
-  <div class="mt-2 flex flex-col gap-2 text-pretty text-secondary">{{ caller() }}</div>
-</details>
+{#- "Can’t sign in?" and the dialog it opens, for ui/src/help.ts. -#}
+{%- macro help_link(m) -%}
+<button type="button" id="help-open" aria-haspopup="dialog" class="{{ ds::button("link", "default") }} min-h-6 self-center">{{ m.help_title }}</button>
+{%- endmacro -%}
+
+{%- macro help_dialog(m, reset_command) -%}
+<dialog data-slot="dialog-content" id="help" closedby="any" aria-labelledby="help-title" class="{{ ds::dialog() }}">
+  <form method="dialog">
+    <div data-slot="dialog-header" class="{{ ds::dialog_header() }}">
+      <h2 id="help-title" data-slot="dialog-title" class="{{ ds::dialog_title() }}">{{ m.help_title }}</h2>
+      <button aria-label="{{ m.close }}" class="{{ ds::button("ghost", "icon-sm") }} -mt-1 -mr-2">{{ icons::icon("X") }}</button>
+    </div>
+    <div data-slot="dialog-body" class="{{ ds::dialog_body() }}">
+      <div class="flex flex-col gap-5">
+        <section class="flex flex-col gap-1">
+          <h3 class="text-sm leading-5 font-medium text-main">{{ m.help_ask_title }}</h3>
+          <p class="type-body text-pretty text-secondary">{{ m.help_ask_body }}</p>
+        </section>
+        <section class="flex flex-col gap-1">
+          <h3 class="text-sm leading-5 font-medium text-main">{{ m.help_reset_title }}</h3>
+          <p class="type-body text-pretty text-secondary">{{ m.help_reset_body }}</p>
+          <div class="mt-1 flex items-start gap-1 rounded-md border border-v2-border bg-v2-surface-hover py-1 pr-1 pl-3">
+            <code id="help-command" class="min-w-0 flex-1 py-1.5 type-mono break-words text-main select-all">{{ words(reset_command) }}</code>
+            <button type="button" id="help-copy" aria-label="{{ m.copy_command }}" data-msg-copied="{{ m.copied }}" class="{{ ds::button("ghost", "icon-sm") }}">
+              {{- icons::icon("Copy", "in-data-copied:hidden") }}{{ icons::icon("Check", "not-in-data-copied:hidden") -}}
+            </button>
+          </div>
+          <p id="help-copied" role="status" class="sr-only"></p>
+        </section>
+      </div>
+    </div>
+    <div data-slot="dialog-footer" class="{{ ds::dialog_footer() }}">
+      <button class="{{ ds::button("secondary", "default") }}">{{ m.close }}</button>
+    </div>
+  </form>
+</dialog>
 {%- endmacro -%}
 
 {#- "Open <app>" for each application with a home URL. -#}
@@ -112,7 +180,7 @@
 
 {#- How to get another enrolment link when this one no longer works. -#}
 {%- macro new_link(m, setup_link_command) -%}
-<div data-slot="new-link" class="flex flex-col gap-2 text-[0.8125rem] leading-5 text-pretty text-secondary">
+<div data-slot="new-link" class="flex flex-col gap-2 type-body text-pretty text-secondary">
   <p class="text-sm leading-5 font-medium text-main">{{ m.new_link_title }}</p>
   <p>{{ m.new_link_body }}</p>
   {{ command(setup_link_command) }}

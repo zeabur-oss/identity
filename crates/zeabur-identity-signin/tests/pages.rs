@@ -101,11 +101,18 @@ mod tests {
     }
 
     /// Asserts that the page offers exactly `expected` (ID and display name), in order, and only
-    /// after the passkey action `passkey`.
+    /// after the passkey action `passkey`. The setup page (`id="setup"`) lists them as rows.
     fn assert_offers(page: &Page, passkey: &str, expected: &[(&str, &str)]) {
         let want: Vec<(String, String)> = expected
             .iter()
-            .map(|(id, label)| ((*id).to_owned(), format!("Continue with {label}")))
+            .map(|(id, label)| {
+                let text = if passkey == "id=\"setup\"" {
+                    format!("{label} Sign in with an account from another service")
+                } else {
+                    format!("Continue with {label}")
+                };
+                ((*id).to_owned(), text)
+            })
             .collect();
         assert_eq!(provider_buttons(&page.body), want);
         let passkey_at = page
@@ -233,7 +240,7 @@ mod tests {
         // Clients with a home URL are offered by their display name.
         assert!(page.body.contains(&format!("<a href=\"{HOME}\"")));
         assert!(page.body.contains("Open Cluster Dashboard"));
-        assert!(!page.body.contains("Lost all your passkeys?"));
+        assert!(!page.body.contains("Can’t sign in?"));
     }
 
     #[tokio::test]
@@ -265,7 +272,7 @@ mod tests {
         assert!(page.body.contains("autocomplete=\"username webauthn\""));
         assert!(page.body.contains("value=\"alice\""));
         assert!(page.body.contains("autocomplete=\"current-password\""));
-        assert!(page.body.contains("Lost all your passkeys?"));
+        assert!(page.body.contains("Can’t sign in?"));
         assert!(
             page.body
                 .replace("<span class=\"inline-block max-w-full\">", "")
@@ -275,11 +282,11 @@ mod tests {
         // The apps wait, hidden, for the request to end; the form says when that is.
         let ended = section(
             &page.body,
-            "<div id=\"ended\" hidden",
+            "<div id=\"ended-header\" hidden",
             "<div id=\"request\"",
         );
         assert!(ended.contains("This sign-in expired"));
-        assert!(ended.contains("another browser. Open an app below."));
+        assert!(ended.contains("another browser. Open an app. It brings you here"));
         assert!(ended.contains("Open Cluster Dashboard"));
         assert!(
             !page
@@ -331,12 +338,14 @@ mod tests {
     async fn chinese_sentences_join_without_a_space() {
         let app = app().await;
         let cookie = pending_request(&app).await;
-        for (lang, joined) in [("zh-TW", "開始的。開啟下方"), ("zh-CN", "发起的。打开下方")]
-        {
+        for (lang, joined) in [
+            ("zh-TW", "開始的。開啟要使用"),
+            ("zh-CN", "发起的。打开要使用"),
+        ] {
             let page = get(&app, &format!("/login?lang={lang}"), &[("cookie", &cookie)]).await;
             let ended = section(
                 &page.body,
-                "<div id=\"ended\" hidden",
+                "<div id=\"ended-header\" hidden",
                 "<div id=\"request\"",
             );
             assert!(ended.contains(joined), "{lang}");
@@ -398,8 +407,8 @@ mod tests {
         let app = app().await;
         // Without a request, enrolment ends with the apps to open.
         let page = get(&app, "/setup", &[]).await;
-        let done = section(&page.body, "<div id=\"done\"", "<form");
-        assert!(done.contains("Open an app below."));
+        let done = section(&page.body, "<div id=\"done-header\"", "<form");
+        assert!(done.contains("Open an app. It brings you here"));
         assert!(done.contains(&format!("<a href=\"{HOME}\"")));
         assert!(!done.contains("href=\"/login\""));
 
@@ -407,7 +416,7 @@ mod tests {
         let cookie = pending_request(&app).await;
         let page = get(&app, "/setup", &[("cookie", &cookie)]).await;
         assert_hardened(&page);
-        let done = section(&page.body, "<div id=\"done\"", "<form");
+        let done = section(&page.body, "<div id=\"done-header\"", "<form");
         assert!(done.contains("href=\"/login\""));
         assert!(done.contains("Continue to Cluster Dashboard"));
         assert!(!done.contains(HOME));
@@ -564,7 +573,7 @@ mod tests {
             "confirm",
             "approve",
             "deny",
-            "done",
+            "done-header",
             "done-title",
             "done-body",
         ] {
@@ -599,8 +608,8 @@ mod tests {
         assert!(!page.headers.contains_key(header::LOCATION));
         assert_hardened(&page);
         assert!(page.body.contains("<html lang=\"zh-CN\""));
-        assert!(page.body.contains("此应用尚未注册"));
-        assert!(page.body.contains("<details"));
+        assert!(page.body.contains("这个应用尚未注册"));
+        assert!(page.body.contains("data-slot=\"detail\""));
         assert!(page.body.contains("invalid_request"));
 
         let page = get(
@@ -707,7 +716,13 @@ mod tests {
         let page = get(&app, "/setup", &[]).await;
         assert_hardened(&page);
         assert!(page.body.contains(r#"data-provider="github""#));
-        assert!(page.body.contains("Continue with Google"));
+        assert_eq!(
+            provider_buttons(&page.body),
+            [("github", "GitHub"), ("google", "Google")].map(|(id, label)| (
+                id.to_owned(),
+                format!("{label} Sign in with an account from another service")
+            ))
+        );
 
         let reply = get(
             &app,

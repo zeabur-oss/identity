@@ -44,7 +44,7 @@ const LOGS_COMMAND: &str = "kubectl -n zeabur-identity logs deploy/zeabur-identi
 const CLOCK_COMMAND: &str = "timedatectl status";
 
 /// Why a sign-in stopped, as the error page explains it: a title, the cause and the next step,
-/// with the raw detail behind a disclosure.
+/// with the raw detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorReason {
     /// The pending sign-in or pushed request expired, was used, or belongs to another browser.
@@ -138,7 +138,10 @@ struct LoginPage<'a> {
     client: Option<&'a str>,
     /// Seconds left on the pending request.
     expires_in: Option<u64>,
-    subtitle: String,
+    /// The text under the title.
+    body: String,
+    /// The same once the request has ended.
+    ended: String,
     login_hint: Option<&'a str>,
     providers: &'a [ProviderButton<'a>],
     apps: &'a [AppLink<'a>],
@@ -228,8 +231,7 @@ fn render(status: StatusCode, page: &impl Template) -> Response {
 /// Renders the error page for an authorization request that cannot be trusted enough to redirect
 /// (RFC 6749 §4.1.2.1) or an upstream sign-in that failed.
 ///
-/// It says what happened and what to do for `reason`, then `detail` (for the administrator)
-/// behind a collapsed disclosure.
+/// It says what happened and what to do for `reason`, then `detail` (for the administrator).
 #[must_use]
 pub fn error_page(lang: Lang, reason: ErrorReason, detail: &str) -> Response {
     let m = lang.messages();
@@ -261,17 +263,23 @@ pub fn login_page(
 ) -> Response {
     let m = lang.messages();
     let client = request.map(|(client, _)| client);
-    let subtitle = client.map_or_else(
-        || m.login_subtitle.to_owned(),
-        |c| format!("{} {c}", m.login_continue_to),
-    );
+    let expired = &m.err_request_expired;
+    let (idle, next) = if apps.is_empty() {
+        (m.no_request_body, expired.next)
+    } else {
+        (m.no_request_apps_body, m.no_request_apps_body)
+    };
     let page = LoginPage {
         lang,
         langs: &Lang::ALL,
         m,
         client,
         expires_in: request.map(|(_, left)| left.as_secs()),
-        subtitle,
+        body: client.map_or_else(
+            || idle.to_owned(),
+            |client| format!("{} {client}", m.login_continue_to),
+        ),
+        ended: format!("{}{}{next}", expired.cause, m.sentence_gap),
         login_hint,
         providers,
         apps,
@@ -458,10 +466,25 @@ struct PasskeyItem<'a> {
     this_device: bool,
 }
 
+impl PasskeyItem<'_> {
+    fn remove_title(&self, m: &Messages) -> String {
+        (m.remove_title)(self.label)
+    }
+}
+
 struct LinkedItem<'a> {
     name: &'a str,
     provider: ProviderButton<'a>,
     linked: Option<Date>,
+}
+
+impl LinkedItem<'_> {
+    /// When it was linked, as HTML.
+    fn description(&self, m: &Messages) -> String {
+        self.linked
+            .as_ref()
+            .map_or_else(|| m.linked.to_owned(), |date| (m.linked_on)(&date.time()))
+    }
 }
 
 struct SessionItem<'a> {
@@ -470,6 +493,12 @@ struct SessionItem<'a> {
     signed_in: Date,
     credential: Option<&'a str>,
     current: bool,
+}
+
+/// What a user with one way to sign in reads about it.
+struct SecondWay {
+    title: &'static str,
+    body: String,
 }
 
 struct AccountItems<'a> {
@@ -482,11 +511,16 @@ struct AccountItems<'a> {
     password: Option<PasswordView>,
     password_addable: bool,
     passkey_confirms: bool,
-    /// The title and text for a user with one way to sign in, of the passkeys, the password and
-    /// the linked accounts.
-    second_way: Option<(&'static str, &'static str)>,
-    this_session: Option<SessionItem<'a>>,
-    other_sessions: Vec<SessionItem<'a>>,
+    /// For a user with one way to sign in, of the passkeys, the password and the linked accounts.
+    second_way: Option<SecondWay>,
+    /// This session first.
+    sessions: Vec<SessionItem<'a>>,
+}
+
+impl AccountItems<'_> {
+    fn has_other_sessions(&self) -> bool {
+        self.sessions.iter().any(|s| !s.current)
+    }
 }
 
 fn session_item<'a>(s: &SessionRow<'a>, m: &'static Messages) -> SessionItem<'a> {
@@ -505,20 +539,32 @@ struct AccountPage<'a> {
     lang: Lang,
     langs: &'static [Lang],
     m: &'static Messages,
-    view: Option<AccountItems<'a>>,
+    view: AccountItems<'a>,
+}
+
+#[derive(Template)]
+#[template(path = "account-sign-in.html")]
+struct AccountSignInPage {
+    lang: Lang,
+    langs: &'static [Lang],
+    m: &'static Messages,
     reset_command: &'static str,
 }
 
-fn second_way(
-    view: &AccountView<'_>,
-    m: &'static Messages,
-) -> Option<(&'static str, &'static str)> {
+/// The label the user gave a passkey, unless it is blank.
+fn label<'a>(passkey: &PasskeyRow<'a>) -> Option<&'a str> {
+    passkey.label.filter(|label| !label.trim().is_empty())
+}
+
+fn second_way(view: &AccountView<'_>, m: &'static Messages) -> Option<SecondWay> {
     let ways = view.passkeys.len() + view.linked.len() + usize::from(view.password.is_some());
-    match (ways, view.passkeys) {
-        (1, []) => Some((m.only_way_title, m.only_way_body)),
-        (1, _) => Some((m.backup_title, m.backup_body)),
-        _ => None,
-    }
+    (ways == 1).then(|| SecondWay {
+        title: m.only_way_title,
+        body: view.passkeys.first().map_or_else(
+            || m.only_way_body.to_owned(),
+            |passkey| (m.only_passkey_body)(label(passkey)),
+        ),
+    })
 }
 
 /// Renders the account page: a sign-in form without `view`, else the user's sign-in methods
@@ -527,14 +573,25 @@ fn second_way(
 #[must_use]
 pub fn account_page(lang: Lang, view: Option<AccountView<'_>>) -> Response {
     let m = lang.messages();
-    let view = view.map(|view| AccountItems {
+    let Some(view) = view else {
+        let page = AccountSignInPage {
+            lang,
+            langs: &Lang::ALL,
+            m,
+            reset_command: RESET_COMMAND,
+        };
+        return render(StatusCode::OK, &page);
+    };
+    let mut sessions: Vec<_> = view.sessions.iter().map(|s| session_item(s, m)).collect();
+    sessions.sort_by_key(|s| !s.current);
+    let view = AccountItems {
         username: view.username,
         passkeys: view
             .passkeys
             .iter()
             .map(|p| PasskeyItem {
                 name: p.name,
-                label: p.label.filter(|l| !l.trim().is_empty()),
+                label: label(p),
                 added: p.added.map(Date::new),
                 last_used: p.last_used.map(Date::new),
                 storage: match p.storage {
@@ -560,24 +617,13 @@ pub fn account_page(lang: Lang, view: Option<AccountView<'_>>) -> Response {
         password_addable: view.password_addable,
         passkey_confirms: view.passkey_confirms,
         second_way: second_way(&view, m),
-        this_session: view
-            .sessions
-            .iter()
-            .find(|s| s.current)
-            .map(|s| session_item(s, m)),
-        other_sessions: view
-            .sessions
-            .iter()
-            .filter(|s| !s.current)
-            .map(|s| session_item(s, m))
-            .collect(),
-    });
+        sessions,
+    };
     let page = AccountPage {
         lang,
         langs: &Lang::ALL,
         m,
         view,
-        reset_command: RESET_COMMAND,
     };
     render(StatusCode::OK, &page)
 }
@@ -591,7 +637,10 @@ mod tests {
     fn script_driven_forms_never_fall_back_to_get() {
         for (name, template) in [
             ("login", include_str!("../templates/login.html")),
-            ("account", include_str!("../templates/account.html")),
+            (
+                "account-sign-in",
+                include_str!("../templates/account-sign-in.html"),
+            ),
             ("setup", include_str!("../templates/setup.html")),
             ("device", include_str!("../templates/device.html")),
         ] {
@@ -627,7 +676,7 @@ mod tests {
             },
             linked: None,
         };
-        // Passkeys, linked accounts, a password, and which of the two titles is shown.
+        // Passkeys, linked accounts, a password, and which of the two texts is shown.
         let cases = [
             (1, 0, false, Some(0)),
             (0, 0, true, Some(1)),
@@ -659,13 +708,62 @@ mod tests {
                     .await
                     .unwrap();
                 let body = std::str::from_utf8(&body).unwrap();
-                let shown = [m.backup_title, m.only_way_title].map(|title| body.contains(title));
+                let shown = [(m.only_passkey_body)(None), m.only_way_body.to_owned()]
+                    .map(|text| body.contains(&text));
                 assert_eq!(
                     shown,
                     [expected == Some(0), expected == Some(1)],
                     "{lang:?}: {passkeys} passkeys, {linked} linked, password {password}"
                 );
+                assert_eq!(body.contains(m.only_way_title), expected.is_some());
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn dialogs_name_what_they_remove_as_text() {
+        let label = "<b>Key</b>";
+        let passkeys = [Some(label), None].map(|label| PasskeyRow {
+            name: "cred",
+            label,
+            added: None,
+            last_used: None,
+            storage: Storage::Unknown,
+            this_device: false,
+        });
+        let page = account_page(
+            Lang::En,
+            Some(AccountView {
+                username: "alice",
+                passkeys: &passkeys,
+                linked: &[LinkedRow {
+                    name: "linked",
+                    provider: ProviderButton {
+                        id: "corp",
+                        label,
+                        icon: "Key",
+                    },
+                    linked: None,
+                }],
+                providers: &[],
+                providers_held_back: false,
+                password: None,
+                password_addable: false,
+                passkey_confirms: true,
+                sessions: &[],
+            }),
+        );
+        let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = std::str::from_utf8(&body).unwrap();
+        assert!(!body.contains(label));
+        for title in [
+            "Remove “&#60;b&#62;Key&#60;/b&#62;”?",
+            "Remove this passkey?",
+            "Remove linked account “&#60;b&#62;Key&#60;/b&#62;”?",
+        ] {
+            assert!(body.contains(&format!(">{title}</h2>")), "{title}");
         }
     }
 

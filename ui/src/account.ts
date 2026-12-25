@@ -19,6 +19,7 @@ import {
   supported,
   write,
 } from "./webauthn"
+import { wireHelp } from "./help"
 import { codeStep, entered, longEnough, wireOtherAccount } from "./password"
 import { showEnrolment, showRecovery, totpAnswer } from "./totp"
 import type { AccountRecoveryCodes, PasswordSetupOptions, TotpEnrolment } from "./contract"
@@ -179,7 +180,7 @@ function addPasskey(label: string): void {
 }
 
 /**
- * Opens a row's dialog (`dialog[data-<name>]`) from its `data-opens` button. `confirmed` runs when
+ * Opens a dialog in `item` (`dialog[data-<name>]`) from its `data-opens` buttons. `confirmed` runs when
  * the dialog closes through its confirm button; cancel, Escape and the backdrop leave things as
  * they were.
  */
@@ -190,12 +191,12 @@ function wireDialog(
   open: (dialog: HTMLDialogElement) => void = (dialog) => dialog.showModal(),
 ): void {
   const dialog = item.querySelector<HTMLDialogElement>(`dialog[data-${name}]`)
-  const opener = item.querySelector(`[data-opens=${name}]`)
   if (!dialog) return
-  opener?.addEventListener("click", () => {
-    dialog.returnValue = ""
-    open(dialog)
-  })
+  for (const opener of item.querySelectorAll(`[data-opens=${name}]`))
+    opener.addEventListener("click", () => {
+      dialog.returnValue = ""
+      open(dialog)
+    })
   dialog.querySelector("[data-close]")?.addEventListener("click", () => dialog.close())
   dialog.addEventListener("close", () => {
     if (dialog.returnValue === "confirm") confirmed(dialog)
@@ -384,22 +385,21 @@ if (root) {
     })
   }
   document.getElementById("sign-in")?.addEventListener("submit", signInWithPassword)
+  wireHelp()
   wireOtherAccount(() => {
     fail(header, "")
     codeStep(false)
   })
   const signInButton = document.getElementById("account-sign-in")
-  const passkeys = document.getElementById("passkeys")
   if (!supported()) {
     document.getElementById("unsupported")?.removeAttribute("hidden")
     document.getElementById("passkey-sign-in")?.setAttribute("hidden", "")
-    document.getElementById("add")?.setAttribute("hidden", "")
+    for (const add of document.querySelectorAll("[data-opens=add]")) add.setAttribute("hidden", "")
   } else {
     signInButton?.addEventListener("click", signIn)
-    if (passkeys)
-      wireDialog(passkeys, "add", (dialog) => {
-        addPasskey(dialog.querySelector("input")?.value.trim() ?? "")
-      })
+    wireDialog(root, "add", (dialog) => {
+      addPasskey(dialog.querySelector("input")?.value.trim() ?? "")
+    })
     for (const item of document.querySelectorAll<HTMLElement>("[data-passkey]")) wirePasskey(item)
     for (const item of document.querySelectorAll<HTMLElement>("[data-linked]"))
       wireRemove(item, () => call("unlink", null, { name: item.dataset.linked ?? "" }), "")

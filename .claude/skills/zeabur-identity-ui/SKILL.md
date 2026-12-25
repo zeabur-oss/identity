@@ -14,13 +14,15 @@ description: Change Zeabur Identity's sign-in pages (askama templates, the desig
 - **Design system.** `@zeabur-oss/design-system` is a dependency in `ui/package.json`, as in web.
   `ui/scripts/gen-classes.ts` calls its React-free `cva` functions
   (`@zeabur-oss/design-system/variants/<name>`) and writes `templates/ds.html`: one askama macro per
-  component part (`ds::button("primary", "lg")`, `ds::card()`, `ds::alert("warn")` …) and the mark.
+  component part (`ds::button("primary", "lg")`, `ds::alert("warn")` …) and the mark.
   Never edit `ds.html`. A component is used as the design system has it; a template adds only
   layout classes (`w-full`, `flex-1`). The generator holds the few identity classes merged over
-  the design system's (the card's padding and heading), each one explicit; there are no contrast
+  the design system's (a dialog's width), each one explicit; there are no contrast
   overrides. A value the templates need that is missing from the generator's table goes into the
   table; a treatment the design system lacks goes into the design system. `ui.html` holds the
-  markup of the shared macros (card, alert, field, command, disclosure, dialog). The Geist font is copied
+  markup of the shared macros (brand, heading, group, alert, field, command, dialog, help). A short task (sign-in,
+  setup, device, error, notice) extends `frame.html`: what it is on the left, what to do on the right. The account page
+  is a page of groups. The Geist font is copied
   from the package by the build. A destructive action on each row of a list (remove a passkey)
   takes `ds::button("secondary-destructive", "sm")`; the solid `destructive` is for the final
   confirm only.
@@ -32,7 +34,7 @@ description: Change Zeabur Identity's sign-in pages (askama templates, the desig
   (http://localhost:8090/).
 - **fallow** (`bun run fallow <command>` in `ui/`, config in `ui/.fallowrc.json`). `dead-code` finds
   unused files, exports and dependencies, and a page that imports another page (pages import only
-  `webauthn.ts`). `ui/fallow-baseline.json` holds the findings that predate fallow; never add to
+  the shared modules `.fallowrc.json` lists). `ui/fallow-baseline.json` holds the findings that predate fallow; never add to
   it, and run `bun run fallow baselines prune` after a fix. `audit --base main` is what CI
   gates on: new dead code, complexity and duplication in the changed files. `health` gives the
   score and the complex functions; with no unit tests for `ui/src`, CRAP counts every branch as

@@ -1946,10 +1946,11 @@ mod tests {
             assert!(html.contains(&admin));
             assert!(!html.contains(&dana));
             assert!(html.contains("Laptop"));
-            assert!(html.contains("Ask an administrator for a setup link"));
+            assert!(!html.contains(SIGNED_OUT_MARK));
 
             let signed_out = page(&h, None).await;
             assert!(signed_out.contains(SIGNED_OUT_MARK));
+            assert!(signed_out.contains("Ask an administrator for a setup link"));
             assert!(!signed_out.contains(&admin));
         }
 
@@ -3218,7 +3219,9 @@ mod tests {
             assert!(html.contains(PASSWORD_FORM));
             // Without a passkey, the page offers no passkey or link changes.
             assert!(!html.contains("id=\"add\""));
-            assert!(html.contains("needs a sign-in with a passkey"));
+            assert!(
+                html.contains("To create a passkey, ask an administrator to reset how you sign in")
+            );
             let reply = post(
                 &h.app,
                 "/account/passkeys/options",

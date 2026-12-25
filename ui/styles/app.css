@@ -5,6 +5,8 @@
 @import "@zeabur-oss/design-system/tokens.css";
 
 @custom-variant dark (@media (prefers-color-scheme: dark));
+/* The frame of a short task (frame.html) and what is in it, while its heading leaves nothing to do. */
+@custom-variant alone (&:is([data-slot="frame"]:has([data-alone]:not([hidden])), [data-slot="frame"]:has([data-alone]:not([hidden])) *));
 :root {
   color-scheme: light dark;
 }
@@ -15,6 +17,11 @@
   font-display: swap;
   font-weight: 100 900;
   src: url(/assets/Geist-Variable.woff2) format("woff2");
+}
+
+/* A title that takes the focus to be read out is no control: it shows no outline. */
+[tabindex="-1"]:focus-visible {
+  outline: none;
 }
 
 /* Fields show focus by their border, which forced colours override. */
