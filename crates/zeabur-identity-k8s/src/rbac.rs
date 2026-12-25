@@ -98,7 +98,12 @@ pub fn rules() -> Vec<PolicyRule> {
             &["get", "list", "watch"],
         ),
         // Runtime state Zeabur Identity owns.
-        rule(&[GROUP], &["credentials"], &[], &["create", "delete"]),
+        rule(
+            &[GROUP],
+            &["credentials"],
+            &[],
+            &["create", "update", "delete"],
+        ),
         rule(&[GROUP], &["credentials/status"], &[], &["update", "patch"]),
         rule(
             &[GROUP],

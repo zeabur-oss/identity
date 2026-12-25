@@ -48,6 +48,14 @@ kubectl -n "$NS" get secret zeabur-identity-password-key ||
 
 Back it up with the signing keys. See [Back up and restore](./backup-restore.mdx).
 
+#### 3. Apply the new CRDs before the new Deployment
+
+v0.4.0 changes a password by updating its `Credential`, which the CRDs of v0.3 refuse. Follow the order in the **Review and apply the manifests** step. With the old CRDs, changing a password on the account page fails and the old password keeps working.
+
+#### Roll back to v0.3.1 or later
+
+Passwords, authenticator apps and recovery codes keep working. If you then upgrade to v0.4.0 again, ask everyone who uses an authenticator app to make new recovery codes on the account page: a code used in between can count as unused.
+
 #### Roll back to v0.3.0
 
 v0.3.0 has no passwords. Restore the pre-upgrade backup. Passwords and authenticator apps set after the upgrade are lost, and users who signed up with only a password need a new setup link.

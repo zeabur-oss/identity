@@ -132,6 +132,7 @@
           ],
           "verbs": [
             "create",
+            "update",
             "delete"
           ]
         },

@@ -1855,6 +1855,122 @@ mod tests {
         env.cleanup().await;
     }
 
+    /// One object holds the password through every change, and only a password can change.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs a Kubernetes cluster (KUBECONFIG)"]
+    async fn a_password_changes_in_one_write_and_other_credentials_never() {
+        use zeabur_identity_api::credential::{Credential, CredentialKind};
+        use zeabur_identity_core::clock::UnixTime;
+        use zeabur_identity_k8s::credentials::KubeCredentialStore;
+        use zeabur_identity_store::{
+            CredentialStore as _, NewPasskey, PasswordState, PasswordWrite, Saved, StoredTotp,
+            passkey_credential_name,
+        };
+
+        let env = Env::new().await;
+        let pp = PostParams::default();
+        let users: Api<User> = env.admin_api();
+        let uid = users
+            .create(&pp, &user_object("alice"))
+            .await
+            .unwrap()
+            .uid()
+            .unwrap();
+        let alice = zeabur_identity_store::User {
+            name: "alice".into(),
+            subject: uid,
+            username: "alice".into(),
+            display_name: None,
+            groups: vec![],
+            disabled: false,
+            account_type: zeabur_identity_core::account::AccountType::Regular,
+        };
+        let credentials: Api<Credential> = env.zeabur_identity_api();
+        let store = KubeCredentialStore::new(credentials.clone());
+        let totp = StoredTotp {
+            secret: "sealed".into(),
+            recovery: vec!["00".into(), "01".into()],
+            enrolled_step: 1,
+        };
+
+        let added = store
+            .set_password(&alice, "first", Some(&totp), PasswordWrite::Add)
+            .await
+            .unwrap();
+        assert_eq!(added, Saved::Saved);
+        let first = store.password(&alice).await.unwrap().unwrap();
+        let object = credentials.get(&first.name).await.unwrap();
+        assert_eq!(object.metadata.generation, Some(1));
+
+        let used = PasswordState {
+            recovery_used: vec![1],
+            totp_last_step: Some(7),
+            ..PasswordState::default()
+        };
+        assert_eq!(store.save_state(&first, &used).await.unwrap(), Saved::Saved);
+        let first = store.password(&alice).await.unwrap().unwrap();
+        assert_eq!(first.state, used);
+
+        let changed = store
+            .set_password(&alice, "second", None, PasswordWrite::Replace(&first))
+            .await
+            .unwrap();
+        assert_eq!(changed, Saved::Saved);
+        let second = store.password(&alice).await.unwrap().unwrap();
+        assert_eq!((second.hash.as_str(), &second.totp), ("second", &None));
+        assert_eq!(second.state, PasswordState::default());
+        let after = credentials.get(&second.name).await.unwrap();
+        assert_eq!(after.uid(), object.uid());
+        assert_eq!(after.metadata.generation, Some(2));
+        assert_eq!(after.owner_references(), object.owner_references());
+
+        let used = PasswordState {
+            recovery_used: vec![0],
+            ..PasswordState::default()
+        };
+        assert_eq!(
+            store.save_state(&second, &used).await.unwrap(),
+            Saved::Saved
+        );
+        let read = store.password(&alice).await.unwrap().unwrap();
+        assert_eq!(read.state, used);
+
+        let stale = store
+            .set_password(&alice, "third", None, PasswordWrite::Replace(&second))
+            .await
+            .unwrap();
+        assert_eq!(stale, Saved::Conflict);
+
+        let passkey = NewPasskey {
+            name: passkey_credential_name(b"cred"),
+            user: "alice".into(),
+            credential_id: "Y3JlZA".into(),
+            record: "{}".into(),
+            label: None,
+            aaguid: None,
+            backup_eligible: false,
+            created_at: UnixTime::from_secs(0),
+        };
+        store.create(&passkey).await.unwrap();
+        let password = credentials.get(&second.name).await.unwrap();
+        let mut other_user = password.clone();
+        other_user.spec.user = "mallory".into();
+        let mut other_key = credentials.get(&passkey.name).await.unwrap();
+        if let CredentialKind::Passkey(key) = &mut other_key.spec.kind {
+            key.record = "{\"changed\":true}".into();
+        }
+        let mut other_kind = credentials.get(&passkey.name).await.unwrap();
+        other_kind.spec.kind = password.spec.kind;
+        for refused in [other_user, other_key, other_kind] {
+            let error = credentials
+                .replace(&refused.name_any(), &pp, &refused)
+                .await
+                .unwrap_err();
+            assert_eq!(status_code(&error), Some(422), "{error}");
+        }
+        env.cleanup().await;
+    }
+
     /// Creates `spec` as `name` with `api` and expects the API server to refuse it with 422.
     async fn refused<S>(
         api: &Api<Object<S, NotUsed>>,

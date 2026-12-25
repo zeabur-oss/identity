@@ -51,6 +51,8 @@ mod tests {
         invitations: BTreeMap<String, Invitation>,
         version: u64,
         events: Vec<Event>,
+        /// Answer every `PUT` of an object, but not of a status, with a server error.
+        refuse_replace: bool,
         /// Credential status writes that wait at the barrier before being applied.
         held: usize,
         barrier: Option<Arc<Barrier>>,
@@ -59,6 +61,11 @@ mod tests {
     /// A kind that the fake API server stores.
     trait Stored: Resource<DynamicType = ()> + Clone + Serialize + DeserializeOwned {
         fn objects(backend: &mut Backend) -> &mut BTreeMap<String, Self>;
+
+        /// What a `PUT` of the object keeps of `sent`; whether the spec changed.
+        fn replace(&mut self, _sent: &Self) -> bool {
+            panic!("{} is not replaced", Self::kind(&()));
+        }
 
         /// What a `PUT` of the status subresource keeps of `sent`.
         fn replace_status(&mut self, _sent: &Self) {
@@ -80,9 +87,15 @@ mod tests {
             self.status.clone_from(&sent.status);
         }
 
+        fn replace(&mut self, sent: &Self) -> bool {
+            let changed = self.spec != sent.spec;
+            self.spec.clone_from(&sent.spec);
+            changed
+        }
+
         fn patch_status(&mut self, body: &[u8]) {
             /// The two merge patches that Zeabur Identity sends: `touch`, and `save_state`, which
-            /// always sends all three of its members.
+            /// always sends all four of its members.
             #[derive(Deserialize)]
             struct Patch {
                 status: Fields,
@@ -91,6 +104,7 @@ mod tests {
             #[serde(rename_all = "camelCase")]
             struct Fields {
                 last_used_at: Option<i64>,
+                observed_generation: Option<i64>,
                 guesses: Option<Guesses>,
                 totp_last_step: Option<i64>,
                 recovery_used: Option<Vec<i64>>,
@@ -100,6 +114,7 @@ mod tests {
             if fields.last_used_at.is_some() {
                 status.last_used_at = fields.last_used_at;
             } else {
+                status.observed_generation = fields.observed_generation;
                 status.guesses = fields.guesses;
                 status.totp_last_step = fields.totp_last_step;
                 status.recovery_used = fields.recovery_used.unwrap();
@@ -139,6 +154,7 @@ mod tests {
             let name = object.name_any();
             object.meta_mut().resource_version = Some(self.next_version());
             object.meta_mut().uid = Some(format!("uid-{name}"));
+            object.meta_mut().generation = Some(1);
             T::objects(self).insert(name, object);
         }
 
@@ -287,6 +303,27 @@ mod tests {
                 || status(StatusCode::NOT_FOUND, "NotFound"),
                 |o| (StatusCode::OK, Json(o)).into_response(),
             ),
+            (Method::PUT, [name]) => {
+                if backend.refuse_replace {
+                    return status(StatusCode::INTERNAL_SERVER_ERROR, "InternalError");
+                }
+                let sent: T = serde_json::from_slice(call.body).unwrap();
+                let version = backend.next_version();
+                let Some(current) = T::objects(backend).get_mut(*name) else {
+                    return status(StatusCode::NOT_FOUND, "NotFound");
+                };
+                if sent.meta().uid != current.meta().uid
+                    || sent.meta().resource_version != current.meta().resource_version
+                {
+                    return status(StatusCode::CONFLICT, "Conflict");
+                }
+                if current.replace(&sent) {
+                    let generation = current.meta().generation.unwrap() + 1;
+                    current.meta_mut().generation = Some(generation);
+                }
+                current.meta_mut().resource_version = Some(version);
+                (StatusCode::OK, Json(&*current)).into_response()
+            }
             (Method::PUT, [name, "status"]) => {
                 let sent: T = serde_json::from_slice(call.body).unwrap();
                 let version = backend.next_version();
@@ -820,6 +857,57 @@ mod tests {
         ));
         let kept = store.password(&alice()).await.unwrap().unwrap();
         assert_eq!(kept.hash, "first");
+    }
+
+    #[tokio::test]
+    async fn a_password_change_that_is_not_stored_leaves_the_old_password() {
+        let mut backend = Backend::default();
+        backend.insert(password());
+        backend.insert(alice_object());
+        backend.refuse_replace = true;
+        let mock = mock(backend).await;
+        let store = credentials(&mock);
+        let before = store.password(&alice()).await.unwrap().unwrap();
+        store
+            .set_password(&alice(), "new", None, PasswordWrite::Replace(&before))
+            .await
+            .unwrap_err();
+        let kept = store.password(&alice()).await.unwrap().unwrap();
+        assert_eq!(kept, before);
+    }
+
+    /// `status` without a generation is what earlier versions wrote.
+    #[tokio::test]
+    async fn what_sign_ins_counted_belongs_to_one_password() {
+        let mut backend = Backend::default();
+        let mut stored = password();
+        stored.status = Some(CredentialStatus {
+            recovery_used: vec![1],
+            totp_last_step: Some(7),
+            ..CredentialStatus::default()
+        });
+        backend.insert(stored);
+        backend.insert(alice_object());
+        let mock = mock(backend).await;
+        let store = credentials(&mock);
+        let first = store.password(&alice()).await.unwrap().unwrap();
+        assert_eq!(first.state.recovery_used, [1]);
+        assert_eq!(first.state.totp_last_step, Some(7));
+
+        store
+            .set_password(&alice(), "new", None, PasswordWrite::Replace(&first))
+            .await
+            .unwrap();
+        let second = store.password(&alice()).await.unwrap().unwrap();
+        assert_eq!(second.state, PasswordState::default());
+
+        let used = PasswordState {
+            recovery_used: vec![0],
+            ..PasswordState::default()
+        };
+        store.save_state(&second, &used).await.unwrap();
+        let read = store.password(&alice()).await.unwrap().unwrap();
+        assert_eq!(read.state, used);
     }
 
     #[tokio::test]
