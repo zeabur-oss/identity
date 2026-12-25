@@ -37,6 +37,8 @@ mod tests {
 
     #[derive(Default)]
     struct Backend {
+        /// No user has the name alice until one is created.
+        no_user: bool,
         /// Credentials of alice, as listed.
         credentials: Vec<Credential>,
         /// Writes, as `(method, last path segment)`, in order.
@@ -163,6 +165,8 @@ mod tests {
             state.lock().unwrap().writes.push(write);
         }
         match (method, segment.as_str()) {
+            (Method::GET, "alice") if state.lock().unwrap().no_user => not_found(),
+            (Method::POST, "users") => store_new::<UserObject>(&bytes),
             (Method::GET, "alice") => {
                 let mut user = UserObject::new(
                     "alice",
@@ -536,6 +540,28 @@ mod tests {
                 created(&state.lock().unwrap().writes, stored(link)),
                 "{link:?}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reset_needs_an_existing_user() {
+        for link in [Link::Setup, Link::Invitation] {
+            let (client, state) = fake(Vec::new()).await;
+            state.lock().unwrap().no_user = true;
+            let error = issue(client.clone(), link, Duration::from_hours(1), true)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("alice") && error.contains("without --reset"),
+                "{link:?}: {error}"
+            );
+            assert!(state.lock().unwrap().writes.is_empty(), "{link:?}");
+
+            issue(client, link, Duration::from_hours(1), false)
+                .await
+                .unwrap();
+            assert!(created(&state.lock().unwrap().writes, "users"), "{link:?}");
         }
     }
 

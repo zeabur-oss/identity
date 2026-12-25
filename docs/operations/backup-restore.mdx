@@ -89,49 +89,55 @@ Before you start:
 
 ### Stop Zeabur Identity and export resources
 
-The following script records the original replica count, stops Zeabur Identity, and exports resources and mounted Secrets.
+The following script records the original replica count, stops Zeabur Identity, and exports resources and mounted Secrets. It stops at the first command that fails.
 
 ```sh
 umask 077
 NS=zeabur-identity
 BACKUP=$(mktemp -d "$HOME/zeabur-identity-backup.XXXXXXXX")
 
-# Remember how many replicas Zeabur Identity had, then stop it.
-kubectl -n "$NS" get deploy zeabur-identity -o json > "$BACKUP/deployment.json"
-jq -r '.spec.replicas // 1' "$BACKUP/deployment.json" > "$BACKUP/replicas.txt"
-kubectl -n "$NS" scale deploy/zeabur-identity --replicas=0
-kubectl -n "$NS" wait --for=delete pod \
-  -l app.kubernetes.io/name=zeabur-identity --timeout=180s
+(
+  set -euo pipefail
 
-for resource in users credentials oauthclients upstreamproviders grants invitations; do
-  kubectl -n "$NS" get "$resource.identity.zeabur.com" -o json \
-    > "$BACKUP/$resource.json"
-done
-kubectl -n "$NS" get secret zeabur-identity-signing-keys zeabur-identity-internal-ca \
-  zeabur-identity-password-key -o json \
-  > "$BACKUP/identity-secrets.json"
-kubectl -n "$NS" get secret zeabur-identity-upstream -o json --ignore-not-found \
-  > "$BACKUP/upstream-secret.json"
-kubectl -n "$NS" get svc zeabur-identity -o json > "$BACKUP/service.json"
-kubectl -n "$NS" get serviceaccount/zeabur-identity role/zeabur-identity rolebinding/zeabur-identity -o json \
-  > "$BACKUP/namespaced-rbac.json"
-kubectl get clusterrolebinding zeabur-identity-cluster-admins -o json \
-  > "$BACKUP/admin-bindings.json"
-kubectl -n "$NS" get configmap zeabur-identity-settings -o json --ignore-not-found \
-  > "$BACKUP/settings.json"
-kubectl get crd users.identity.zeabur.com credentials.identity.zeabur.com \
-  oauthclients.identity.zeabur.com grants.identity.zeabur.com \
-  invitations.identity.zeabur.com upstreamproviders.identity.zeabur.com -o json > "$BACKUP/crds.json"
+  # Remember how many replicas Zeabur Identity had, then stop it.
+  kubectl -n "$NS" get deploy zeabur-identity -o json > "$BACKUP/deployment.json"
+  jq -r '.spec.replicas // 1' "$BACKUP/deployment.json" > "$BACKUP/replicas.txt"
+  kubectl -n "$NS" scale deploy/zeabur-identity --replicas=0
+  kubectl -n "$NS" wait --for=delete pod \
+    -l app.kubernetes.io/name=zeabur-identity --timeout=180s
 
-# Save every Secret mounted into Zeabur Identity, whatever it's called.
-jq -r '.spec.template.spec.volumes[]? | .secret.secretName // empty' \
-  "$BACKUP/deployment.json" | while IFS= read -r secret; do
-    kubectl -n "$NS" get secret "$secret" -o json \
-      > "$BACKUP/mounted-secret-$secret.json"
+  for resource in users credentials oauthclients upstreamproviders grants invitations; do
+    kubectl -n "$NS" get "$resource.identity.zeabur.com" -o json \
+      > "$BACKUP/$resource.json"
   done
+  kubectl -n "$NS" get secret zeabur-identity-signing-keys zeabur-identity-internal-ca \
+    zeabur-identity-password-key -o json \
+    > "$BACKUP/identity-secrets.json"
+  kubectl -n "$NS" get secret zeabur-identity-upstream -o json --ignore-not-found \
+    > "$BACKUP/upstream-secret.json"
+  kubectl -n "$NS" get svc zeabur-identity -o json > "$BACKUP/service.json"
+  kubectl -n "$NS" get serviceaccount/zeabur-identity role/zeabur-identity rolebinding/zeabur-identity -o json \
+    > "$BACKUP/namespaced-rbac.json"
+  kubectl get clusterrolebinding zeabur-identity-cluster-admins -o json \
+    > "$BACKUP/admin-bindings.json"
+  kubectl -n "$NS" get configmap zeabur-identity-settings -o json --ignore-not-found \
+    > "$BACKUP/settings.json"
+  kubectl get crd users.identity.zeabur.com credentials.identity.zeabur.com \
+    oauthclients.identity.zeabur.com grants.identity.zeabur.com \
+    invitations.identity.zeabur.com upstreamproviders.identity.zeabur.com -o json > "$BACKUP/crds.json"
+
+  # Save every Secret mounted into Zeabur Identity, whatever it's called.
+  jq -r '.spec.template.spec.volumes[]? | .secret.secretName // empty' \
+    "$BACKUP/deployment.json" | while IFS= read -r secret; do
+      kubectl -n "$NS" get secret "$secret" -o json \
+        > "$BACKUP/mounted-secret-$secret.json"
+    done
+
+  echo "Exported to $BACKUP"
+)
 ```
 
-If any command fails, restart Zeabur Identity before troubleshooting so the backup operation doesn't extend the outage.
+The last line shows `Exported to` and the directory. Without it, a command failed: restart Zeabur Identity before troubleshooting, so that the backup doesn't extend the outage.
 
 ```sh
 kubectl -n "$NS" scale deploy/zeabur-identity --replicas="$(cat "$BACKUP/replicas.txt")"
@@ -148,16 +154,22 @@ Fix the cause, then start over. An incomplete directory isn't a backup.
 If you use the configuration from [Install and sign in on k3s](../get-started/quickstart.mdx), export these resources:
 
 ```sh
-kubectl -n "$NS" get secret zeabur-identity-tls -o json > "$BACKUP/public-tls.json"
-kubectl -n "$NS" get ingress zeabur-identity -o json > "$BACKUP/ingress.json"
+(
+  set -euo pipefail
+  kubectl -n "$NS" get secret zeabur-identity-tls -o json > "$BACKUP/public-tls.json"
+  kubectl -n "$NS" get ingress zeabur-identity -o json > "$BACKUP/ingress.json"
+)
 ```
 
 If you also enabled the quickstart's sign-in rate limiting, save its configuration:
 
 ```sh
-kubectl -n "$NS" get ingress zeabur-identity-rate-limited -o json > "$BACKUP/rate-limited-ingress.json"
-kubectl -n "$NS" get middleware.traefik.io zeabur-identity-rate-limit -o json > "$BACKUP/rate-limit.json"
-kubectl -n kube-system get helmchartconfig traefik -o json > "$BACKUP/traefik-config.json"
+(
+  set -euo pipefail
+  kubectl -n "$NS" get ingress zeabur-identity-rate-limited -o json > "$BACKUP/rate-limited-ingress.json"
+  kubectl -n "$NS" get middleware.traefik.io zeabur-identity-rate-limit -o json > "$BACKUP/rate-limit.json"
+  kubectl -n kube-system get helmchartconfig traefik -o json > "$BACKUP/traefik-config.json"
+)
 ```
 
 </Step>
@@ -171,19 +183,23 @@ To capture a datastore snapshot from the same point in time, create it while Zea
 Then restart Zeabur Identity and encrypt the export:
 
 ```sh
-kubectl -n "$NS" scale deploy/zeabur-identity \
-  --replicas="$(cat "$BACKUP/replicas.txt")"
+(
+  set -euo pipefail
+  kubectl -n "$NS" scale deploy/zeabur-identity \
+    --replicas="$(cat "$BACKUP/replicas.txt")"
 
-# age asks for a passphrase. Store it somewhere you can reach when the cluster is gone.
-cd ~
-ARCHIVE="$(basename "$BACKUP").tar.gz.age"
-tar -C "$BACKUP" -czf "$BACKUP.tar.gz" .
-age -p -o "$ARCHIVE" "$BACKUP.tar.gz"
-rm "$BACKUP.tar.gz"
-shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
+  # age asks for a passphrase. Store it somewhere you can reach when the cluster is gone.
+  cd ~
+  ARCHIVE="$(basename "$BACKUP").tar.gz.age"
+  tar -C "$BACKUP" -czf "$BACKUP.tar.gz" .
+  age -p -o "$ARCHIVE" "$BACKUP.tar.gz"
+  rm "$BACKUP.tar.gz"
+  shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
+  echo "Encrypted as $ARCHIVE"
+)
 ```
 
-`tar` runs separately so you can see errors when it can't read a file. If it reports an error, don't keep that archive.
+Keep the archive only when the last line shows `Encrypted as` and its name. Otherwise a command failed: fix the cause and run the block again.
 
 </Step>
 
@@ -343,21 +359,24 @@ The following script removes metadata from the old cluster and creates every use
 
 ```sh
 NS=zeabur-identity   # the namespace you are restoring into
-for resource in users oauthclients upstreamproviders; do
-  jq --arg ns "$NS" '
-    {apiVersion:"v1", kind:"List", items:[.items[] |
-      {apiVersion, kind,
-       metadata: ({name:.metadata.name, namespace:$ns,
-                   labels:(.metadata.labels // {}),
-                   annotations:((.metadata.annotations // {}) |
-                     del(."kubectl.kubernetes.io/last-applied-configuration"))}),
-       spec:(if .kind == "User" then .spec + {disabled:true} else .spec end)}]}
-  ' "$resource.json" > "$resource.restore.json"
-  kubectl create -f "$resource.restore.json"
-done
+(
+  set -euo pipefail
+  for resource in users oauthclients upstreamproviders; do
+    jq --arg ns "$NS" '
+      {apiVersion:"v1", kind:"List", items:[.items[] |
+        {apiVersion, kind,
+         metadata: ({name:.metadata.name, namespace:$ns,
+                     labels:(.metadata.labels // {}),
+                     annotations:((.metadata.annotations // {}) |
+                       del(."kubectl.kubernetes.io/last-applied-configuration"))}),
+         spec:(if .kind == "User" then .spec + {disabled:true} else .spec end)}]}
+    ' "$resource.json" > "$resource.restore.json"
+    kubectl create -f "$resource.restore.json"
+  done
+)
 ```
 
-If `create` fails, stop and investigate. Don't switch to a forced apply or delete existing objects that block the operation.
+The script stops when `create` fails. Investigate the cause first. Don't switch to a forced apply or delete existing objects that block the operation.
 
 </Step>
 
@@ -368,18 +387,21 @@ If `create` fails, stop and investigate. Don't switch to a forced apply or delet
 Before starting Zeabur Identity, restore the signing keys, internal CA, public TLS, and configuration Secrets:
 
 ```sh
-for file in identity-secrets.json upstream-secret.json mounted-secret-*.json public-tls.json; do
-  [ -s "$file" ] || continue
-  jq --arg ns "$NS" '
-    {apiVersion:"v1", kind:"List", items:[(if .kind == "List" then .items[] else . end) |
-      {apiVersion, kind, type, data,
-       metadata:{name:.metadata.name, namespace:$ns,
-         labels:(.metadata.labels // {}),
-         annotations:((.metadata.annotations // {}) |
-           del(."kubectl.kubernetes.io/last-applied-configuration"))}}]}
-  ' "$file" > "${file%.json}.restore.json"
-  kubectl apply --server-side -f "${file%.json}.restore.json"
-done
+(
+  set -euo pipefail
+  for file in identity-secrets.json upstream-secret.json mounted-secret-*.json public-tls.json; do
+    [ -s "$file" ] || continue
+    jq --arg ns "$NS" '
+      {apiVersion:"v1", kind:"List", items:[(if .kind == "List" then .items[] else . end) |
+        {apiVersion, kind, type, data,
+         metadata:{name:.metadata.name, namespace:$ns,
+           labels:(.metadata.labels // {}),
+           annotations:((.metadata.annotations // {}) |
+             del(."kubectl.kubernetes.io/last-applied-configuration"))}}]}
+    ' "$file" > "${file%.json}.restore.json"
+    kubectl apply --server-side -f "${file%.json}.restore.json"
+  done
+)
 ```
 
 If you exported `settings.json`, restore the `teams` and `admin-sign-in` settings as well:
@@ -414,19 +436,27 @@ Users can relink their upstream accounts when they register again.
 
 Follow the internal certificate procedure below to make the internal certificate match the kube-apiserver configuration. Restore routing, and start Zeabur Identity while regular users remain isolated.
 
-Choose an existing admin from the restored users. Verify their identity, then enable the account and generate a setup link:
+Choose an existing admin from the restored users and look up the account:
 
 ```sh
 ZEABUR_IDENTITY_ISSUER=https://identity.example.test   # the original issuer
 RECOVERY_USER=alice                         # the admin you are bringing back
 kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
-kubectl -n "$NS" patch users.identity.zeabur.com "$RECOVERY_USER" \
-  --type=merge -p '{"spec":{"disabled":false}}'
-zeabur-identityctl setup-link --namespace "$NS" --issuer "$ZEABUR_IDENTITY_ISSUER" \
-  --username "$RECOVERY_USER" --reset
 ```
 
-Before continuing, confirm that `get` shows the account you expect. If the name doesn't exist, `setup-link` creates a new admin account.
+Check that this is the account you expect and verify the person's identity. Then enable the account and generate a setup link. `--reset` works only for a user who exists:
+
+```sh
+(
+  set -euo pipefail
+  kubectl -n "$NS" patch users.identity.zeabur.com "$RECOVERY_USER" \
+    --type=merge -p '{"spec":{"disabled":false}}'
+  zeabur-identityctl setup-link --namespace "$NS" --issuer "$ZEABUR_IDENTITY_ISSUER" \
+    --username "$RECOVERY_USER" --reset
+)
+```
+
+If the backup has no admin you can bring back, create one: run `setup-link` with a new name and without `--reset`.
 
 Anyone with the setup link can take over that account. Deliver it in person or send it through a channel you trust.
 

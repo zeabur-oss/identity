@@ -177,7 +177,8 @@ pub(crate) struct InviteArgs {
     #[arg(long, default_value = "7d")]
     pub valid_for: Span,
     /// Remove the user's pending invitations, passkeys, linked accounts and sessions first
-    /// (account recovery). Without it, a user who can already sign in gets no invitation.
+    /// (account recovery); the user must exist. Without it, a user who can already sign in gets no
+    /// invitation.
     #[arg(long)]
     pub reset: bool,
     /// Namespace Zeabur Identity runs in.
@@ -256,7 +257,8 @@ pub(crate) struct SetupLinkArgs {
     /// The issuer identifier (the same as `zeabur-identity --issuer`).
     #[arg(long, env = "ZEABUR_IDENTITY_ISSUER", value_parser = parse_issuer)]
     pub issuer: BaseUrl,
-    /// The `User` to enroll a passkey for; created as an admin account if it does not exist.
+    /// The `User` to enroll a passkey for; without `--reset`, created as an admin account if it
+    /// does not exist.
     /// The username must be a lowercase DNS subdomain of at most 63 characters.
     #[arg(long, default_value = "admin")]
     pub username: String,
@@ -267,7 +269,7 @@ pub(crate) struct SetupLinkArgs {
     #[arg(long, default_value = "60m")]
     pub valid_for: Span,
     /// Remove the user's pending invitations, passkeys, linked accounts and sessions first
-    /// (account recovery).
+    /// (account recovery); the user must exist.
     #[arg(long)]
     pub reset: bool,
 }

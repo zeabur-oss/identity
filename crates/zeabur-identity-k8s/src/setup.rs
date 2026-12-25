@@ -1,10 +1,11 @@
 //! The one-time setup token in a Secret, and the cluster admin's side of issuing it.
 //!
 //! The cluster admin runs `zeabur-identityctl setup-link` with their own kubeconfig. It creates the
-//! `User` as an admin account (`accountType: Admin`). With `--reset` it also removes the user's
-//! pending links, old passkeys and sessions. It writes the Secret `zeabur-identity-setup`
-//! holding only the SHA-256 of a fresh 256-bit token. Zeabur Identity's service account can only
-//! `get` and `delete` that Secret, so it can redeem a token but never create one.
+//! `User` as an admin account (`accountType: Admin`). With `--reset` the `User` must exist, and the
+//! command also removes the user's pending links, old passkeys and sessions. It writes the Secret
+//! `zeabur-identity-setup` holding only the SHA-256 of a fresh 256-bit token. Zeabur Identity's
+//! service account can only `get` and `delete` that Secret, so it can redeem a token but never
+//! create one.
 //!
 //! The Secret and each invitation carry an owner reference with the UID of their `User`. A token
 //! enrols only a `User` with that UID ([`SetupToken::is_for`]). A token left over from a deleted
@@ -245,6 +246,14 @@ pub enum LinkError {
         /// How many credentials exist.
         count: usize,
     },
+    /// A reset of a user who does not exist.
+    #[error(
+        "no user has the name {user}, so nothing was reset; check the name, or run the command without --reset to create the user (setup-link creates an administrator)"
+    )]
+    NoSuchUser {
+        /// User object name.
+        user: String,
+    },
     /// The requested lifetime is longer than [`MAX_VALID_FOR`].
     #[error(
         "a link stays valid for at most {} days; pass a shorter --valid-for",
@@ -388,8 +397,8 @@ pub struct SetupLink {
 /// # Errors
 ///
 /// [`LinkError`] if `valid_for` is longer than [`MAX_VALID_FOR`], the API calls fail, or the user
-/// already has passkeys or linked accounts and `reset` is false. Records a `SetupLinkIssued`
-/// `Event` on the `User`.
+/// already has passkeys or linked accounts and `reset` is false, or does not exist and `reset` is
+/// true. Records a `SetupLinkIssued` `Event` on the `User`.
 pub async fn issue_setup_link(
     client: Client,
     namespace: &str,
@@ -438,6 +447,10 @@ pub async fn store_setup_token(
     let users: Api<User> = Api::namespaced(client.clone(), namespace);
     let user = if let Some(user) = users.get_opt(username).await? {
         user
+    } else if reset {
+        return Err(LinkError::NoSuchUser {
+            user: username.to_owned(),
+        });
     } else {
         let user = User::new(
             username,
