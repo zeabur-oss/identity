@@ -74,7 +74,7 @@ pub enum CreateOutcome<K> {
     AlreadyExists,
 }
 
-/// Outcome of [`replace_status_if_unchanged`].
+/// Outcome of [`replace_if_unchanged`] and [`replace_status_if_unchanged`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplaceOutcome<K> {
     /// The update was applied.
@@ -128,6 +128,40 @@ where
     }
 }
 
+fn replaced<K>(result: Result<K, kube::Error>) -> Result<ReplaceOutcome<K>, kube::Error> {
+    match result {
+        Ok(replaced) => Ok(ReplaceOutcome::Replaced(replaced)),
+        Err(error) => match status_code(&error) {
+            Some(409) => Ok(ReplaceOutcome::Conflict),
+            Some(404) => Ok(ReplaceOutcome::NotFound),
+            _ => Err(error),
+        },
+    }
+}
+
+/// Writes `object`, but not its status, if the stored object still has `object`'s UID and
+/// `resourceVersion`.
+///
+/// # Errors
+///
+/// As [`replace_status_if_unchanged`].
+pub async fn replace_if_unchanged<K>(
+    api: &Api<K>,
+    object: &K,
+) -> Result<ReplaceOutcome<K>, kube::Error>
+where
+    K: Resource<Scope = NamespaceResourceScope>
+        + Clone
+        + Serialize
+        + DeserializeOwned
+        + Debug
+        + Send
+        + Sync,
+{
+    let name = object.name_any();
+    replaced(api.replace(&name, &PostParams::default(), object).await)
+}
+
 /// Writes `object`'s status if the stored object still has `object`'s `resourceVersion`.
 ///
 /// # Errors
@@ -147,17 +181,11 @@ where
         + Send
         + Sync,
 {
-    match api
-        .replace_status(&object.name_any(), &PostParams::default(), object)
-        .await
-    {
-        Ok(replaced) => Ok(ReplaceOutcome::Replaced(replaced)),
-        Err(error) => match status_code(&error) {
-            Some(409) => Ok(ReplaceOutcome::Conflict),
-            Some(404) => Ok(ReplaceOutcome::NotFound),
-            _ => Err(error),
-        },
-    }
+    let name = object.name_any();
+    replaced(
+        api.replace_status(&name, &PostParams::default(), object)
+            .await,
+    )
 }
 
 /// Deletes the object `name` if it still has `uid` and `resource_version`.

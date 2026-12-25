@@ -19,9 +19,10 @@ pub const MAX_LABEL: usize = 64;
 /// The object name is derived from the credential's unique key (`c-` + hex SHA-256 of the
 /// passkey credential ID, of the upstream issuer and subject, or of the user's UID for a
 /// password), so creating a duplicate fails with `409 AlreadyExists`. That is the uniqueness
-/// check WebAuthn Level 3 §7.1 asks for, and it holds across replicas. The spec is immutable;
-/// revoking is deleting. `status` holds what the user may change (the label) and when the
-/// credential was last used.
+/// check WebAuthn Level 3 §7.1 asks for, and it holds across replicas. The spec of a passkey and
+/// of a linked identity is immutable. A password, its authenticator and its recovery codes change
+/// in one update of the same object. Revoking is deleting. `status` holds what the user may
+/// change (the label) and when the credential was last used.
 #[derive(CustomResource, KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[kube(
     group = "identity.zeabur.com",
@@ -41,7 +42,7 @@ pub const MAX_LABEL: usize = 64;
     doc = "A passkey, linked upstream identity or password of a Zeabur Identity user."
 )]
 #[x_kube(
-    validation = Rule::new("self == oldSelf").message("credentials are immutable; delete and re-enrol instead")
+    validation = Rule::new("self == oldSelf || (has(self.password) && has(oldSelf.password) && self.user == oldSelf.user)").message("only a password can change; delete other credentials and re-enrol instead")
 )]
 #[serde(rename_all = "camelCase")]
 pub struct CredentialSpec {
@@ -160,6 +161,11 @@ pub struct CredentialStatus {
     #[serde(default)]
     #[schemars(range(min = 0))]
     pub revision: i64,
+    /// `metadata.generation` of the password that `guesses`, `totpLastStep` and `recoveryUsed`
+    /// belong to. They do not count for another generation. Absent means 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub observed_generation: Option<i64>,
     /// Failed password sign-ins, for a password credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guesses: Option<Guesses>,

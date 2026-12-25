@@ -1,6 +1,10 @@
 //! [`CredentialStore`] backed by `Credential` objects.
 //!
-//! Renaming and last-use times go to `status`, so the spec (the key material) stays immutable.
+//! Renaming and last-use times go to `status`. The spec of a passkey and of a linked account is
+//! immutable. A password, its authenticator and its recovery codes change in one replace of the
+//! same object, so a change is stored completely or not at all. What sign-ins count (failures, the
+//! last code, the used recovery codes) is in `status` with the generation it belongs to, so it
+//! starts empty after a change.
 //! A linked upstream account carries an owner reference with the UID of its `User`. Sign-in
 //! accepts the account only for a `User` with that UID: see [`LinkedAccount::signs_in_as`].
 //! Removing a passkey must never leave a user with none, and unlinking an account must never
@@ -33,7 +37,7 @@ use zeabur_identity_store::{
 use super::MANAGED_BY;
 use super::objects::{
     CreateOutcome, DeleteOutcome, ReplaceOutcome, create_once, delete_if_unchanged, list_all,
-    replace_status_if_unchanged, status_code,
+    replace_if_unchanged, replace_status_if_unchanged, status_code,
 };
 use super::users::{owned_by_another, user_owner, user_owner_uid};
 
@@ -163,17 +167,27 @@ async fn owned_password(
     }))
 }
 
-/// [`StoredPassword::version`]: the object's UID and `resourceVersion`.
+/// The object's generation. An absent one counts as the first.
+fn generation(object: &Credential) -> i64 {
+    object.metadata.generation.unwrap_or(1)
+}
+
+/// [`StoredPassword::version`]: the object's UID, generation and `resourceVersion`.
 fn version(object: &Credential) -> String {
+    let metadata = &object.metadata;
     format!(
-        "{}/{}",
-        object.metadata.uid.as_deref().unwrap_or_default(),
-        object
-            .metadata
-            .resource_version
-            .as_deref()
-            .unwrap_or_default()
+        "{}/{}/{}",
+        metadata.uid.as_deref().unwrap_or_default(),
+        generation(object),
+        metadata.resource_version.as_deref().unwrap_or_default()
     )
+}
+
+/// The generation and `resourceVersion` in a [`version`].
+fn read_at(version: &str) -> Option<(i64, &str)> {
+    let (_, rest) = version.split_once('/')?;
+    let (generation, resource_version) = rest.split_once('/')?;
+    Some((generation.parse().ok()?, resource_version))
 }
 
 fn count_from(count: &GuessCount) -> Count {
@@ -209,8 +223,11 @@ fn counts_from(guesses: Option<&Guesses>) -> Counts {
     }
 }
 
-fn state_from(status: Option<&CredentialStatus>) -> PasswordState {
-    let Some(status) = status else {
+/// What sign-ins counted for the password as it is now.
+fn state_from(object: &Credential) -> PasswordState {
+    let current =
+        |status: &&CredentialStatus| status.observed_generation.unwrap_or(1) == generation(object);
+    let Some(status) = object.status.as_ref().filter(current) else {
         return PasswordState::default();
     };
     PasswordState {
@@ -627,16 +644,15 @@ impl CredentialStore for KubeCredentialStore {
                         recovery: totp.recovery.iter().map(|h| h.0.clone()).collect(),
                         enrolled_step: u64::try_from(totp.enrolled_step).unwrap_or(u64::MAX),
                     }),
-                    state: state_from(object.status.as_ref()),
+                    state: state_from(&object),
                     version: version(&object),
                 })
             }))
         }
     }
 
-    /// Replaces by deleting with preconditions on the read UID and `resourceVersion`, then
-    /// creating: the spec is immutable. Two replacements racing leave one; the other gets
-    /// [`Saved::Conflict`].
+    /// One write: a create, or a replace of the object that was read. If it fails, the old
+    /// password still works. Two changes racing leave one; the other gets [`Saved::Conflict`].
     fn set_password(
         &self,
         user: &User,
@@ -676,24 +692,8 @@ impl CredentialStore for KubeCredentialStore {
         async move {
             let name = object.name_any();
             let current = api.get_opt(&name).await.map_err(StoreError::backend)?;
-            if let Some(current) = current {
-                if adding {
-                    return Ok(Saved::Conflict);
-                }
-                let read = replacing.unwrap_or_else(|| version(&current));
-                let Some((uid, resource_version)) = read.split_once('/') else {
-                    return Ok(Saved::Conflict);
-                };
-                match delete_if_unchanged(&api, &name, uid, resource_version)
-                    .await
-                    .map_err(StoreError::backend)?
-                {
-                    DeleteOutcome::Deleted => {}
-                    DeleteOutcome::Changed | DeleteOutcome::NotFound => {
-                        return Ok(Saved::Conflict);
-                    }
-                }
-            } else if replacing.is_some() {
+            let read = current.as_ref().map(version);
+            if (adding && read.is_some()) || (replacing.is_some() && replacing != read) {
                 return Ok(Saved::Conflict);
             }
             let owner = user_owner(&api, &user.name)
@@ -703,12 +703,23 @@ impl CredentialStore for KubeCredentialStore {
                     StoreError::Backend("the user changed while setting a password".to_owned())
                 })?;
             object.metadata.owner_references = Some(vec![owner]);
-            match create_once(&api, &object)
+            let Some(current) = current else {
+                return match create_once(&api, &object)
+                    .await
+                    .map_err(StoreError::backend)?
+                {
+                    CreateOutcome::Created(_) => Ok(Saved::Saved),
+                    CreateOutcome::AlreadyExists => Ok(Saved::Conflict),
+                };
+            };
+            object.metadata.uid = current.metadata.uid;
+            object.metadata.resource_version = current.metadata.resource_version;
+            match replace_if_unchanged(&api, &object)
                 .await
                 .map_err(StoreError::backend)?
             {
-                CreateOutcome::Created(_) => Ok(Saved::Saved),
-                CreateOutcome::AlreadyExists => Ok(Saved::Conflict),
+                ReplaceOutcome::Replaced(_) => Ok(Saved::Saved),
+                ReplaceOutcome::Conflict | ReplaceOutcome::NotFound => Ok(Saved::Conflict),
             }
         }
     }
@@ -720,21 +731,23 @@ impl CredentialStore for KubeCredentialStore {
     ) -> impl Future<Output = Result<Saved, StoreError>> + Send {
         let api = self.api.clone();
         let name = stored.name.clone();
-        let resource_version = stored
-            .version
-            .split_once('/')
-            .map_or_default(|(_, v)| v.to_owned());
         // A merge patch with a resourceVersion is a compare-and-swap: the API server refuses it
         // with 409 if the object changed.
-        let patch = Save {
-            metadata: Version { resource_version },
+        let patch = read_at(&stored.version).map(|(generation, resource_version)| Save {
+            metadata: Version {
+                resource_version: resource_version.to_owned(),
+            },
             status: Progress {
+                observed_generation: generation,
                 guesses: counts_to(&state.guesses),
                 totp_last_step: &state.totp_last_step,
                 recovery_used: &state.recovery_used,
             },
-        };
+        });
         async move {
+            let Some(patch) = patch else {
+                return Ok(Saved::Conflict);
+            };
             match api
                 .patch_status(&name, &PatchParams::default(), &Patch::Merge(patch))
                 .await
@@ -804,6 +817,7 @@ struct Version {
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Progress<'a> {
+    observed_generation: i64,
     guesses: Guesses,
     totp_last_step: &'a Option<u64>,
     recovery_used: &'a Vec<usize>,
