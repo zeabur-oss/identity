@@ -15,6 +15,9 @@ scenario is `tests/e2e.rs`:
    rights; made admin again, it gets them back), and that an ID token is rejected.
 5. Check that the pod's working set after the sign-in is at most 30 MiB.
 
+`tests/chart.rs` upgrades a released Helm chart to this one and rolls it back, and checks the custom
+resource definitions after each step.
+
 ## Running it
 
 The test is `#[ignore]`d by default. Follow

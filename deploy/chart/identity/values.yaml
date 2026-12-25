@@ -50,6 +50,12 @@ admin:
   user: admin
   validFor: 24h
 
+crds:
+  # Helm creates the CRDs on install and never updates them. A Job updates them before
+  # `helm upgrade` changes anything else. It does not run in Argo CD, which updates them itself.
+  # Off: update them yourself before each upgrade.
+  upgrade: true
+
 # The container's resources. Empty: the requests and limits in files/deployment.json.
 resources: {}
 

@@ -49,6 +49,9 @@ pub enum Command {
     /// chart that prints the link in its notes. Creates the `User` as an admin account if it does
     /// not exist. Changes nothing when the user can already sign in.
     SetupLink(SetupLinkArgs),
+    /// Update Zeabur Identity's custom resource definitions to this version. The Helm chart runs it
+    /// before an upgrade, because Helm never updates them itself.
+    ApplyCrds,
 }
 
 /// `zeabur-identity setup-link`.

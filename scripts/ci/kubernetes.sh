@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # k3s with cert-manager, whose kube-apiserver reads its AuthenticationConfiguration from
 # $work/authn so that the end-to-end test can install Zeabur Identity's (and remove it after): the
-# integration tests, the upgrade test, then passkey sign-in and `kubectl auth whoami`. The cluster
+# integration tests, the upgrade tests, then passkey sign-in and `kubectl auth whoami`. The cluster
 # `zeabur-identity` and its directory (kubeconfig, authentication configuration, measurements) are deleted at the end;
 # ZEABUR_CI_KEEP=1 keeps both. K3S_IMAGE picks the k3s release.
 set -euo pipefail
@@ -51,7 +51,9 @@ cargo nextest run --locked --run-ignored only -E 'binary(kubernetes)'
 cargo nextest run --locked --run-ignored only -E 'binary(upgrade)'
 ./scripts/build-image.sh zeabur-identity:e2e
 image=$(k3d_push zeabur-identity:e2e "$cluster" "zeabur-identity:e2e-${work##*.}")
-ZEABUR_IDENTITY_E2E_IMAGE="$image" \
-  ZEABUR_IDENTITY_E2E_AUTHN_DIR="$work/authn" \
+export ZEABUR_IDENTITY_E2E_IMAGE="$image"
+# Deletes and replaces the CRDs, so it runs alone.
+cargo nextest run --locked --run-ignored only -E 'binary(chart)'
+ZEABUR_IDENTITY_E2E_AUTHN_DIR="$work/authn" \
   ZEABUR_IDENTITY_E2E_MEASUREMENTS="$work/measurements.json" \
   cargo nextest run --locked --run-ignored only -E 'binary(e2e) and not test(keycloak) and not test(signing_rehearsal)'

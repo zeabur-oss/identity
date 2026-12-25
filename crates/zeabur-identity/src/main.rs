@@ -18,11 +18,12 @@ use zeabur_identity_k8s::setup::LinkError;
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     init_logging(match &cli.command {
-        Some(Command::SetupLink(_)) => LogFormat::Json,
+        Some(Command::SetupLink(_) | Command::ApplyCrds) => LogFormat::Json,
         None => cli.serve.log_format,
     });
     match &cli.command {
         Some(Command::SetupLink(args)) => setup_link(args).await,
+        Some(Command::ApplyCrds) => apply_crds().await,
         None => serve(&cli.serve).await,
     }
 }
@@ -61,6 +62,31 @@ async fn setup_link(args: &SetupLinkArgs) -> ExitCode {
         }
         Err(error) => {
             tracing::error!(reason = "setup_link_failed", %error, "storing the setup token failed");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn apply_crds() -> ExitCode {
+    let result = async {
+        let client = kube::Client::try_default().await?;
+        zeabur_identity_k8s::crds::apply(client).await
+    }
+    .await;
+    match result {
+        Ok(()) => {
+            tracing::info!("custom resource definitions updated");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            tracing::error!(
+                reason = "apply_crds_failed",
+                %error,
+                "updating the custom resource definitions failed; to update them by hand, run \
+                 `zeabur-identityctl crds | kubectl apply --server-side --force-conflicts -f -` \
+                 with zeabur-identityctl v{}",
+                env!("CARGO_PKG_VERSION")
+            );
             ExitCode::FAILURE
         }
     }

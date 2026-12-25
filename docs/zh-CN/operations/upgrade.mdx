@@ -13,6 +13,27 @@ description: 备份并记录当前部署，检查版本差异后升级 Zeabur Id
 
 Zeabur Identity 运行单个副本，更新时会替换副本，不采用滚动更新。升级会短暂中断服务，当时正在登录的用户必须重新登录。不要增加副本来掩盖中断。
 
+### 使用 Helm chart 时的 CRD
+
+Zeabur 开源版的 chart 内含 Zeabur Identity 的 Helm chart，它会自动更新 CRD。`helm upgrade` 更改其他资源之前，Job `zeabur-identity-crds` 会先应用新版的 CRD。如果 Job 失败，升级就会停下来，旧版继续运行。Job 的日志会列出原因，以及手动更新 CRD 的命令：
+
+```sh
+kubectl -n zeabur-identity logs job/zeabur-identity-crds
+```
+
+`helm rollback` 会保留新版的 CRD。
+
+- **Argo CD** 同步时会自己应用 CRD，不会运行这个 Job。请不要开启 `skipCrds`。如果升级后 `OAuthClient` 一直显示 **OutOfSync**，是因为 Argo CD 还在用旧的 CRD 比对，重启它的 application controller 就会恢复。
+- **Flux** 会运行这个 Job，不需要另外设置。请不要开启 `upgrade.disableHooks`。
+
+想自己更新 CRD 时，把 `crds.upgrade` 设为 `false`（在 Zeabur 开源版的 chart 里是 `identity.crds.upgrade`），每次升级前再用要升级到的版本的 `zeabur-identityctl` 运行：
+
+```sh
+zeabur-identityctl crds | kubectl apply --server-side --force-conflicts -f -
+```
+
+这些字段是 Helm 安装 CRD 时写入的，kubectl 要加上 `--force-conflicts` 才能更改。
+
 ## 各版本升级须知
 
 下面每个版本列出升级到该版本前要做的事。如果跳过版本升级，从当前运行的版本读到目标版本，每一节都要看。最新的版本在最上面。
@@ -50,7 +71,7 @@ kubectl -n "$NS" get secret zeabur-identity-password-key ||
 
 #### 3. 先应用新的 CRD，再应用新的 Deployment
 
-v0.4.0 修改密码时会更新原来的 `Credential`，但 v0.3 的 CRD 不允许。请按**检查并应用资源清单**步骤的顺序应用。如果还是旧的 CRD，在账号页面修改密码会失败，旧密码仍然有效。
+v0.4.0 修改密码时会更新原来的 `Credential`，但 v0.3 的 CRD 不允许。Helm chart 会自动更新 CRD。自己应用资源清单时，请按**检查并应用资源清单**步骤的顺序。如果还是旧的 CRD，在账号页面修改密码会失败，旧密码仍然有效。
 
 #### 回滚到 v0.3.1 以上的版本
 
