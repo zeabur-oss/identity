@@ -116,10 +116,8 @@
         </div>
         <p data-status role="status" aria-live="polite" class="empty:sr-only text-[0.8125rem] leading-5 text-secondary"></p>
         <p data-error role="alert" class="empty:sr-only text-[0.8125rem] leading-5 text-pretty text-fail-strong"></p>
-        {%- if view.only_way && view.passkeys.is_empty() %}
-        {% call ui::alert(m.only_way_title, "warn", "Key", live = "") %}{{ m.only_way_body }}{% endcall %}
-        {%- else if view.only_way %}
-        {% call ui::alert(m.backup_title, "warn", "Key", live = "") %}{{ m.backup_body }}{% endcall %}
+        {%- if let Some((title, body)) = view.second_way %}
+        {% call ui::alert(title, "warn", "Key", live = "") %}{{ body }}{% endcall %}
         {%- endif %}
         {%- if view.passkey_confirms %}
         {% call ui::dialog("add", "add-title", m.add_passkey, m.add, m.cancel, "default", "Fingerprint") %}

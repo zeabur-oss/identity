@@ -482,8 +482,9 @@ struct AccountItems<'a> {
     password: Option<PasswordView>,
     password_addable: bool,
     passkey_confirms: bool,
-    /// The user has one way to sign in, of the passkeys, the password and the linked accounts.
-    only_way: bool,
+    /// The title and text for a user with one way to sign in, of the passkeys, the password and
+    /// the linked accounts.
+    second_way: Option<(&'static str, &'static str)>,
     this_session: Option<SessionItem<'a>>,
     other_sessions: Vec<SessionItem<'a>>,
 }
@@ -506,6 +507,18 @@ struct AccountPage<'a> {
     m: &'static Messages,
     view: Option<AccountItems<'a>>,
     reset_command: &'static str,
+}
+
+fn second_way(
+    view: &AccountView<'_>,
+    m: &'static Messages,
+) -> Option<(&'static str, &'static str)> {
+    let ways = view.passkeys.len() + view.linked.len() + usize::from(view.password.is_some());
+    match (ways, view.passkeys) {
+        (1, []) => Some((m.only_way_title, m.only_way_body)),
+        (1, _) => Some((m.backup_title, m.backup_body)),
+        _ => None,
+    }
 }
 
 /// Renders the account page: a sign-in form without `view`, else the user's sign-in methods
@@ -546,8 +559,7 @@ pub fn account_page(lang: Lang, view: Option<AccountView<'_>>) -> Response {
         password: view.password,
         password_addable: view.password_addable,
         passkey_confirms: view.passkey_confirms,
-        only_way: view.passkeys.len() + view.linked.len() + usize::from(view.password.is_some())
-            == 1,
+        second_way: second_way(&view, m),
         this_session: view
             .sessions
             .iter()
@@ -615,39 +627,31 @@ mod tests {
             },
             linked: None,
         };
-        let password = Some(PasswordView {
-            authenticator: true,
-        });
-        let backup = |m: &Messages| Some(m.backup_title);
-        let only = |m: &Messages| Some(m.only_way_title);
-        let none = |_: &Messages| None;
-        type Advice = fn(&Messages) -> Option<&'static str>;
-        let cases: [(
-            &[PasskeyRow<'_>],
-            &[LinkedRow<'_>],
-            Option<PasswordView>,
-            Advice,
-        ); 6] = [
-            (&[PASSKEY], &[], None, backup),
-            (&[], &[], password, only),
-            (&[], &[LINKED], None, only),
-            (&[PASSKEY, PASSKEY], &[], None, none),
-            (&[PASSKEY], &[], password, none),
-            (&[], &[LINKED], password, none),
+        // Passkeys, linked accounts, a password, and which of the two titles is shown.
+        let cases = [
+            (1, 0, false, Some(0)),
+            (0, 0, true, Some(1)),
+            (0, 1, false, Some(1)),
+            (2, 0, false, None),
+            (1, 0, true, None),
+            (0, 1, true, None),
         ];
         for lang in Lang::ALL {
-            for (passkeys, linked, password, advice) in cases {
+            let m = lang.messages();
+            for (passkeys, linked, password, expected) in cases {
                 let page = account_page(
                     lang,
                     Some(AccountView {
                         username: "alice",
-                        passkeys,
-                        linked,
+                        passkeys: &[PASSKEY; 2][..passkeys],
+                        linked: &[LINKED][..linked],
                         providers: &[],
                         providers_held_back: false,
-                        password,
+                        password: password.then_some(PasswordView {
+                            authenticator: true,
+                        }),
                         password_addable: false,
-                        passkey_confirms: !passkeys.is_empty(),
+                        passkey_confirms: passkeys > 0,
                         sessions: &[],
                     }),
                 );
@@ -655,17 +659,11 @@ mod tests {
                     .await
                     .unwrap();
                 let body = std::str::from_utf8(&body).unwrap();
-                let m = lang.messages();
-                let shown: Vec<_> = [m.backup_title, m.only_way_title]
-                    .into_iter()
-                    .filter(|title| body.contains(title))
-                    .collect();
+                let shown = [m.backup_title, m.only_way_title].map(|title| body.contains(title));
                 assert_eq!(
                     shown,
-                    advice(m).into_iter().collect::<Vec<_>>(),
-                    "{lang:?}: {} passkeys, {} linked, {password:?}",
-                    passkeys.len(),
-                    linked.len()
+                    [expected == Some(0), expected == Some(1)],
+                    "{lang:?}: {passkeys} passkeys, {linked} linked, password {password}"
                 );
             }
         }
