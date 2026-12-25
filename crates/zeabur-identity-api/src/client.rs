@@ -93,7 +93,7 @@ pub const MAX_AUDIENCE: usize = 256;
 /// `Location` header can carry it; no fragment (RFC 6749 §3.1.2) and no user information. This is
 /// the floor that keeps a GitOps mistake from reaching the server, not a full URL grammar: Go
 /// accepts some hosts and ports that browsers reject.
-/// `zeabur_identity_k8s::clients::redirect_uri_allowed` adds a browser's (WHATWG) parse on top, for
+/// [`redirect_uri_allowed`](crate::registration::redirect_uri_allowed) adds a browser's (WHATWG) parse on top, for
 /// tools that check before `kubectl apply`.
 pub const REDIRECT_URI_RULE: &str = concat!(
     "self.all(u, u.matches('^[!-~]+$') && !u.contains('#') && isURL(u)",
@@ -202,7 +202,8 @@ pub struct OAuthClientSpec {
     pub home_url: Option<String>,
 }
 
-/// What `zeabur-identityctl client create --output json` writes to stdout, as one JSON object.
+/// A registered client, from [`register`](crate::registration::register).
+/// `zeabur-identityctl client create --output json` writes it to stdout as one JSON object.
 ///
 /// For a confidential client, `token_hash(secret)` is the manifest's `spec.secretHash`
 /// ([`crate::token_hash`]).

@@ -45,6 +45,7 @@ pub mod client;
 pub mod credential;
 pub mod grant;
 pub mod invitation;
+pub mod registration;
 pub mod upstream;
 pub mod upstream_provider;
 pub mod user;
@@ -90,16 +91,16 @@ pub const EXPIRY_BUCKET_LABEL: &str = "identity.zeabur.com/expiry-bucket";
 #[must_use]
 pub fn token_hash(token: &[u8]) -> String {
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, token);
-    let mut out = String::with_capacity(71);
-    out.push_str("sha256:");
-    out.extend(
-        digest
-            .as_ref()
-            .iter()
-            .flat_map(|byte| [byte >> 4, byte & 0x0F])
-            .filter_map(|nibble| char::from_digit(u32::from(nibble), 16)),
-    );
-    out
+    format!("sha256:{}", hex(digest.as_ref()))
+}
+
+/// Lowercase hex.
+fn hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .flat_map(|byte| [byte >> 4, byte & 0x0F])
+        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+        .collect()
 }
 
 /// Every custom resource definition, in a stable order.
