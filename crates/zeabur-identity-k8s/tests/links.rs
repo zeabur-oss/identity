@@ -53,12 +53,18 @@ mod tests {
         credential_replaced_by: Option<Credential>,
         /// Secrets created.
         secrets: Vec<Secret>,
-        /// Refuse to create events.
-        refuse_events: bool,
-        /// Refuse to delete credentials.
-        refuse_credential_deletions: bool,
-        /// Refuse to create the setup Secret and invitations.
-        refuse_links: bool,
+        /// The write that is refused.
+        refused: Option<Refused>,
+    }
+
+    #[derive(PartialEq, Eq)]
+    enum Refused {
+        /// Creating an event.
+        Event,
+        /// Deleting a credential.
+        CredentialDeletion,
+        /// Creating the setup Secret or an invitation.
+        Link,
     }
 
     /// A `Status` with the `kind` that clients look for.
@@ -133,7 +139,7 @@ mod tests {
     }
 
     fn delete_credential(state: &mut Backend, name: &str, bytes: &[u8]) -> Response {
-        if state.refuse_credential_deletions {
+        if state.refused == Some(Refused::CredentialDeletion) {
             return forbidden();
         }
         let named = |credential: &Credential| credential.metadata.name.as_deref() == Some(name);
@@ -214,7 +220,9 @@ mod tests {
                 drop(state);
                 ok(&status_body(Status::success()))
             }
-            (Method::POST, "secrets" | "invitations") if state.lock().unwrap().refuse_links => {
+            (Method::POST, "secrets" | "invitations")
+                if state.lock().unwrap().refused == Some(Refused::Link) =>
+            {
                 forbidden()
             }
             (Method::POST, "secrets") => {
@@ -225,7 +233,7 @@ mod tests {
             (Method::POST, "invitations") => store_new::<Invitation>(&bytes),
             (Method::POST, "events") => {
                 let mut state = state.lock().unwrap();
-                if state.refuse_events {
+                if state.refused == Some(Refused::Event) {
                     return forbidden();
                 }
                 state.events.push(serde_json::from_slice(&bytes).unwrap());
@@ -464,7 +472,7 @@ mod tests {
     async fn a_reset_that_cannot_remove_a_credential_makes_no_link() {
         for link in [Link::Setup, Link::Invitation] {
             let (client, state) = fake(vec![credential("uid-alice")]).await;
-            state.lock().unwrap().refuse_credential_deletions = true;
+            state.lock().unwrap().refused = Some(Refused::CredentialDeletion);
             let error = issue(client.clone(), link, Duration::from_hours(1), true)
                 .await
                 .unwrap_err();
@@ -477,7 +485,7 @@ mod tests {
                 "{link:?}"
             );
 
-            state.lock().unwrap().refuse_credential_deletions = false;
+            state.lock().unwrap().refused = None;
             issue(client, link, Duration::from_hours(1), true)
                 .await
                 .unwrap();
@@ -656,7 +664,7 @@ mod tests {
         for link in [Link::Setup, Link::Invitation] {
             for reset in [false, true] {
                 let (client, state) = fake(Vec::new()).await;
-                state.lock().unwrap().refuse_events = true;
+                state.lock().unwrap().refused = Some(Refused::Event);
                 let error = issue(client, link, Duration::from_hours(1), reset)
                     .await
                     .unwrap_err();
@@ -673,7 +681,7 @@ mod tests {
     async fn a_link_that_cannot_be_stored_can_be_issued_again() {
         for link in [Link::Setup, Link::Invitation] {
             let (client, state) = fake(vec![credential("uid-alice")]).await;
-            state.lock().unwrap().refuse_links = true;
+            state.lock().unwrap().refused = Some(Refused::Link);
             let error = issue(client.clone(), link, Duration::from_hours(1), true)
                 .await
                 .unwrap_err();
@@ -683,7 +691,7 @@ mod tests {
             );
             assert_eq!(state.lock().unwrap().events.len(), 1, "{link:?}");
 
-            state.lock().unwrap().refuse_links = false;
+            state.lock().unwrap().refused = None;
             issue(client, link, Duration::from_hours(1), true)
                 .await
                 .unwrap();
