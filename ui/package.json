@@ -12,7 +12,7 @@
     "fmt:check": "oxfmt --check"
   },
   "dependencies": {
-    "@zeabur-oss/design-system": "0.1.7"
+    "@zeabur-oss/design-system": "0.1.8"
   },
   "devDependencies": {
     "@tailwindcss/cli": "4.3.5",
