@@ -164,7 +164,7 @@ A password must have at least 15 characters. Zeabur Identity refuses common pass
 
 Each browser where the user has signed in before keeps its own count of wrong passwords. All other browsers share one count. After 10 wrong passwords in 1 hour on a count, Zeabur Identity refuses passwords on that count for 1 hour. Wrong guesses from other places can't lock the user out of their own browsers.
 
-To change a password, users enter the current password and a new one on the account page. To remove it, they enter the current password. A user who has no passkey and no linked account can't remove the password. After a change or a removal, all other sessions of the user end. A change keeps the authenticator app and the recovery codes that the user hasn't used. A removal also removes the authenticator app. A wrong current password counts the same as a wrong password at sign-in.
+To change a password, users enter the current password and a new one on the account page. To remove it, they enter the current password. A user who has no passkey and no linked account can't remove the password. After a change or a removal, all other sessions of the user end. A removal also ends the current session if it signed in with the password. A change keeps the authenticator app and the recovery codes that the user hasn't used. A removal also removes the authenticator app. A wrong current password counts the same as a wrong password at sign-in.
 
 A user who has a passkey and no password can add a password on the account page. They confirm with the passkey first. An admin who needs an authenticator app sets one up in the same step and gets new recovery codes. After the password is added, all other sessions of the user end.
 
@@ -207,4 +207,4 @@ kubectl -n zeabur-identity get zbcred -l identity.zeabur.com/user=alice
 kubectl -n zeabur-identity delete zbcred <name>
 ```
 
-After deletion, the credential can no longer sign in. Deleting a `Credential` directly doesn't end sessions it previously created; those sessions remain usable. Follow [Sign out, recover, and remove users](./offboarding.mdx) to sign the user out. Removing a credential on the account page also ends the associated sessions.
+After deletion, the credential can no longer sign in. The sessions that signed in with it end at once, whether you delete the `Credential` or the user removes it on the account page. Access tokens the user already has remain valid until they expire, for up to 10 minutes.

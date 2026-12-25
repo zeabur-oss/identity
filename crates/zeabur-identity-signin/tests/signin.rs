@@ -44,7 +44,7 @@ mod tests {
     use zeabur_identity_signin::{Backend, CEREMONY_COOKIE, SignIn};
     use zeabur_identity_store::{
         Client, CredentialStore as _, MemoryCredentialStore, MemoryDirectory, MemoryGrantStore,
-        MemorySetupStore, User,
+        MemorySetupStore, PasswordWrite, User,
     };
     use zeabur_identity_test_support::logging::{Capture, FieldValue, Record};
     use zeabur_identity_test_support::{Device, device};
@@ -335,6 +335,8 @@ mod tests {
     struct Changed {
         #[serde(default)]
         signed_out: bool,
+        #[serde(default)]
+        others_left: bool,
         accepted: Option<Accepted>,
     }
 
@@ -2329,6 +2331,40 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_removed_passkey_ends_its_sessions_if_their_grants_stay() {
+            let (h, mut first, by_first) = signed_in().await;
+            let mut second = device();
+            let reply = add(&h, &by_first, &mut second).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            let by_second = sign_in_to_account(&h, &mut second).await;
+            let tokens = exchange(&h, &sign_in(&h, &mut first).await).await;
+            let admin = user(&h, "admin").await;
+            let passkeys = h.service.credentials.passkeys(&admin).await.unwrap();
+            let used = passkeys
+                .iter()
+                .find(|p| p.label.as_deref() == Some("Laptop"));
+
+            h.service.oauth.grants.fail_deletions(true);
+            let reply = remove(&h, &by_first, &used.unwrap().name).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            assert!(reply.parse::<Changed>().signed_out);
+            assert_eq!(h.service.oauth.grants.stored().len(), 3);
+
+            let page_of = async |session: &Session| page(&h, Some(&session.cookie)).await;
+            assert!(page_of(&by_first).await.contains(SIGNED_OUT_MARK));
+            assert!(!page_of(&by_second).await.contains(SIGNED_OUT_MARK));
+            let request = Request::post("/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "grant_type=refresh_token&client_id=kubectl&refresh_token={}",
+                    tokens.refresh.unwrap()
+                )))
+                .unwrap();
+            let response = h.app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+
+        #[tokio::test]
         async fn removing_a_passkey_revokes_what_it_signed_in() {
             let (h, mut first, by_first) = signed_in().await;
             let mut second = device();
@@ -3044,9 +3080,81 @@ mod tests {
             assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
         }
 
+        /// Signs in to the account page with the admin's password and the current code.
+        async fn password_session(h: &Harness, secret: &Secret, device: &str) -> Session {
+            next_step(h);
+            let code = secret.code_at(now(h));
+            let reply = account_sign_in(h, "admin", GOOD, Some(&code), Some(device)).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            Session {
+                cookie: reply.cookie(SESSION_COOKIE).unwrap(),
+            }
+        }
+
+        async fn is_signed_in(h: &Harness, session: &Session) -> bool {
+            !page(h, Some(&session.cookie))
+                .await
+                .contains(SIGNED_OUT_MARK)
+        }
+
+        #[tokio::test]
+        async fn a_changed_password_ends_its_other_sessions_if_their_grants_stay() {
+            let (h, _passkey, by_passkey, secret, _, device) = account_with_password().await;
+            let other = password_session(&h, &secret, &device).await;
+            let session = password_session(&h, &secret, &device).await;
+            h.service.oauth.grants.fail_deletions(true);
+            let reply = change(&h, &session, &device, GOOD, NEW).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            let changed: Changed = reply.parse();
+            assert!(!changed.signed_out && changed.others_left);
+            assert!(is_signed_in(&h, &session).await);
+            assert!(!is_signed_in(&h, &other).await);
+            // The one that `others_left` is about.
+            assert!(is_signed_in(&h, &by_passkey).await);
+
+            h.service.oauth.grants.fail_deletions(false);
+            let reply = change(&h, &session, &device, NEW, GOOD).await;
+            assert!(!reply.parse::<Changed>().others_left);
+            assert!(is_signed_in(&h, &session).await);
+            assert!(!is_signed_in(&h, &by_passkey).await);
+        }
+
+        #[tokio::test]
+        async fn a_password_set_again_does_not_bring_sessions_back() {
+            let (h, _passkey, by_passkey, secret, _, device) = account_with_password().await;
+            let other = password_session(&h, &secret, &device).await;
+            let session = password_session(&h, &secret, &device).await;
+            h.service.oauth.grants.fail_deletions(true);
+            let reply = remove(&h, &session, &device, GOOD).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            assert!(reply.parse::<Changed>().signed_out);
+            let admin = account::user(&h, "admin").await;
+            h.service
+                .credentials
+                .set_password(&admin, "hash", None, PasswordWrite::Add)
+                .await
+                .unwrap();
+            assert!(!is_signed_in(&h, &session).await);
+            assert!(!is_signed_in(&h, &other).await);
+            assert!(is_signed_in(&h, &by_passkey).await);
+        }
+
+        #[tokio::test]
+        async fn new_recovery_codes_are_shown_if_other_sessions_stay() {
+            let (h, mut passkey, session, _, _, device) = account_with_password().await;
+            sign_in_to_account(&h, &mut passkey).await;
+            h.service.oauth.grants.fail_deletions(true);
+            let path = &(Method::POST, "/account/recovery-codes");
+            let reply = confirmed(&h, path, &session, &device, &Confirm::default()).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            assert!(!shown_codes(&reply).is_empty());
+            assert!(reply.body.contains("\"others_left\":true"));
+        }
+
         #[tokio::test]
         async fn the_only_way_in_cannot_be_removed() {
-            let (h, _passkey, session, _, _, device) = account_with_password().await;
+            let (h, _passkey, _, secret, _, device) = account_with_password().await;
+            let session = password_session(&h, &secret, &device).await;
             for name in account::passkeys(&h, "admin").await {
                 h.service.credentials.delete(&name);
             }
