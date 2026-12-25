@@ -1179,7 +1179,7 @@ async fn remove<B: Backend>(
         let target = passkeys.iter().find(|p| p.name == name).ok_or(NOT_FOUND)?;
         audit.credential = Some(target.name.clone());
         audit.aaguid.clone_from(&target.aaguid);
-        let used = signed_in_with(&service, &account.user, &target.name).await;
+        let sessions = signed_in_with(&service, &account.user, &target.name).await;
         match service
             .credentials
             .remove(&account.user, &target.name)
@@ -1191,7 +1191,7 @@ async fn remove<B: Backend>(
             Removal::NotFound => return Err(NOT_FOUND),
             Removal::Conflict => return Err(CONFLICT),
         }
-        let signed_out = end_with(&service, &account, &target.name, &used, &mut audit).await;
+        let signed_out = end_with(&service, &account, &target.name, &sessions, &mut audit).await;
         record(&service, &account.user, "PasskeyRemoved", &audit, now).await;
         let signal = accepted(&service, &account.user).await;
         user = Some(account.user);
@@ -1226,7 +1226,7 @@ async fn unlink<B: Backend>(
             .map_err(Problem::internal)?;
         let target = linked.iter().find(|l| l.name == name).ok_or(NOT_FOUND)?;
         audit.credential = Some(target.name.clone());
-        let used = signed_in_with(&service, &account.user, &target.name).await;
+        let sessions = signed_in_with(&service, &account.user, &target.name).await;
         match service
             .credentials
             .unlink(&account.user, &target.name)
@@ -1238,7 +1238,7 @@ async fn unlink<B: Backend>(
             Unlink::NotFound => return Err(NOT_FOUND),
             Unlink::Conflict => return Err(CONFLICT),
         }
-        let signed_out = end_with(&service, &account, &target.name, &used, &mut audit).await;
+        let signed_out = end_with(&service, &account, &target.name, &sessions, &mut audit).await;
         record(&service, &account.user, "AccountUnlinked", &audit, now).await;
         user = Some(account.user);
         Ok(done(signed_out, None))
