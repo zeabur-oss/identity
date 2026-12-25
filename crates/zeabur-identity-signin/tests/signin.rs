@@ -158,11 +158,12 @@ mod tests {
             ..User::default()
         });
         let issuer = BaseUrl::parse("issuer", ISSUER).unwrap();
+        let credentials = MemoryCredentialStore::default();
         let oauth: Arc<Server> = Arc::new(AuthorizationServer {
             issuer: issuer.clone(),
             lifetimes: Lifetimes::DEFAULT,
             directory,
-            grants: MemoryGrantStore::default(),
+            grants: MemoryGrantStore::new(credentials.clone()),
             clock: clock.clone(),
             keys: manager.subscribe(),
             sealer: Sealer::ephemeral().unwrap(),
@@ -193,7 +194,7 @@ mod tests {
         let service = Arc::new(SignIn::<Memory> {
             oauth: Arc::clone(&oauth),
             passkeys: Passkeys::new(&issuer).unwrap(),
-            credentials: MemoryCredentialStore::default(),
+            credentials,
             setup,
             used_ceremonies: OneTimeIds::default(),
             providers: Arc::default(),

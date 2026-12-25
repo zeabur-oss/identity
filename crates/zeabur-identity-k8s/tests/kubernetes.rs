@@ -293,6 +293,7 @@ mod tests {
                 initial_hash: format!("sha256:{}", "0".repeat(64)),
                 subject: None,
                 credential: None,
+                credential_version: None,
                 user_verified: false,
             },
         );
@@ -1038,7 +1039,49 @@ mod tests {
         env.cleanup().await;
     }
 
-    fn new_grant(name: &str, now: u64) -> zeabur_identity_store::NewGrant {
+    /// The version of the stored credential `name`.
+    async fn credential_version(env: &Env, name: &str) -> String {
+        let credential = env
+            .admin_api::<zeabur_identity_api::credential::Credential>()
+            .get(name)
+            .await
+            .unwrap();
+        let generation = credential.metadata.generation.unwrap();
+        format!("{}/{generation}", credential.uid().unwrap())
+    }
+
+    /// Stores a passkey of alice and returns its name.
+    async fn stored_passkey(env: &Env, id: &[u8]) -> String {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use zeabur_identity_k8s::credentials::KubeCredentialStore;
+        use zeabur_identity_store::{CredentialStore as _, NewPasskey, passkey_credential_name};
+
+        let name = passkey_credential_name(id);
+        let passkey = NewPasskey {
+            name: name.clone(),
+            user: "alice".into(),
+            credential_id: URL_SAFE_NO_PAD.encode(id),
+            record: "{}".into(),
+            label: None,
+            aaguid: None,
+            backup_eligible: false,
+            created_at: zeabur_identity_core::clock::UnixTime::from_secs(0),
+        };
+        KubeCredentialStore::new(env.zeabur_identity_api())
+            .create(&passkey)
+            .await
+            .unwrap();
+        name
+    }
+
+    /// A grant of alice, who signed in with the stored credential `credential`.
+    async fn new_grant(
+        env: &Env,
+        name: &str,
+        now: u64,
+        credential: &str,
+    ) -> zeabur_identity_store::NewGrant {
         zeabur_identity_store::NewGrant {
             name: name.to_owned(),
             user: "alice".into(),
@@ -1051,7 +1094,8 @@ mod tests {
             expires_at: zeabur_identity_core::clock::UnixTime::from_secs(now + 3600),
             initial_hash: zeabur_identity_api::token_hash(b"token-0"),
             subject: None,
-            credential: None,
+            credential: Some(credential.to_owned()),
+            credential_version: Some(credential_version(env, credential).await),
             user_verified: false,
         }
     }
@@ -1069,16 +1113,23 @@ mod tests {
             .create(&PostParams::default(), &user_object("alice"))
             .await
             .unwrap();
-        let store = KubeGrantStore::new(env.zeabur_identity_api());
+        let store = KubeGrantStore::new(env.zeabur_identity_api(), env.zeabur_identity_api());
+        let passkey = stored_passkey(&env, b"cred").await;
         let t0 = now();
         let idle = UnixTime::from_secs(t0 + 1800);
         let name = format!("g-{}", "1".repeat(64));
         assert_eq!(
-            store.create(&new_grant(&name, t0), idle).await.unwrap(),
+            store
+                .create(&new_grant(&env, &name, t0, &passkey).await, idle)
+                .await
+                .unwrap(),
             CreateGrant::Created
         );
         assert_eq!(
-            store.create(&new_grant(&name, t0), idle).await.unwrap(),
+            store
+                .create(&new_grant(&env, &name, t0, &passkey).await, idle)
+                .await
+                .unwrap(),
             CreateGrant::AlreadyExists
         );
 
@@ -1245,7 +1296,7 @@ mod tests {
             issuer: BaseUrl::parse("issuer", "https://login.example.com").unwrap(),
             lifetimes: Lifetimes::DEFAULT,
             directory,
-            grants: KubeGrantStore::new(env.zeabur_identity_api()),
+            grants: KubeGrantStore::new(env.zeabur_identity_api(), env.zeabur_identity_api()),
             clock: SystemClock,
             keys: manager.subscribe(),
             sealer: Sealer::ephemeral().unwrap(),
@@ -1292,12 +1343,14 @@ mod tests {
             .split(';')
             .next()
             .unwrap();
+        let passkey = stored_passkey(&env, b"cred").await;
         let auth = Authentication {
             user: "alice".into(),
             subject: alice_uid,
             auth_time: zeabur_identity_core::clock::Clock::now(&SystemClock),
             amr: vec!["hwk".into()],
-            credential: None,
+            credential_version: Some(credential_version(&env, &passkey).await),
+            credential: Some(passkey),
             user_verified: false,
             device_bound: false,
         };
@@ -1416,7 +1469,7 @@ mod tests {
         let invitations: Api<Invitation> = env.zeabur_identity_api();
         let secrets: Api<Secret> = env.zeabur_identity_api();
         let credential_store = KubeCredentialStore::new(credentials.clone());
-        let grant_store = KubeGrantStore::new(grants.clone());
+        let grant_store = KubeGrantStore::new(grants.clone(), credentials.clone());
         let user = user_object("alice");
         let pp = PostParams::default();
         let mut uid = users.create(&pp, &user).await.unwrap().uid().unwrap();
@@ -1485,7 +1538,10 @@ mod tests {
             credential_store.link(&external).await.unwrap();
             let grant = format!("g-{}", digit.repeat(64));
             grant_store
-                .create(&new_grant(&grant, t0), UnixTime::from_secs(t0 + 1800))
+                .create(
+                    &new_grant(&env, &grant, t0, &passkey.name).await,
+                    UnixTime::from_secs(t0 + 1800),
+                )
                 .await
                 .unwrap();
             let metadata = [
@@ -1901,7 +1957,7 @@ mod tests {
         use zeabur_identity_api::credential::Credential;
         use zeabur_identity_k8s::credentials::KubeCredentialStore;
         use zeabur_identity_store::{
-            CredentialStore as _, PasswordState, PasswordWrite, Saved, StoredTotp,
+            CredentialStore as _, PasswordState, PasswordWrite, Saved, SetPassword, StoredTotp,
         };
 
         let env = Env::new().await;
@@ -1918,7 +1974,7 @@ mod tests {
             .set_password(&alice, "first", Some(&totp), PasswordWrite::Add)
             .await
             .unwrap();
-        assert_eq!(added, Saved::Saved);
+        assert!(matches!(added, SetPassword::Saved(_)));
         let first = store.password(&alice).await.unwrap().unwrap();
         let object = credentials.get(&first.name).await.unwrap();
         assert_eq!(object.metadata.generation, Some(1));
@@ -1936,8 +1992,11 @@ mod tests {
             .set_password(&alice, "second", None, PasswordWrite::Replace(&first))
             .await
             .unwrap();
-        assert_eq!(changed, Saved::Saved);
         let second = store.password(&alice).await.unwrap().unwrap();
+        assert_eq!(
+            changed,
+            SetPassword::Saved(second.credential_version.clone())
+        );
         assert_eq!((second.hash.as_str(), &second.totp), ("second", &None));
         assert_eq!(second.state, PasswordState::default());
         let after = credentials.get(&second.name).await.unwrap();
@@ -1960,7 +2019,7 @@ mod tests {
             .set_password(&alice, "third", None, PasswordWrite::Replace(&second))
             .await
             .unwrap();
-        assert_eq!(stale, Saved::Conflict);
+        assert_eq!(stale, SetPassword::Conflict);
         env.cleanup().await;
     }
 
@@ -2642,6 +2701,107 @@ mod tests {
         ] {
             kubectl(&["delete", kind, &policy], "");
         }
+        env.cleanup().await;
+    }
+
+    /// Against kube-apiserver: only a change of the spec raises the generation, the versions in a
+    /// `Grant` are stored, and creation times order a credential and a session.
+    #[tokio::test]
+    #[ignore = "needs a Kubernetes cluster (KUBECONFIG)"]
+    async fn a_session_ends_with_its_credential() {
+        use zeabur_identity_core::clock::UnixTime;
+        use zeabur_identity_k8s::credentials::KubeCredentialStore;
+        use zeabur_identity_k8s::grants::KubeGrantStore;
+        use zeabur_identity_store::{
+            CreateGrant, CredentialStore as _, GrantStore as _, PasswordState, PasswordWrite,
+            SetPassword,
+        };
+
+        let env = Env::new().await;
+        let alice = stored_user(&env, "alice").await;
+        let credentials = KubeCredentialStore::new(env.zeabur_identity_api());
+        let grants: Api<Grant> = env.zeabur_identity_api();
+        let store = KubeGrantStore::new(grants.clone(), env.zeabur_identity_api());
+        let passkey = stored_passkey(&env, b"cred").await;
+        let set = async |hash: &str, write: PasswordWrite<'_>| {
+            let saved = credentials.set_password(&alice, hash, None, write).await;
+            let SetPassword::Saved(version) = saved.unwrap() else {
+                panic!("the password was not saved")
+            };
+            version
+        };
+        set("first", PasswordWrite::Add).await;
+        let first = credentials.password(&alice).await.unwrap().unwrap();
+
+        let t0 = now();
+        let idle = UnixTime::from_secs(t0 + 1800);
+        let names = ["1", "2", "3"].map(|digit| format!("g-{}", digit.repeat(64)));
+        let [by_passkey, by_password, unversioned] = &names;
+        for (name, credential) in [(by_passkey, &passkey), (by_password, &first.name)] {
+            let grant = new_grant(&env, name, t0, credential).await;
+            assert_eq!(
+                store.create(&grant, idle).await.unwrap(),
+                CreateGrant::Created
+            );
+        }
+        let mut old = grants.get(by_password).await.unwrap();
+        old.metadata = ObjectMeta {
+            name: Some(unversioned.clone()),
+            ..ObjectMeta::default()
+        };
+        old.spec.credential_version = None;
+        grants.create(&PostParams::default(), &old).await.unwrap();
+        let valid = async || {
+            let mut valid = Vec::new();
+            for name in &names {
+                valid.push(store.get(name).await.unwrap().is_some());
+            }
+            valid
+        };
+
+        // What sign-ins write to the status changes nothing.
+        let state = PasswordState {
+            recovery_used: vec![0],
+            ..PasswordState::default()
+        };
+        credentials.save_state(&first, &state).await.unwrap();
+        credentials
+            .touch(&passkey, UnixTime::from_secs(t0))
+            .await
+            .unwrap();
+        assert_eq!(valid().await, [true, true, true]);
+
+        let proof = store
+            .get(by_password)
+            .await
+            .unwrap()
+            .unwrap()
+            .verification();
+        let version = set("second", PasswordWrite::Overwrite).await;
+        assert_eq!(valid().await, [true, false, false]);
+        let hash = zeabur_identity_api::token_hash(b"token-0");
+        let renewed = store
+            .renew_proof(by_password, &hash, &proof, &version)
+            .await;
+        assert!(renewed.unwrap());
+        assert_eq!(valid().await, [true, true, false]);
+
+        // Creation times are in seconds, so the password is made again in a later one.
+        let second = credentials.password(&alice).await.unwrap().unwrap();
+        credentials.remove_password(&alice, &second).await.unwrap();
+        let created = grants.get(unversioned).await.unwrap().creation_timestamp();
+        let created = u64::try_from(created.unwrap().0.as_second()).unwrap();
+        while now() <= created + 1 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        set("third", PasswordWrite::Add).await;
+        assert_eq!(valid().await, [true, false, false]);
+
+        env.admin_api::<zeabur_identity_api::credential::Credential>()
+            .delete(&passkey, &DeleteParams::default())
+            .await
+            .unwrap();
+        assert_eq!(valid().await, [false, false, false]);
         env.cleanup().await;
     }
 }

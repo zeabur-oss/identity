@@ -25,7 +25,7 @@ mod tests {
     use zeabur_identity_signin::upstream::provider::{
         ClientSecret, GOOGLE_ISSUER, GitHubEndpoints, Provider, Providers,
     };
-    use zeabur_identity_store::{Client, MemoryDirectory, MemoryGrantStore};
+    use zeabur_identity_store::{Client, MemoryCredentialStore, MemoryDirectory, MemoryGrantStore};
     use zeabur_identity_ui::CSP;
 
     const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
@@ -147,7 +147,7 @@ mod tests {
             issuer: BaseUrl::parse("issuer", "https://login.example.com").unwrap(),
             lifetimes: Lifetimes::DEFAULT,
             directory,
-            grants: MemoryGrantStore::default(),
+            grants: MemoryGrantStore::new(MemoryCredentialStore::default()),
             clock: SystemClock,
             keys: manager.subscribe(),
             sealer: Sealer::ephemeral().unwrap(),

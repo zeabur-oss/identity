@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::future::{self, Future};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use zeabur_identity_api::ADMIN_GROUP;
@@ -520,6 +521,7 @@ impl Directory for MemoryDirectory {
 pub struct MemoryGrantStore {
     grants: Mutex<HashMap<String, Grant>>,
     credentials: MemoryCredentialStore,
+    keep: AtomicBool,
 }
 
 impl MemoryGrantStore {
@@ -529,7 +531,13 @@ impl MemoryGrantStore {
         Self {
             grants: Mutex::default(),
             credentials,
+            keep: AtomicBool::new(false),
         }
+    }
+
+    /// While `fail` is set, every deletion of a grant fails.
+    pub fn fail_deletions(&self, fail: bool) {
+        self.keep.store(fail, Ordering::Relaxed);
     }
 
     /// The names of all stored grants, also of those that are no longer valid.
@@ -628,6 +636,9 @@ impl GrantStore for MemoryGrantStore {
     }
 
     fn revoke(&self, name: &str) -> impl Future<Output = Result<(), StoreError>> + Send {
+        if self.keep.load(Ordering::Relaxed) {
+            return future::ready(Err(StoreError::Backend("the grant stays".to_owned())));
+        }
         self.grants
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1169,7 +1180,7 @@ pub struct MemoryCredentialStore {
     externals: Arc<Mutex<HashMap<String, (LinkedAccount, Issuer)>>>,
     events: Arc<Mutex<Vec<AccountEvent>>>,
     passwords: Arc<Mutex<HashMap<String, StoredPassword>>>,
-    versions: Arc<std::sync::atomic::AtomicU64>,
+    versions: Arc<AtomicU64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1191,9 +1202,7 @@ impl MemoryCredentialStore {
     }
 
     fn next_version(&self) -> String {
-        self.versions
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            .to_string()
+        self.versions.fetch_add(1, Ordering::Relaxed).to_string()
     }
 
     /// The credential `name` as it is now.
