@@ -47,7 +47,7 @@ mod tests {
         grant: Option<Grant>,
         /// The collection whose next deletion fails once.
         fail: Option<&'static str>,
-        /// Collections deleted, in order.
+        /// What was deleted, by collection, in order.
         deletes: Vec<&'static str>,
         secret_writes: usize,
         secret: Secret,
@@ -141,13 +141,16 @@ mod tests {
                     Vec::new()
                 },
             }),
-            (Method::DELETE, collection @ ("invitations" | "credentials" | "grants")) => {
-                assert!(query.contains("labelSelector=identity.zeabur.com%2Fuser%3Dalice"));
-                let collection = match collection {
+            (Method::DELETE, target @ ("invitations" | "old" | "grants")) => {
+                let collection = match target {
                     "invitations" => "invitations",
-                    "credentials" => "credentials",
+                    "old" => "credentials",
                     _ => "grants",
                 };
+                assert!(
+                    target == "old"
+                        || query.contains("labelSelector=identity.zeabur.com%2Fuser%3Dalice")
+                );
                 state.deletes.push(collection);
                 if state.fail == Some(collection) {
                     state.fail = None;
@@ -357,6 +360,15 @@ mod tests {
         }
     }
 
+    /// What a reset deletes, in order.
+    const fn deletions(credentials: bool) -> &'static [&'static str] {
+        if credentials {
+            &["invitations", "credentials", "grants"]
+        } else {
+            &["invitations", "grants"]
+        }
+    }
+
     async fn reset_case(credentials: bool, fail: Option<&'static str>) {
         let Case {
             now,
@@ -393,7 +405,7 @@ mod tests {
             );
             let backend = state.lock().await;
             // Nothing after the failing collection is touched, and no link is written.
-            let order = ["invitations", "credentials", "grants"];
+            let order = deletions(credentials);
             let reached = order.iter().position(|c| *c == failing).unwrap() + 1;
             assert_eq!(backend.deletes, order[..reached]);
             assert_eq!(backend.credentials, failing != "grants" && credentials);
@@ -420,13 +432,13 @@ mod tests {
         assert_eq!(body.error.as_deref(), Some("invalid_grant"));
         let backend = state.lock().await;
         // Invitations go first, so none survives to enrol a passkey after the reset; a retry
-        // deletes every collection again.
-        let order = ["invitations", "credentials", "grants"];
+        // does every step again.
         let first = fail.map_or(0, |failing| {
+            let order = deletions(credentials);
             order.iter().position(|c| *c == failing).unwrap() + 1
         });
-        assert_eq!(backend.deletes[..first], order[..first]);
-        assert_eq!(backend.deletes[first..], order);
+        let left = credentials && fail != Some("grants");
+        assert_eq!(backend.deletes[first..], *deletions(left));
         assert!(!backend.invitations && !backend.credentials);
         assert_eq!(backend.secret_writes, 1);
         task.abort();

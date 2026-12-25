@@ -23,16 +23,19 @@
 //! A link stays valid for at most [`MAX_VALID_FOR`]. A link sent through chat or email can leak.
 //!
 //! Each issued link is recorded as an `Event` on the `User`, and Zeabur Identity records each
-//! redemption the same way. If the `Event` fails, the command does not show the link.
+//! redemption the same way. The `Event` of a link is written before the link is stored. If the
+//! `Event` fails, no link is stored.
 //!
 //! Reset deletes the user's setup Secret and invitations first, then credentials, then grants. Each
-//! link can enrol another passkey, so none may remain. A setup Secret of another user stays. Reset
-//! always deletes all three collections, even when they look empty, because a retry cannot use a
-//! count as evidence that the rest are gone. No setup Secret is written until every deletion
-//! succeeds. An enrolment that redeemed its link before the
-//! reset but stores its passkey after the credentials are deleted survives the reset. That window
-//! is one request long. `kubectl get zbcred -l identity.zeabur.com/user=<name>` shows such a
-//! credential. The reset revokes refresh tokens on a security event, as [RFC 9700 §4.14.2] permits.
+//! link can enrol another passkey, so none may remain. A setup Secret of another user stays.
+//! Credentials are listed after the links are gone, and each is deleted by its UID. One owned by
+//! an earlier `User` of the same name stays, and so does one stored after the list. Reset always
+//! does all of these steps, because a retry cannot use a missing credential as evidence that the
+//! grants are gone. No setup Secret is written until every deletion succeeds. An enrolment that
+//! redeemed its link before the reset but stores its passkey after the credentials are listed
+//! survives the reset. That window is one request long.
+//! `kubectl get zbcred -l identity.zeabur.com/user=<name>` shows such a credential. The reset
+//! revokes refresh tokens on a security event, as [RFC 9700 §4.14.2] permits.
 //!
 //! [RFC 9700 §4.14.2]: https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14.2
 
@@ -63,7 +66,7 @@ use zeabur_identity_store::{
 
 use super::MANAGED_BY;
 use super::credentials::KubeCredentialStore;
-use super::objects::{DeleteOutcome, delete_if_unchanged};
+use super::objects::{DeleteOutcome, delete_if_unchanged, delete_same, list_all};
 use super::users::{owned_by_another, user_owner_uid};
 
 /// Name of the setup Secret.
@@ -251,8 +254,8 @@ pub enum LinkError {
     /// Randomness failed.
     #[error("unable to generate the token")]
     Crypto,
-    /// The link exists, but the `Event` on the `User` failed, so the link is not shown.
-    #[error("unable to record the link as an Event on the user, so the link is not shown: {0}")]
+    /// The `Event` on the `User` failed, so the link was not stored.
+    #[error("unable to record the link as an Event on the user, so no link was made: {0}")]
     Event(StoreError),
 }
 
@@ -264,7 +267,8 @@ pub(crate) fn check_valid_for(valid_for: Duration) -> Result<(), LinkError> {
     Ok(())
 }
 
-/// Records an issued link as an `Event` on `user`. A link without its `Event` is not shown.
+/// Records a link as an `Event` on `user`. Call it before the link is stored, so that no link
+/// exists without its `Event`.
 pub(crate) async fn record_issued(
     client: &Client,
     namespace: &str,
@@ -316,6 +320,17 @@ async fn delete_setup_secret(
     .await
 }
 
+/// The credentials with the label of `user`, without those owned by another `User` UID.
+async fn credentials_of(
+    api: &Api<Credential>,
+    selector: &ListParams,
+    subject: &str,
+) -> Result<Vec<Credential>, LinkError> {
+    let mut credentials = list_all(api, selector.clone()).await?;
+    credentials.retain(|credential| !owned_by_another(&credential.metadata, subject));
+    Ok(credentials)
+}
+
 /// Refuses a link for `user` if the user can already sign in, unless `reset` is true. With
 /// `reset`, deletes the user's setup Secret and invitations, then credentials, then grants.
 pub(crate) async fn prepare_enrolment(
@@ -328,35 +343,33 @@ pub(crate) async fn prepare_enrolment(
     let subject = user.uid().unwrap_or_default();
     let selector = ListParams::default().labels(&format!("{USER_LABEL}={username}"));
     let credentials: Api<Credential> = Api::namespaced(client.clone(), namespace);
-    let existing = credentials
-        .list(&selector)
-        .await?
-        .items
-        .iter()
-        .filter(|credential| !owned_by_another(&credential.metadata, &subject))
-        .count();
-    if existing > 0 && !reset {
-        return Err(LinkError::HasCredentials {
-            user: username,
-            count: existing,
-        });
+    if !reset {
+        let count = credentials_of(&credentials, &selector, &subject)
+            .await?
+            .len();
+        return if count == 0 {
+            Ok(())
+        } else {
+            Err(LinkError::HasCredentials {
+                user: username,
+                count,
+            })
+        };
     }
-    if reset {
-        // Pending links first: each could enrol a passkey into the recovered account.
-        delete_setup_secret(client, namespace, &subject).await?;
-        let invitations: Api<Invitation> = Api::namespaced(client.clone(), namespace);
-        invitations
-            .delete_collection(&DeleteParams::default(), &selector)
-            .await?;
-        credentials
-            .delete_collection(&DeleteParams::default(), &selector)
-            .await?;
-        // End the user's refresh-token families too: whoever held the old passkeys is out.
-        let grants: Api<Grant> = Api::namespaced(client.clone(), namespace);
-        grants
-            .delete_collection(&DeleteParams::default(), &selector)
-            .await?;
+    // Pending links first: each could enrol a passkey into the recovered account.
+    delete_setup_secret(client, namespace, &subject).await?;
+    let invitations: Api<Invitation> = Api::namespaced(client.clone(), namespace);
+    invitations
+        .delete_collection(&DeleteParams::default(), &selector)
+        .await?;
+    for credential in credentials_of(&credentials, &selector, &subject).await? {
+        delete_same(&credentials, &credential).await?;
     }
+    // End the user's refresh-token families too: whoever held the old passkeys is out.
+    let grants: Api<Grant> = Api::namespaced(client.clone(), namespace);
+    grants
+        .delete_collection(&DeleteParams::default(), &selector)
+        .await?;
     Ok(())
 }
 
@@ -470,6 +483,8 @@ pub async fn store_setup_token(
         ])),
         ..Secret::default()
     };
+    let note = issued_note(None, expires_at, reset);
+    record_issued(&client, namespace, &user, "SetupLinkIssued", note, now).await?;
     // Replacing the Secret changes its UID or resourceVersion, which invalidates any earlier link.
     match secrets.get_opt(SETUP_SECRET).await? {
         Some(current) => {
@@ -480,7 +495,5 @@ pub async fn store_setup_token(
             secrets.create(&pp, &secret).await?;
         }
     }
-    let note = issued_note(None, expires_at, reset);
-    record_issued(&client, namespace, &user, "SetupLinkIssued", note, now).await?;
     Ok(expires_at)
 }

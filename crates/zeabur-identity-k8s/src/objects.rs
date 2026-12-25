@@ -9,6 +9,7 @@
 //!   losers get `409 Conflict`.
 //! - [`delete_if_unchanged`]: delete preconditions on `uid` and `resourceVersion`; exactly one of
 //!   many concurrent deletes succeeds.
+//! - [`delete_same`]: a delete precondition on `uid` only; a new object with the same name stays.
 //!
 //! The guarantees come from the API server ([API concepts], [DeleteOptions]): a create of an
 //! existing name fails, an update carrying a stale `resourceVersion` fails, and a delete checks
@@ -203,11 +204,43 @@ pub async fn delete_if_unchanged<K>(
 where
     K: Resource<Scope = NamespaceResourceScope> + Clone + DeserializeOwned + Debug + Send + Sync,
 {
+    let preconditions = Preconditions {
+        uid: Some(uid.to_owned()),
+        resource_version: Some(resource_version.to_owned()),
+    };
+    delete_if(api, name, preconditions).await
+}
+
+/// Deletes the object that `object` was read from, also if it changed since then.
+///
+/// An object that is gone, or that a new one with the same name replaced, is a success: the one
+/// that was read no longer exists.
+///
+/// # Errors
+///
+/// As [`delete_if_unchanged`].
+pub async fn delete_same<K>(api: &Api<K>, object: &K) -> Result<(), kube::Error>
+where
+    K: Resource<Scope = NamespaceResourceScope> + Clone + DeserializeOwned + Debug + Send + Sync,
+{
+    let preconditions = Preconditions {
+        uid: object.uid(),
+        resource_version: None,
+    };
+    delete_if(api, &object.name_any(), preconditions).await?;
+    Ok(())
+}
+
+async fn delete_if<K>(
+    api: &Api<K>,
+    name: &str,
+    preconditions: Preconditions,
+) -> Result<DeleteOutcome, kube::Error>
+where
+    K: Resource<Scope = NamespaceResourceScope> + Clone + DeserializeOwned + Debug + Send + Sync,
+{
     let params = DeleteParams {
-        preconditions: Some(Preconditions {
-            uid: Some(uid.to_owned()),
-            resource_version: Some(resource_version.to_owned()),
-        }),
+        preconditions: Some(preconditions),
         ..DeleteParams::background()
     };
     match api.delete(name, &params).await {

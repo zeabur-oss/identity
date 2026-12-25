@@ -124,10 +124,11 @@ Tests marked *(cluster)* use k3s `v1.37.2` and run with `--run-ignored only`. Te
 | Project requirement | Signing keys in a Secret, rotation with overlap | `zeabur-identity-k8s/src/keys.rs` | `signing_keys_persist_and_only_one_writer_wins` *(cluster)* | Met |
 | WebAuthn Level 3 §7.1 | A known credential ID fails registration | `zeabur-identity-store` `passkey_credential_name`, create-once | `zeabur-identity-signin/tests/signin.rs`; `setup_link_is_single_use_and_replaceable` *(cluster)* | Met |
 | RFC 9700 §4.14.2 | Refresh rotation with reuse detection | `zeabur-identity-k8s/src/grants.rs`, `zeabur-identity-store` `classify` | `grant_rotation_is_linearizable` *(cluster: 1 of 64 rotates)* | Met |
-| Project account-recovery policy; RFC 9700 §4.14.2 (security-event revocation, MAY) | Reset deletes pending invitations, then credentials, then refresh-token families before writing a setup link, including zero-credential retries after partial failure | `zeabur-identity-k8s/src/setup.rs` | Account-recovery tests | Met |
+| Project account-recovery policy; RFC 9700 §4.14.2 (security-event revocation, MAY) | Reset deletes pending invitations, then the credentials of this `User` (each by its UID), then refresh-token families before writing a setup link, including zero-credential retries after partial failure. A credential of an earlier `User` of the same name stays. The `Event` is written before the link is stored | `zeabur-identity-k8s/src/setup.rs` | Account-recovery tests | Met |
 
 ### Account-recovery tests
 
+- `zeabur-identity-k8s/tests/links.rs`: `a_reset_removes_every_credential_of_that_user_and_no_other`, `a_reset_keeps_a_credential_made_again_meanwhile`, `a_reset_that_cannot_remove_a_credential_makes_no_link`, `a_link_whose_event_fails_is_not_stored` and `a_link_that_cannot_be_stored_can_be_issued_again` use a simulated Kubernetes HTTP API.
 - `zeabur-identity-k8s/tests/setup_reset.rs`: `reset_revokes_invitations_before_anything_else`, `reset_retries_grant_deletion_after_credentials_are_gone`, and `reset_revokes_old_grants_without_credentials` use a simulated Kubernetes HTTP API and the actual OAuth router to test recovery after partial failures.
 - `zeabur-identity-k8s/tests/kubernetes.rs`: `setup_link_is_single_use_and_replaceable` verifies on a cluster that a reset revokes only the target user's invitations.
 - `zeabur-identity-e2e/tests/e2e.rs`: `passkey_sign_in_then_kubectl_auth_whoami` verifies on a cluster that refresh tokens work before a reset and fail afterward.
