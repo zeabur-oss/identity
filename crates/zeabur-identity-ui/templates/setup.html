@@ -1,74 +1,100 @@
-{%- extends "base.html" -%}
+{%- extends "frame.html" -%}
 {%- import "ui.html" as ui -%}
 {%- import "icons.html" as icons -%}
 {%- import "ds.html" as ds -%}
-{%- import "upstream.html" as upstream -%}
 {%- import "totp.html" as totp -%}
+{%- macro tile(name) -%}
+<span class="flex size-9 shrink-0 items-center justify-center rounded-md border border-v2-border bg-v2-surface-hover text-secondary">{{ icons::icon(name, "size-4.5") }}</span>
+{%- endmacro -%}
+{#- A way to sign in as a row to choose. -#}
+{%- macro option_class() -%}
+flex w-full items-center gap-3 px-4 py-3 text-left -outline-offset-2 hover:bg-v2-surface-hover
+{%- endmacro -%}
+{%- macro option(icon_name, title, hint) -%}
+{{ tile(icon_name) }}<span class="flex min-w-0 flex-1 flex-col"><span class="text-sm leading-5 font-medium break-words text-main">{{ title }}</span> <span class="type-body text-secondary">{{ hint }}</span></span>{{ icons::icon("CaretRight", "size-4 shrink-0 text-tertiary") }}
+{%- endmacro -%}
 {%- block title %}{{ m.setup_title }}{% endblock -%}
 {%- block head %}<script type="module" src="{{ crate::assets::url("setup.js") }}"></script>{% endblock -%}
+{%- block heading %}
+<div id="setup-header">{{ ui::heading(m.setup_title, m.setup_subtitle) }}</div>
+<div id="done-header" hidden tabindex="-1">
+  {%- if client.is_some() %}{{ ui::heading(m.setup_done_title, m.setup_done_continue_body) }}
+  {%- else if apps.is_empty() %}{{ ui::heading(m.setup_done_title) }}
+  {%- else %}{{ ui::heading(m.setup_done_title, m.no_request_apps_body) }}
+  {%- endif -%}
+</div>
+{%- endblock -%}
 {%- block content %}
-{% call ui::card() %}
-  {{ ui::card_header(m.setup_title, m.setup_subtitle) }}
-  {% call ui::card_content() %}
-  <div class="flex flex-col gap-5">
-    <div id="status" role="status" aria-live="polite" class="empty:sr-only text-[0.8125rem] leading-5 text-secondary"></div>
-    <div id="error" role="alert" class="empty:sr-only text-[0.8125rem] leading-5 text-pretty text-fail-strong"></div>
-    <div id="unsupported" hidden>
-      {% call ui::alert(m.passkey_unsupported_title, "default", "Key", live = "") %}{{ m.passkey_unsupported_body }}{% endcall %}
-    </div>
-    <noscript>{% call ui::alert(m.noscript_title, "default", "Key", live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
-    <div id="new-link" hidden>{{ ui::new_link(m, setup_link_command) }}</div>
-    <div id="done" hidden tabindex="-1" class="flex flex-col gap-5 outline-none">
-      {#- First, so the codes are saved before anyone leaves the page. -#}
-      {% call totp::recovery(m) %}{% endcall %}
-      {%- if let Some(client) = client %}
-      {% call ui::alert(m.setup_done_title, "default", "Key", live = "") %}{{ m.setup_done_continue_body }}{% endcall %}
-      <a href="/login" class="{{ ds::button("default", "lg") }} w-full">{{ icons::icon("Fingerprint") }}<span class="truncate">{{ m.login_continue_to }} {{ client }}</span></a>
-      {%- else if apps.is_empty() %}
-      {% call ui::alert(m.setup_done_title, "default", "Key", live = "") %}{{ m.setup_done_body }}{% endcall %}
-      {%- else %}
-      {% call ui::alert(m.setup_done_title, "default", "Key", live = "") %}{{ m.no_request_apps_body }}{% endcall %}
-      {{ ui::app_links(apps, m) }}
-      {%- endif %}
-      <div data-slot="backup" class="flex flex-col gap-2 text-[0.8125rem] leading-5 text-pretty text-secondary">
-        <p class="text-sm leading-5 font-medium text-main">{{ m.backup_title }}</p>
-        <p>{{ m.backup_body }}</p>
-        <p>{{ m.backup_new_link }}</p>
-        {{ ui::command(invite_command) }}
-      </div>
-    </div>
-    <form id="setup" method="post" class="flex flex-col gap-5" novalidate
-          data-msg-failed="{{ m.passkey_failed }}" data-msg-cancelled="{{ m.passkey_cancelled }}"
-          data-msg-working="{{ m.working }}" data-msg-error="{{ m.generic_error }}"
-          data-msg-missing="{{ m.setup_missing_token }}">
-      <button type="submit" class="{{ ds::button("default", "lg") }} w-full">{{ icons::icon("Fingerprint") }}{{ m.setup_create }}</button>
-    </form>
-    <div id="alternatives" class="flex flex-col gap-5">
-      {{ ui::field_separator(m.upstream_or) }}
-      <div class="flex flex-col gap-3">
-        <button type="button" id="use-password" class="{{ ds::button("secondary", "lg") }} w-full">{{ icons::icon("Key") }}{{ m.setup_password_submit }}</button>
-        {{ upstream::buttons(providers, m) }}
-      </div>
-    </div>
-    <form id="setup-password" method="post" hidden class="flex flex-col gap-5" novalidate
-          data-msg-too-short="{{ m.too_short() }}">
-      {% call ui::field("new-password", m.setup_password, m.password_hint()) %}
-      <input id="new-password" name="password" type="password" minlength="{{ zeabur_identity_core::password::MIN_CHARS }}" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}" class="{{ ds::input() }}"
-             autocomplete="new-password"
-             {{- ui::field_describedby("new-password", m.password_hint()) }}>
-      {% endcall %}
-      {#- Filled by the script when the account needs a second factor. -#}
-      <div id="totp" hidden class="flex flex-col gap-4">
-        <div class="flex flex-col gap-1.5 text-[0.8125rem] leading-5 text-pretty text-secondary">
-          <p class="text-sm leading-5 font-medium text-main">{{ m.setup_totp_title }}</p>
-          <p>{{ m.setup_totp_body }}</p>
-        </div>
-        {{ totp::enrol(m, m.setup_totp_code) }}
-      </div>
-      <button type="submit" class="{{ ds::button("default", "lg") }} w-full">{{ m.setup_password_set }}</button>
-      <button type="button" id="other-ways" class="inline-flex min-h-6 items-center self-center rounded-md px-1.5 text-[0.8125rem] leading-5 text-secondary hover:text-main">{{ m.setup_other_ways }}</button>
-    </form>
+{{ ui::status() }}
+<div id="unsupported" hidden>
+  {% call ui::alert(m.passkey_unsupported_title, "default", "Key", live = "") %}{{ m.passkey_unsupported_body }}{% endcall %}
+</div>
+<noscript>{% call ui::alert(m.noscript_title, "default", "Key", live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
+<div id="new-link" hidden>{{ ui::new_link(m, setup_link_command) }}</div>
+<div id="done" hidden class="flex flex-col gap-5">
+  {#- First, so the codes are saved before anyone leaves the page. -#}
+  {% call totp::recovery(m) %}{% endcall %}
+  {%- if let Some(client) = client %}
+  <a href="/login" class="{{ ds::button("default", "lg") }} w-full">{{ icons::icon("Fingerprint") }}<span class="truncate">{{ m.login_continue_to }} {{ client }}</span></a>
+  {%- else if apps.is_empty() %}
+  <p class="text-sm leading-5 text-pretty text-main">{{ m.setup_done_body }}</p>
+  {%- else %}
+  {{ ui::app_links(apps, m) }}
+  {%- endif %}
+  <div data-slot="backup" class="flex flex-col gap-2 type-body text-pretty text-secondary">
+    <p class="text-sm leading-5 font-medium text-main">{{ m.backup_title }}</p>
+    <p>{{ m.backup_body }}</p>
+    <p>{{ m.backup_new_link }}</p>
+    {{ ui::command(invite_command) }}
   </div>
+</div>
+<form id="setup" method="post" class="flex flex-col gap-4" novalidate
+      data-msg-failed="{{ m.passkey_failed }}" data-msg-cancelled="{{ m.passkey_cancelled }}"
+      data-msg-working="{{ m.working }}" data-msg-error="{{ m.generic_error }}"
+      data-msg-missing="{{ m.setup_missing_token }}">
+  <div class="flex items-start gap-3">
+    {{ tile("Fingerprint") }}
+    <div class="flex min-w-0 flex-col gap-0.5">
+      <div class="flex flex-wrap items-center gap-2">
+        <h2 class="type-heading text-main">{{ m.passkey_unnamed }}</h2>
+        <span data-slot="badge" class="{{ ds::badge() }}">{{ m.setup_recommended }}</span>
+      </div>
+      <p class="type-body text-pretty text-secondary">{{ m.setup_passkey_hint }}</p>
+    </div>
+  </div>
+  <button type="submit" class="{{ ds::button("default", "lg") }} w-full">{{ m.setup_create }}</button>
+</form>
+<div id="alternatives" class="flex flex-col gap-5">
+  {{ ui::field_separator(m.upstream_or) }}
+  {%- if providers.is_empty() %}
+  <button type="button" id="use-password" class="{{ ds::button("secondary", "lg") }} w-full">{{ icons::icon("Password") }}{{ m.setup_password_submit }}</button>
+  {%- else %}
+  <div class="flex flex-col divide-y divide-v2-border overflow-hidden rounded-lg border border-v2-border">
+    <button type="button" id="use-password" class="{{ option_class() }}">{{ option("Password", m.password_title, m.setup_password_option) }}</button>
+    <div id="upstream" class="flex flex-col divide-y divide-v2-border">
+      {%- for p in providers %}
+      <button type="button" data-provider="{{ p.id }}" class="{{ option_class() }}">{{ option(p.icon, p.label, m.setup_provider_option) }}</button>
+      {%- endfor %}
+    </div>
+  </div>
+  {%- endif %}
+</div>
+<form id="setup-password" method="post" hidden class="flex flex-col gap-5" novalidate
+      data-msg-too-short="{{ m.too_short() }}">
+  {% call ui::field("new-password", m.setup_password, m.password_hint()) %}
+  <input id="new-password" name="password" type="password" minlength="{{ zeabur_identity_core::password::MIN_CHARS }}" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}" class="{{ ds::input() }}"
+         autocomplete="new-password"
+         {{- ui::field_describedby("new-password", m.password_hint()) }}>
   {% endcall %}
-{% endcall %}
+  {#- Filled by the script when the account needs a second factor. -#}
+  <div id="totp" hidden class="flex flex-col gap-4">
+    <div class="flex flex-col gap-1.5 type-body text-pretty text-secondary">
+      <p class="text-sm leading-5 font-medium text-main">{{ m.setup_totp_title }}</p>
+      <p>{{ m.setup_totp_body }}</p>
+    </div>
+    {{ totp::enrol(m, m.setup_totp_code) }}
+  </div>
+  <button type="submit" class="{{ ds::button("default", "lg") }} w-full">{{ m.setup_password_set }}</button>
+  <button type="button" id="other-ways" class="{{ ds::button("link", "default") }} min-h-6 self-center">{{ m.setup_other_ways }}</button>
+</form>
 {%- endblock %}

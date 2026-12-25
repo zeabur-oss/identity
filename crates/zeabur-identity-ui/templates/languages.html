@@ -1,0 +1,17 @@
+{%- import "ds.html" as ds -%}
+{%- import "icons.html" as icons -%}
+{#- The language menu. It opens under its button; in a browser without anchor positioning, in the
+    middle of the page. -#}
+{%- macro menu(m, lang, langs) -%}
+<nav aria-label="{{ m.nav_language }}" class="flex shrink-0">
+  <button type="button" popovertarget="languages" class="{{ ds::button("ghost", "sm") }} [anchor-name:--languages]">
+    {{- icons::icon("Globe") }}<span><span class="sr-only">{{ m.nav_language }} </span>{{ m.language_name }}</span>{{ icons::icon("CaretDown", "size-3.5") -}}
+  </button>
+  <ul id="languages" popover class="fixed m-auto w-40 rounded-lg border border-v2-border bg-popover p-1 text-main shadow-lg supports-[position-area:bottom]:inset-auto supports-[position-area:bottom]:mx-0 supports-[position-area:bottom]:my-1 supports-[position-area:bottom]:[position-anchor:--languages] supports-[position-area:bottom]:[position-area:bottom_span-left] supports-[position-area:bottom]:[position-try-fallbacks:flip-block]">
+    {%- for l in langs %}
+    <li><a href="?lang={{ l.tag() }}" hreflang="{{ l.tag() }}" lang="{{ l.tag() }}" data-lang-link{% if l.tag() == lang.tag() %} aria-current="true"{% endif %}
+           class="flex h-9 items-center justify-between gap-2 rounded-md px-2.5 text-sm hover:bg-v2-surface-hover">{{ l.messages().language_name }}{% if l.tag() == lang.tag() %}{{ icons::icon("Check", "size-4") }}{% endif %}</a></li>
+    {%- endfor %}
+  </ul>
+</nav>
+{%- endmacro -%}

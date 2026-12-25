@@ -1,11 +1,5 @@
-{%- extends "base.html" -%}
+{%- extends "frame.html" -%}
 {%- import "ui.html" as ui -%}
 {%- block title %}{{ title }}{% endblock -%}
-{%- block content %}
-{% call ui::card() %}
-  {{ ui::card_header(title, body) }}
-  {%- if !apps.is_empty() %}
-  {% call ui::card_content() %}{{ ui::app_links(apps, m) }}{% endcall %}
-  {%- endif %}
-{% endcall %}
-{%- endblock %}
+{%- block heading %}<div{% if apps.is_empty() %} data-alone{% endif %}>{{ ui::heading(title, body) }}</div>{% endblock -%}
+{%- block content %}{{ ui::app_links(apps, m) }}{% endblock -%}

@@ -15,6 +15,7 @@ import {
   supported,
   upstreamButtons,
 } from "./webauthn"
+import { closeHelp, wireHelp } from "./help"
 import { codeStep, entered, wireOtherAccount } from "./password"
 
 const form = document.getElementById("sign-in") as HTMLFormElement | null
@@ -30,9 +31,13 @@ function ended(): void {
   autofill?.abort()
   const view = document.getElementById("ended")
   if (!view) return
-  document.getElementById("request")?.setAttribute("hidden", "")
+  closeHelp()
+  for (const id of ["request", "request-header"])
+    document.getElementById(id)?.setAttribute("hidden", "")
   view.hidden = false
-  view.focus()
+  const header = document.getElementById("ended-header")
+  header?.removeAttribute("hidden")
+  header?.focus()
 }
 
 async function finish(credential: Credential | null): Promise<void> {
@@ -77,7 +82,7 @@ function askForCode(): void {
 /** Shows the code step, or goes back to the first step; the other ways in show only with it. */
 function secondStep(shown: boolean): void {
   codeStep(shown)
-  document.getElementById("lost-passkey")?.toggleAttribute("hidden", shown)
+  document.getElementById("help-open")?.toggleAttribute("hidden", shown)
   for (const button of document.querySelectorAll("[data-provider]"))
     button.toggleAttribute("hidden", shown)
   alternatives()
@@ -190,6 +195,7 @@ if (form) {
     { ended },
   )
   form.addEventListener("submit", signInWithPassword)
+  wireHelp()
   wireOtherAccount(() => {
     say("error", "")
     secondStep(false)

@@ -1,4 +1,4 @@
-{%- extends "base.html" -%}
+{%- extends "frame.html" -%}
 {%- import "ui.html" as ui -%}
 {%- import "icons.html" as icons -%}
 {%- import "ds.html" as ds -%}
@@ -6,55 +6,40 @@
 {%- import "password.html" as password -%}
 {%- block title %}{{ m.login_title }}{% endblock -%}
 {%- block head %}<script type="module" src="{{ crate::assets::url("login.js") }}"></script>{% endblock -%}
+{%- block heading %}
+{%- if client.is_some() %}
+<div id="request-header">{{ ui::heading(m.login_title, body) }}</div>
+{#- Shown by the script once the request has ended: signing in can then only fail. -#}
+<div id="ended-header" hidden tabindex="-1"{% if apps.is_empty() %} data-alone{% endif %}>{{ ui::heading(m.err_request_expired.title, ended) }}</div>
+{%- else %}{{ ui::heading(m.no_request_title, body) }}
+{%- endif %}
+{%- endblock -%}
 {%- block content %}
-{% call ui::card() %}
-  {{ ui::card_header(m.login_title, subtitle) }}
-  {% call ui::card_content() %}
-  <div class="flex flex-col gap-5">
-    {%- if client.is_none() %}
-    {%- if apps.is_empty() %}
-    {% call ui::alert(m.no_request_title, "default", "WarningCircle", live = "") %}{{ m.no_request_body }}{% endcall %}
-    {%- else %}
-    {% call ui::alert(m.no_request_title, "default", "WarningCircle", live = "") %}{{ m.no_request_apps_body }}{% endcall %}
-    {{ ui::app_links(apps, m) }}
-    {%- endif %}
-    <a href="{{ zeabur_identity_core::protocol::ACCOUNT_PATH }}" class="{{ ds::button("secondary", "lg") }} w-full">{{ icons::icon("Key") }}{{ m.manage_passkeys }}</a>
-    {%- else %}
-    {#- Shown by the script once the request has ended: signing in can then only fail. -#}
-    <div id="ended" hidden tabindex="-1" class="flex flex-col gap-5 outline-none">
-      {% call ui::alert(m.err_request_expired.title, "default", "WarningCircle", live = "") -%}
-      {{ m.err_request_expired.cause }}{{ m.sentence_gap }}{% if apps.is_empty() %}{{ m.err_request_expired.next }}{% else %}{{ m.no_request_apps_body }}{% endif %}
-      {%- endcall %}
-      {{ ui::app_links(apps, m) }}
+{%- if client.is_none() %}
+{{ ui::app_links(apps, m) }}
+<a href="{{ zeabur_identity_core::protocol::ACCOUNT_PATH }}" class="{{ ds::button("secondary", "lg") }} w-full">{{ icons::icon("UserCircle") }}{{ m.manage_account }}</a>
+{%- else %}
+<div id="ended" hidden>{{ ui::app_links(apps, m) }}</div>
+<div id="request" class="flex flex-col gap-5">
+  {{ ui::status() }}
+  <noscript>{% call ui::alert(m.noscript_title, "default", "Key", live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
+  <form id="sign-in" method="post" class="flex flex-col gap-5" novalidate
+        data-msg-failed="{{ m.passkey_failed }}" data-msg-cancelled="{{ m.passkey_cancelled }}"
+        data-msg-working="{{ m.working }}" data-msg-error="{{ m.generic_error }}"
+        data-msg-password-missing="{{ m.password_missing }}"
+        {%- if let Some(seconds) = expires_in %} data-expires-in="{{ seconds }}"{% endif %}>
+    {{ password::steps(m, login_hint.unwrap_or_default()) }}
+    <button type="submit" class="{{ ds::button("default", "lg") }} w-full">{{ m.login_submit }}</button>
+  </form>
+  <div id="alternatives" class="flex flex-col gap-5">
+    {{ ui::field_separator(m.upstream_or) }}
+    <div class="flex flex-col gap-3">
+      <button type="button" id="passkey" class="{{ ds::button("secondary", "lg") }} w-full">{{ icons::icon("Fingerprint") }}{{ m.login_passkey }}</button>
+      {{ upstream::buttons(providers, m) }}
     </div>
-    <div id="request" class="flex flex-col gap-5">
-    {#- Present and empty from first paint, so screen readers announce what the script writes. -#}
-    <div id="status" role="status" aria-live="polite" class="empty:sr-only text-[0.8125rem] leading-5 text-secondary"></div>
-    <div id="error" role="alert" class="empty:sr-only text-[0.8125rem] leading-5 text-pretty text-fail-strong"></div>
-    <noscript>{% call ui::alert(m.noscript_title, "default", "Key", live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
-    <form id="sign-in" method="post" class="flex flex-col gap-5" novalidate
-          data-msg-failed="{{ m.passkey_failed }}" data-msg-cancelled="{{ m.passkey_cancelled }}"
-          data-msg-working="{{ m.working }}" data-msg-error="{{ m.generic_error }}"
-          data-msg-password-missing="{{ m.password_missing }}"
-          {%- if let Some(seconds) = expires_in %} data-expires-in="{{ seconds }}"{% endif %}>
-      {{ password::steps(m, login_hint.unwrap_or_default()) }}
-      <button type="submit" class="{{ ds::button("default", "lg") }} w-full">{{ m.login_submit }}</button>
-    </form>
-    <div id="alternatives" class="flex flex-col gap-5">
-      {{ ui::field_separator(m.upstream_or) }}
-      <div class="flex flex-col gap-3">
-        <button type="button" id="passkey" class="{{ ds::button("secondary", "lg") }} w-full">{{ icons::icon("Fingerprint") }}{{ m.login_passkey }}</button>
-        {{ upstream::buttons(providers, m) }}
-      </div>
-    </div>
-    {% call ui::disclosure(m.lost_passkey_title, id = "lost-passkey", center = true) %}
-    <p>{{ m.lost_passkey_body }}</p>
-    {{ ui::command(reset_command) }}
-    <p>{{ m.lost_passkey_note }}</p>
-    {% endcall %}
-    </div>
-    {%- endif %}
   </div>
-  {% endcall %}
-{% endcall %}
+  {{ ui::help_link(m) }}
+</div>
+{%- endif %}
 {%- endblock %}
+{%- block dialogs %}{% if client.is_some() %}{{ ui::help_dialog(m, reset_command) }}{% endif %}{% endblock %}

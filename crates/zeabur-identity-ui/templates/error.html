@@ -1,22 +1,21 @@
-{%- extends "base.html" -%}
+{%- extends "frame.html" -%}
 {%- import "ui.html" as ui -%}
 {%- block title %}{{ text.title }}{% endblock -%}
+{%- block heading %}{{ ui::heading(text.title, text.cause) }}{% endblock -%}
 {%- block content %}
-{% call ui::card() %}
-  {{ ui::card_header(text.title, text.cause) }}
-  {% call ui::card_content() %}
-  <div class="flex flex-col gap-4">
-    {%- if new_link %}
-    {{ ui::new_link(m, setup_link_command) }}
-    {%- endif %}
-    {%- if !text.next.is_empty() %}
-    <p class="text-[0.8125rem] leading-5 text-pretty text-main">{{ text.next }}</p>
-    {%- endif %}
-    {%- if let Some(command) = command %}
-    {{ ui::command(command) }}
-    {%- endif %}
-    {% call ui::disclosure(m.error_detail_label) %}{{ ui::command(detail, false) }}{% endcall %}
-  </div>
-  {% endcall %}
-{% endcall %}
+{%- if new_link %}
+{{ ui::new_link(m, setup_link_command) }}
+{%- endif %}
+{%- if !text.next.is_empty() %}
+<p class="text-sm leading-5 text-pretty text-main">{{ text.next }}</p>
+{%- endif %}
+{%- if let Some(command) = command %}
+{{ ui::command(command) }}
+{%- endif %}
+{%- if !detail.is_empty() %}
+<div data-slot="detail" class="flex flex-col gap-1.5">
+  <p class="text-xs font-medium text-secondary">{{ m.error_detail_label }}</p>
+  {{ ui::command(detail, false) }}
+</div>
+{%- endif %}
 {%- endblock %}

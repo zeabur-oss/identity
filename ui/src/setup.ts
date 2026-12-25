@@ -150,9 +150,11 @@ function done(password: boolean): void {
   passwordForm?.setAttribute("hidden", "")
   alternatives?.setAttribute("hidden", "")
   if (password) document.querySelector('[data-slot="backup"]')?.setAttribute("hidden", "")
-  const view = document.getElementById("done")
-  view?.removeAttribute("hidden")
-  view?.focus()
+  document.getElementById("setup-header")?.setAttribute("hidden", "")
+  document.getElementById("done")?.removeAttribute("hidden")
+  const header = document.getElementById("done-header")
+  header?.removeAttribute("hidden")
+  header?.focus()
 }
 
 /** Shows the password form alone, or the other ways back, with the passkey only if supported. */

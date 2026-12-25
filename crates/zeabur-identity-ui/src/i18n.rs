@@ -127,7 +127,6 @@ pub struct Messages {
     pub language_name: &'static str,
     pub nav_language: &'static str,
     pub login_title: &'static str,
-    pub login_subtitle: &'static str,
     pub login_continue_to: &'static str,
     pub login_username: &'static str,
     pub login_passkey: &'static str,
@@ -142,8 +141,7 @@ pub struct Messages {
     pub setup_totp_title: &'static str,
     pub setup_totp_body: &'static str,
     pub setup_totp_qr: &'static str,
-    pub setup_totp_key_title: &'static str,
-    pub setup_totp_key_body: &'static str,
+    pub setup_totp_key: &'static str,
     pub setup_totp_code: &'static str,
     pub setup_code_failed: &'static str,
     pub recovery_title: &'static str,
@@ -181,6 +179,10 @@ pub struct Messages {
     pub setup_label: &'static str,
     pub setup_label_hint: &'static str,
     pub setup_create: &'static str,
+    pub setup_recommended: &'static str,
+    pub setup_passkey_hint: &'static str,
+    pub setup_password_option: &'static str,
+    pub setup_provider_option: &'static str,
     pub setup_done_title: &'static str,
     pub setup_done_body: &'static str,
     pub setup_done_continue_body: &'static str,
@@ -196,9 +198,14 @@ pub struct Messages {
     pub upstream_or: &'static str,
     pub upstream_linked_title: &'static str,
     pub upstream_linked_body: &'static str,
-    pub lost_passkey_title: &'static str,
-    pub lost_passkey_body: &'static str,
-    pub lost_passkey_note: &'static str,
+    pub help_title: &'static str,
+    pub help_ask_title: &'static str,
+    pub help_ask_body: &'static str,
+    pub help_reset_title: &'static str,
+    pub help_reset_body: &'static str,
+    pub copy_command: &'static str,
+    pub copied: &'static str,
+    pub close: &'static str,
     pub new_link_title: &'static str,
     pub new_link_body: &'static str,
     pub new_link_admin: &'static str,
@@ -211,19 +218,21 @@ pub struct Messages {
     /// The only way to sign in is a password or a linked account.
     pub only_way_title: &'static str,
     pub only_way_body: &'static str,
+    /// The only way to sign in is one passkey. With its label, if it has one.
+    pub only_passkey_body: fn(Option<&str>) -> String,
     pub account_title: &'static str,
     pub account_signed_out: &'static str,
     /// With the username.
     pub signed_in_as: fn(&str) -> String,
     pub sign_out: &'static str,
     pub passkeys_title: &'static str,
+    pub passkey_name: &'static str,
+    pub passkey_sync: &'static str,
+    pub passkey_added: &'static str,
+    pub passkey_last_used: &'static str,
     pub passkey_unnamed: &'static str,
     /// The name of a passkey without a label, with its creation date as a `<time>` element.
     pub passkey_unnamed_dated: fn(&str) -> String,
-    /// With a date as a `<time>` element.
-    pub passkey_added: fn(&str) -> String,
-    /// With a date as a `<time>` element.
-    pub passkey_last_used: fn(&str) -> String,
     pub passkey_synced: &'static str,
     pub passkey_device_bound: &'static str,
     pub passkey_this_device: &'static str,
@@ -231,9 +240,9 @@ pub struct Messages {
     pub save: &'static str,
     pub cancel: &'static str,
     pub remove: &'static str,
-    pub remove_title: &'static str,
+    /// With the passkey's label, if it has one.
+    pub remove_title: fn(Option<&str>) -> String,
     pub remove_body: &'static str,
-    pub last_passkey_note: &'static str,
     pub add_passkey: &'static str,
     pub passkey_exists: &'static str,
     pub last_passkey_error: &'static str,
@@ -243,34 +252,28 @@ pub struct Messages {
     pub confirm_working: &'static str,
     pub sessions_title: &'static str,
     pub sessions_note: &'static str,
+    pub session_app: &'static str,
+    pub session_method: &'static str,
+    pub session_time: &'static str,
     pub session_account: &'static str,
     pub session_this: &'static str,
-    /// With a date as a `<time>` element.
-    pub session_signed_in: fn(&str) -> String,
-    /// With the passkey's label.
-    pub session_passkey: fn(&str) -> String,
     pub sign_out_others: &'static str,
-    pub manage_passkeys: &'static str,
-    pub methods_title: &'static str,
+    pub manage_account: &'static str,
     pub methods_note: &'static str,
     pub passkeys_none: &'static str,
-    pub passkeys_one: &'static str,
-    /// With the number of passkeys, two or more.
-    pub passkeys_many: fn(usize) -> String,
     pub add: &'static str,
     pub change: &'static str,
     pub password_on: &'static str,
-    pub password_on_authenticator: &'static str,
+    pub linked_title: &'static str,
     pub linked: &'static str,
     pub not_linked: &'static str,
     pub link: &'static str,
-    /// With the number of other sessions.
-    pub sessions_others: fn(usize) -> String,
     /// With a date as a `<time>` element.
     pub linked_on: fn(&str) -> String,
     /// With the provider's name, for example GitHub.
     pub link_with: fn(&str) -> String,
-    pub unlink_title: &'static str,
+    /// With the provider's name.
+    pub unlink_title: fn(&str) -> String,
     pub unlink_body: &'static str,
     pub last_credential_error: &'static str,
     pub password_title: &'static str,
@@ -279,7 +282,6 @@ pub struct Messages {
     pub password_current: &'static str,
     pub password_new: &'static str,
     pub password_change: &'static str,
-    pub password_remove: &'static str,
     pub password_remove_title: &'static str,
     pub password_remove_body: &'static str,
     pub password_remove_authenticator: &'static str,
@@ -290,6 +292,8 @@ pub struct Messages {
     pub password_held_here: &'static str,
     pub password_exists: &'static str,
     pub authenticator_gone: &'static str,
+    pub authenticator_title: &'static str,
+    pub authenticator_hint: &'static str,
     pub password_off: &'static str,
     pub password_add: &'static str,
     pub password_add_note: &'static str,
@@ -301,12 +305,14 @@ pub struct Messages {
     pub authenticator_replaced: &'static str,
     pub authenticator_confirm: &'static str,
     pub authenticator_confirm_passkey: &'static str,
+    pub recovery_codes_title: &'static str,
+    pub recovery_codes_hint: &'static str,
     pub recovery_regenerate: &'static str,
     pub recovery_regenerate_title: &'static str,
     pub recovery_regenerate_body: &'static str,
     pub recovery_regenerated: &'static str,
     pub recovery_saved: &'static str,
-    pub passkey_sign_in_needed: &'static str,
+    pub no_passkey_note: &'static str,
     pub account_disabled: &'static str,
     pub ceremony_expired: &'static str,
     pub setup_passkey_exists: &'static str,
@@ -421,22 +427,22 @@ mod tests {
             assert!((m.continue_with)("GitHub").contains("GitHub"), "{lang:?}");
             assert!((m.open_app)("Wiki").contains("Wiki"), "{lang:?}");
             assert!((m.signed_in_as)("dana").contains("dana"), "{lang:?}");
-            assert!((m.session_passkey)("Laptop").contains("Laptop"), "{lang:?}");
+            assert!(
+                (m.only_passkey_body)(Some("Laptop")).contains("Laptop"),
+                "{lang:?}"
+            );
+            assert!(
+                (m.remove_title)(Some("Laptop")).contains("Laptop"),
+                "{lang:?}"
+            );
+            assert!((m.unlink_title)("GitHub").contains("GitHub"), "{lang:?}");
             assert!((m.link_with)("GitHub").contains("GitHub"), "{lang:?}");
-            assert!((m.passkeys_many)(7).contains('7'), "{lang:?}");
-            assert!((m.sessions_others)(7).contains('7'), "{lang:?}");
             assert!(
                 m.password_hint().contains(&MIN_CHARS.to_string()),
                 "{lang:?}"
             );
             assert!(m.too_short().contains(&MIN_CHARS.to_string()), "{lang:?}");
-            for dated in [
-                m.passkey_unnamed_dated,
-                m.passkey_added,
-                m.passkey_last_used,
-                m.session_signed_in,
-                m.linked_on,
-            ] {
+            for dated in [m.passkey_unnamed_dated, m.linked_on] {
                 assert!(
                     dated("<time>D</time>").contains("<time>D</time>"),
                     "{lang:?}"

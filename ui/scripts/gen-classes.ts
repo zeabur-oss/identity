@@ -11,13 +11,6 @@ import {
 import { badgeVariants } from "@zeabur-oss/design-system/variants/badge"
 import { buttonVariants } from "@zeabur-oss/design-system/variants/button"
 import {
-  cardContentVariants,
-  cardDescriptionVariants,
-  cardHeaderVariants,
-  cardTitleVariants,
-  cardVariants,
-} from "@zeabur-oss/design-system/variants/card"
-import {
   dialogBackdropVariants,
   dialogBodyVariants,
   dialogContentVariants,
@@ -53,30 +46,21 @@ const on = (variant: string, classes: string): string =>
     .map((name) => `${variant}:${name}`)
     .join(" ")
 
-// The sign-in card has more padding and a larger, centred heading than the design system's card.
 // A dialog is a native <dialog>, centred by the browser's margins instead of the design system's
 // translate, with the backdrop on its ::backdrop.
 const macros: Record<string, Macro> = {
   button: {
     classes: buttonVariants,
     params: {
-      variant: ["default", "secondary", "destructive", "secondary-destructive"],
-      size: ["lg", "sm"],
+      variant: ["default", "secondary", "ghost", "link", "destructive", "secondary-destructive"],
+      size: ["lg", "default", "sm", "xs", "icon-sm"],
     },
   },
   input: { classes: () => inputVariants({ size: "lg" }) },
-  card: { classes: () => cardVariants(), identity: "gap-5 py-6 shadow-xs" },
-  card_header: { classes: () => cardHeaderVariants(), identity: "gap-1 px-6 text-center sm:px-7" },
-  card_title: {
-    classes: () => cardTitleVariants(),
-    identity: "text-xl leading-7 font-semibold tracking-[-0.01em]",
-  },
-  card_description: { classes: () => cardDescriptionVariants(), identity: "text-pretty" },
-  card_content: { classes: () => cardContentVariants(), identity: "px-6 sm:px-7" },
   alert: { classes: alertVariants, params: { variant: ["default", "warn", "destructive"] } },
   alert_title: { classes: () => alertTitleVariants() },
   alert_description: { classes: () => alertDescriptionVariants() },
-  badge: { classes: () => badgeVariants({ variant: "outline" }) },
+  badge: { classes: () => badgeVariants({ variant: "secondary" }) },
   field: { classes: () => fieldVariants() },
   field_label: { classes: () => fieldLabelVariants() },
   field_description: { classes: () => fieldDescriptionVariants() },
