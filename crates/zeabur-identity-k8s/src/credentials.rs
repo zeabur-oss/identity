@@ -30,8 +30,8 @@ use zeabur_identity_core::guessing::{Count, Counts, Known};
 use zeabur_identity_store::{
     AccountEvent, CreateCredential, CredentialStore, LinkedAccount, LinkedSummary, NewExternal,
     NewPasskey, PasskeySummary, PasswordRemoval, PasswordState, PasswordWrite, Removal, Rename,
-    Saved, StoreError, StoredPasskey, StoredPassword, StoredTotp, Unlink, User,
-    password_credential_name, retry_on_conflict,
+    Saved, SetPassword, StoreError, StoredCredential, StoredPasskey, StoredPassword, StoredTotp,
+    Unlink, User, password_credential_name, retry_on_conflict,
 };
 
 use super::MANAGED_BY;
@@ -172,14 +172,33 @@ fn generation(object: &Credential) -> i64 {
     object.metadata.generation.unwrap_or(1)
 }
 
+/// The credential as a grant's last proof is compared with it.
+pub(crate) fn stored(object: &Credential) -> StoredCredential {
+    StoredCredential {
+        version: credential_version(object),
+        generation: generation(object),
+        created_at: object
+            .metadata
+            .creation_timestamp
+            .as_ref()
+            .map(|t| time(t.0.as_second())),
+    }
+}
+
+/// [`StoredCredential::version`]: the object's UID and generation. The API server raises the
+/// generation when the spec changes, and not when only the status does.
+fn credential_version(object: &Credential) -> String {
+    let uid = object.metadata.uid.as_deref().unwrap_or_default();
+    format!("{uid}/{}", generation(object))
+}
+
 /// [`StoredPassword::version`]: the object's UID, generation and `resourceVersion`.
 fn version(object: &Credential) -> String {
-    let metadata = &object.metadata;
+    let resource_version = object.metadata.resource_version.as_deref();
     format!(
-        "{}/{}/{}",
-        metadata.uid.as_deref().unwrap_or_default(),
-        generation(object),
-        metadata.resource_version.as_deref().unwrap_or_default()
+        "{}/{}",
+        credential_version(object),
+        resource_version.unwrap_or_default()
     )
 }
 
@@ -327,6 +346,7 @@ impl CredentialStore for KubeCredentialStore {
         async move {
             let object = api.get_opt(&name).await.map_err(StoreError::backend)?;
             Ok(object.and_then(|object| {
+                let version = credential_version(&object);
                 let last_used_at = object
                     .status
                     .as_ref()
@@ -336,6 +356,7 @@ impl CredentialStore for KubeCredentialStore {
                     return None;
                 };
                 Some(StoredPasskey {
+                    version,
                     user: object.spec.user,
                     record: passkey.record,
                     last_used_at,
@@ -394,6 +415,7 @@ impl CredentialStore for KubeCredentialStore {
             Ok(object
                 .filter(|o| matches!(o.spec.kind, CredentialKind::External(_)))
                 .map(|o| LinkedAccount {
+                    version: credential_version(&o),
                     user_subject: user_owner_uid(&o.metadata).map(str::to_owned),
                     user: o.spec.user,
                 }))
@@ -646,20 +668,22 @@ impl CredentialStore for KubeCredentialStore {
                     }),
                     state: state_from(&object),
                     version: version(&object),
+                    credential_version: credential_version(&object),
                 })
             }))
         }
     }
 
     /// One write: a create, or a replace of the object that was read. If it fails, the old
-    /// password still works. Two changes racing leave one; the other gets [`Saved::Conflict`].
+    /// password still works. Two changes racing leave one; the other gets
+    /// [`SetPassword::Conflict`].
     fn set_password(
         &self,
         user: &User,
         hash: &str,
         totp: Option<&StoredTotp>,
         write: PasswordWrite<'_>,
-    ) -> impl Future<Output = Result<Saved, StoreError>> + Send {
+    ) -> impl Future<Output = Result<SetPassword, StoreError>> + Send {
         let api = self.api.clone();
         let user = user.clone();
         let adding = matches!(write, PasswordWrite::Add);
@@ -694,7 +718,7 @@ impl CredentialStore for KubeCredentialStore {
             let current = api.get_opt(&name).await.map_err(StoreError::backend)?;
             let read = current.as_ref().map(version);
             if (adding && read.is_some()) || (replacing.is_some() && replacing != read) {
-                return Ok(Saved::Conflict);
+                return Ok(SetPassword::Conflict);
             }
             let owner = user_owner(&api, &user.name)
                 .await?
@@ -708,8 +732,10 @@ impl CredentialStore for KubeCredentialStore {
                     .await
                     .map_err(StoreError::backend)?
                 {
-                    CreateOutcome::Created(_) => Ok(Saved::Saved),
-                    CreateOutcome::AlreadyExists => Ok(Saved::Conflict),
+                    CreateOutcome::Created(made) => {
+                        Ok(SetPassword::Saved(credential_version(&made)))
+                    }
+                    CreateOutcome::AlreadyExists => Ok(SetPassword::Conflict),
                 };
             };
             object.metadata.uid = current.metadata.uid;
@@ -718,8 +744,8 @@ impl CredentialStore for KubeCredentialStore {
                 .await
                 .map_err(StoreError::backend)?
             {
-                ReplaceOutcome::Replaced(_) => Ok(Saved::Saved),
-                ReplaceOutcome::Conflict | ReplaceOutcome::NotFound => Ok(Saved::Conflict),
+                ReplaceOutcome::Replaced(now) => Ok(SetPassword::Saved(credential_version(&now))),
+                ReplaceOutcome::Conflict | ReplaceOutcome::NotFound => Ok(SetPassword::Conflict),
             }
         }
     }

@@ -40,14 +40,14 @@ use zeabur_identity_core::totp::{RecoveryKey, Secret};
 use zeabur_identity_oauth::authorize::Authentication;
 use zeabur_identity_oauth::endpoints::FLOW_COOKIE;
 use zeabur_identity_store::{
-    Consume, CredentialStore, Directory, PasswordRemoval, PasswordState, PasswordWrite, Saved,
-    SetupStore, StoreError, StoredPassword, StoredTotp, User, password_credential_name,
-    retry_on_conflict,
+    Consume, CredentialStore, Directory, Grant, GrantStore, PasswordRemoval, PasswordState,
+    PasswordWrite, Saved, SetPassword, SetupStore, StoreError, StoredPassword, StoredTotp, User,
+    password_credential_name, retry_on_conflict,
 };
 
 use crate::account::{
-    Account, Audit, LAST_CREDENTIAL, done, record, require_fresh, revoke_all_but, start_session,
-    with_cookie,
+    Account, Audit, LAST_CREDENTIAL, end, end_others, listed, password_done, record, require_fresh,
+    start_session, with_cookie,
 };
 use crate::audit::Record;
 use crate::device::Requester;
@@ -611,8 +611,8 @@ async fn authenticate<B: Backend>(
     let method = SignInMethod::Password(second);
     check_account(&service.oauth.directory, user, method.policy()).await?;
     let name = stored.name.clone();
-    record_success(service, user, stored, rehashed, device, second).await?;
-    Ok(method.authentication(user, name, now))
+    let version = record_success(service, user, stored, rehashed, device, second).await?;
+    Ok(method.authentication(user, name, version, now))
 }
 
 /// `POST /account/session/password`: signs in to the account page with a username and password.
@@ -646,7 +646,8 @@ pub(crate) async fn account_session<B: Backend>(
     result.unwrap_or_else(Failure::respond)
 }
 
-/// Clears this browser's count, marks the second factor used, and stores a stronger hash.
+/// Clears this browser's count, marks the second factor used, and stores a stronger hash. Returns
+/// the version of the password that this sign-in proved: the new one after a stronger hash.
 async fn record_success<B: Backend>(
     service: &SignIn<B>,
     user: &User,
@@ -654,17 +655,22 @@ async fn record_success<B: Backend>(
     rehashed: Option<String>,
     device: Option<&str>,
     second: Option<SecondFactor>,
-) -> Result<(), Failure> {
+) -> Result<String, Failure> {
+    let mut version = stored.credential_version.clone();
     // Replacing the credential starts a new state, which would let used codes work again. A user
     // with an authenticator keeps the old hash until the password is set again.
     if let Some(hash) = rehashed
         && stored.totp.is_none()
-        && let Err(error) = service
-            .credentials
-            .set_password(user, &hash, None, PasswordWrite::Replace(&stored))
-            .await
     {
-        tracing::warn!(reason = "rehash_failed", %error, "storing a stronger password hash failed");
+        let write = PasswordWrite::Replace(&stored);
+        let credentials = &service.credentials;
+        match credentials.set_password(user, &hash, None, write).await {
+            Ok(SetPassword::Saved(new)) => version = new,
+            Ok(SetPassword::Conflict) => {}
+            Err(error) => {
+                tracing::warn!(reason = "rehash_failed", %error, "storing a stronger password hash failed");
+            }
+        }
     }
     let succeed = |state: &mut PasswordState| {
         state.guesses.succeed(device);
@@ -683,7 +689,7 @@ async fn record_success<B: Backend>(
             );
         }
     }
-    Ok(())
+    Ok(version)
 }
 
 /// The second factor `code` gives, for a user with an authenticator. A missing code is asked
@@ -1013,7 +1019,7 @@ async fn set_up_with<B: Backend>(
                 .credentials
                 .set_password(owner, hash, totp, PasswordWrite::Overwrite)
                 .await?;
-            Ok::<_, StoreError>((saved == Saved::Saved).then_some(()))
+            Ok::<_, StoreError>(matches!(saved, SetPassword::Saved(_)).then_some(()))
         })
         .await
         .map_err(Problem::internal)?;
@@ -1106,9 +1112,26 @@ fn carried(totp: &StoredTotp, state: &PasswordState) -> StoredTotp {
     }
 }
 
+/// The user's sessions whose last proof is the password `name`. Read before the password changes:
+/// that ends them, and after it the store no longer shows them.
+async fn proved_with<B: Backend>(service: &SignIn<B>, user: &User, name: &str) -> Vec<Grant> {
+    let mut grants = listed(service, user).await.unwrap_or_default();
+    grants.retain(|grant| grant.verification().credential.as_deref() == Some(name));
+    grants
+}
+
+/// What a stored change means for the user's sessions.
+struct Changed {
+    /// This session ended.
+    signed_out: bool,
+    /// Some other sessions could not be ended.
+    others_left: bool,
+}
+
 /// Stores `hash` and `totp` as the signed-in user's password, over what `write` allows, then ends
 /// the user's other sessions and records `reason`. Every change on the account page that stores a
-/// password ends here.
+/// password ends here. Once the password is stored nothing fails: the caller always answers, with
+/// the new recovery codes if there are any.
 async fn save<B: Backend>(
     service: &SignIn<B>,
     account: &Account,
@@ -1117,24 +1140,48 @@ async fn save<B: Backend>(
     write: PasswordWrite<'_>,
     reason: &'static str,
     audit: &mut Audit<'_>,
-) -> Result<(), Failure> {
+) -> Result<Changed, Failure> {
     let owner = &account.user;
-    audit.credential = Some(password_credential_name(&owner.subject));
+    let name = password_credential_name(&owner.subject);
+    let current = account.token.name();
+    audit.credential = Some(name.clone());
+    let mut over = proved_with(service, owner, &name).await;
+    over.retain(|grant| grant.spec.name != current);
     let saved = service
         .credentials
         .set_password(owner, hash, totp, write)
         .await
         .map_err(Problem::internal)?;
-    if saved == Saved::Conflict {
-        let problem = match write {
-            PasswordWrite::Add => PASSWORD_EXISTS,
-            PasswordWrite::Replace(_) | PasswordWrite::Overwrite => PASSWORD_CONFLICT,
-        };
-        return Err(problem.into());
-    }
-    audit.revoked = revoke_all_but(service, owner, account.token.name()).await?;
+    let signed_out = match (saved, write) {
+        (SetPassword::Saved(version), _) => {
+            account.proved_with(&name) && !renew(service, account, &version).await
+        }
+        (SetPassword::Conflict, PasswordWrite::Add) => return Err(PASSWORD_EXISTS.into()),
+        (SetPassword::Conflict, PasswordWrite::Replace(_) | PasswordWrite::Overwrite) => {
+            return Err(PASSWORD_CONFLICT.into());
+        }
+    };
+    audit.revoked = end(service, &over).await.len();
+    let others_left = end_others(service, owner, current, audit).await;
     record(service, owner, reason, audit, service.oauth.now()).await;
-    Ok(())
+    Ok(Changed {
+        signed_out,
+        others_left,
+    })
+}
+
+/// Keeps the session that changed its own password, now at `version`. `false` if that failed: then
+/// the user signs in again with the new password.
+async fn renew<B: Backend>(service: &SignIn<B>, account: &Account, version: &str) -> bool {
+    let (token, proof) = (&account.token, account.session.verification());
+    let grants = &service.oauth.grants;
+    grants
+        .renew_proof(token.name(), &token.hash(), &proof, version)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(reason = "session_not_renewed", %error, "keeping the session after a password change failed");
+            false
+        })
 }
 
 /// The reply to a change on the account page that makes recovery codes.
@@ -1144,6 +1191,9 @@ pub(crate) struct Codes {
     /// Shown once; only their hashes are stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     recovery_codes: Option<Vec<String>>,
+    /// The change should have ended the user's other sessions, and some could not be ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    others_left: bool,
 }
 
 /// `json` of the recovery codes, with the browser's device cookie for `subject`.
@@ -1152,8 +1202,13 @@ fn codes<B: Backend>(
     headers: &HeaderMap,
     subject: &str,
     recovery_codes: Option<Vec<String>>,
+    changed: &Changed,
 ) -> Response {
-    let mut response = json(StatusCode::OK, &Codes { recovery_codes });
+    let codes = Codes {
+        recovery_codes,
+        others_left: changed.others_left,
+    };
+    let mut response = json(StatusCode::OK, &codes);
     service.passwords.remember(&mut response, headers, subject);
     response
 }
@@ -1186,7 +1241,7 @@ pub(crate) async fn change<B: Backend>(
         let totp = stored.totp.as_ref().map(|t| carried(t, &stored.state));
         let write = PasswordWrite::Replace(&stored);
         let reason = "PasswordChanged";
-        save(
+        let changed = save(
             &service,
             &account,
             &hash,
@@ -1196,7 +1251,7 @@ pub(crate) async fn change<B: Backend>(
             &mut audit,
         )
         .await?;
-        let mut response = done(false, None);
+        let mut response = password_done(changed.signed_out, changed.others_left);
         service
             .passwords
             .remember(&mut response, &headers, &owner.subject);
@@ -1275,7 +1330,7 @@ pub(crate) async fn add<B: Backend>(
         .await?;
         let write = PasswordWrite::Add;
         let reason = "PasswordAdded";
-        save(
+        let changed = save(
             &service,
             &account,
             &new.hash,
@@ -1286,7 +1341,13 @@ pub(crate) async fn add<B: Backend>(
         )
         .await?;
         let subject = &account.user.subject;
-        Ok(codes(&service, &headers, subject, new.recovery_codes))
+        Ok(codes(
+            &service,
+            &headers,
+            subject,
+            new.recovery_codes,
+            &changed,
+        ))
     }
     .await;
     let record = Record::account("account.password_added", user.as_ref(), &audit);
@@ -1413,7 +1474,7 @@ pub(crate) async fn replace_authenticator<B: Backend>(
         let (totp, shown) = service.passwords.store(subject, &secret, step)?;
         let write = PasswordWrite::Replace(&stored);
         let reason = "AuthenticatorReplaced";
-        save(
+        let changed = save(
             &service,
             &account,
             &stored.hash,
@@ -1423,7 +1484,7 @@ pub(crate) async fn replace_authenticator<B: Backend>(
             &mut audit,
         )
         .await?;
-        Ok(codes(&service, &headers, subject, Some(shown)))
+        Ok(codes(&service, &headers, subject, Some(shown), &changed))
     }
     .await;
     let record = Record::account("account.authenticator_replaced", user.as_ref(), &audit);
@@ -1458,7 +1519,7 @@ pub(crate) async fn regenerate<B: Backend>(
         };
         let write = PasswordWrite::Replace(&stored);
         let reason = "RecoveryCodesRegenerated";
-        save(
+        let changed = save(
             &service,
             &account,
             &stored.hash,
@@ -1469,7 +1530,7 @@ pub(crate) async fn regenerate<B: Backend>(
         )
         .await?;
         let subject = &account.user.subject;
-        Ok(codes(&service, &headers, subject, Some(shown)))
+        Ok(codes(&service, &headers, subject, Some(shown), &changed))
     }
     .await;
     let record = Record::account("account.recovery_codes_regenerated", user.as_ref(), &audit);
@@ -1493,9 +1554,10 @@ pub(crate) async fn remove<B: Backend>(
     let result: Result<Response, Failure> = async {
         let Body(account, request) = request?;
         audit.session = Some(account.token.name().to_owned());
-        let owner = user.insert(account.user);
+        let owner = user.insert(account.user.clone());
         let stored = check_current(&service, &headers, owner, &request.current, now).await?;
         audit.credential = Some(stored.name.clone());
+        let over = proved_with(&service, owner, &stored.name).await;
         match service
             .credentials
             .remove_password(owner, &stored)
@@ -1506,9 +1568,13 @@ pub(crate) async fn remove<B: Backend>(
             PasswordRemoval::LastCredential => return Err(LAST_CREDENTIAL.into()),
             PasswordRemoval::Conflict => return Err(PASSWORD_CONFLICT.into()),
         }
-        audit.revoked = revoke_all_but(&service, owner, account.token.name()).await?;
+        audit.revoked = end(&service, &over).await.len();
+        let others_left = end_others(&service, owner, account.token.name(), &mut audit).await;
         record(&service, owner, "PasswordRemoved", &audit, now).await;
-        Ok(done(false, None))
+        Ok(password_done(
+            account.proved_with(&stored.name),
+            others_left,
+        ))
     }
     .await;
     let record = Record::account("account.password_removed", user.as_ref(), &audit);

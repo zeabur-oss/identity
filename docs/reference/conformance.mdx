@@ -67,7 +67,7 @@ Users manage their passkeys, password and linked upstream accounts at `/account`
 - Before a user adds or removes a passkey, or links or unlinks an upstream account, the user must verify again with a passkey within the last five minutes[^reauth].
 - Changing or removing a password needs the current password. Wrong attempts share the limits of sign-in. After a change or removal, the user's other sessions end.
 - The last way to sign in can never be removed, even when several removals run at the same time.
-- Removing a passkey revokes the sessions and grants that it signed in.
+- A session is valid only while the credential of its latest authentication exists, unchanged. Removing a passkey or a linked account, or changing or removing a password, ends the sessions that it signed in.
 - Every change leaves an audit log line and an `Event` on the `User`. They record the actor, the credential, the device model, the IP address and the browser.
 - The account page publishes `/.well-known/passkey-endpoints`, so browsers and password managers can find the enrol and manage pages[^passkey-endpoints].
 

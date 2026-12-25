@@ -590,6 +590,7 @@ async fn exchange_code<D: Directory, G: GrantStore, C: Clock>(
         auth_time: claims.auth_time,
         amr: claims.amr,
         credential: claims.credential,
+        credential_version: claims.credential_version,
         user_verified: claims.user_verified,
         device_bound: claims.device_bound,
     };
@@ -613,7 +614,9 @@ struct Approved {
 }
 
 /// Creates the `Grant` for `approved` and issues its tokens, after checking that the user still
-/// exists with the same UID, is enabled, and may sign in this way. `event` names the audit event.
+/// exists with the same UID, is enabled, and may sign in this way. The store creates no `Grant` if
+/// the credential the user signed in with was removed or changed since. `event` names the audit
+/// event.
 async fn redeem<D: Directory, G: GrantStore, C: Clock>(
     server: &AuthorizationServer<D, G, C>,
     client: &Client,
@@ -650,6 +653,7 @@ async fn redeem<D: Directory, G: GrantStore, C: Clock>(
         initial_hash: refresh_token.hash(),
         subject: Some(user.subject.clone()),
         credential: auth.credential,
+        credential_version: auth.credential_version,
         user_verified: auth.user_verified,
         device_bound: auth.device_bound,
     };
@@ -661,6 +665,19 @@ async fn redeem<D: Directory, G: GrantStore, C: Clock>(
         .map_err(store_error)?
     {
         CreateGrant::Created => {}
+        // What the user signed in with was removed or changed since.
+        CreateGrant::CredentialChanged => {
+            tracing::warn!(
+                target: "zeabur_identity::audit",
+                event,
+                outcome = "failure",
+                reason = "credential_changed",
+                user = %user.name,
+                client = %client.id,
+                "the credential of this sign-in was removed or changed"
+            );
+            return Err(INVALID_GRANT);
+        }
         // Another process redeemed the same code first.
         CreateGrant::AlreadyExists => {
             tracing::warn!(

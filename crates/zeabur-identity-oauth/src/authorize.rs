@@ -355,6 +355,9 @@ pub struct Authentication {
     pub amr: Vec<String>,
     /// `Credential` object name used, so removing it revokes what this sign-in issued.
     pub credential: Option<String>,
+    /// That credential's `<uid>/<generation>` as it was checked. The grant is valid only while
+    /// the credential is still that one.
+    pub credential_version: Option<String>,
     /// Whether the authenticator verified the user (WebAuthn UV).
     pub user_verified: bool,
     /// Whether the user signed in with a passkey whose authenticator reported BE unset.

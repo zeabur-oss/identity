@@ -41,6 +41,8 @@ mod tests {
 
     struct Backend {
         credentials: bool,
+        /// Reading a credential by name fails.
+        unreadable: bool,
         invitations: bool,
         grant: Option<Grant>,
         /// The collection whose next deletion fails once.
@@ -98,7 +100,7 @@ mod tests {
     }
 
     fn old_credential() -> Credential {
-        Credential::new(
+        let mut object = Credential::new(
             "old",
             CredentialSpec {
                 user: "alice".into(),
@@ -110,7 +112,10 @@ mod tests {
                     label: None,
                 }),
             },
-        )
+        );
+        object.metadata.uid = Some("uid-old".into());
+        object.metadata.generation = Some(1);
+        object
     }
 
     async fn kubernetes(
@@ -155,6 +160,11 @@ mod tests {
                 }
                 ok(&status_body(Status::success()))
             }
+            (Method::GET, "old") if state.unreadable => {
+                status(StatusCode::INTERNAL_SERVER_ERROR, "InternalError")
+            }
+            (Method::GET, "old") if state.credentials => ok(&old_credential()),
+            (Method::GET, "old") => status(StatusCode::NOT_FOUND, "NotFound"),
             (Method::GET, "zeabur-identity-setup") => ok(&state.secret),
             (Method::PUT, "zeabur-identity-setup") => {
                 state.secret_writes += 1;
@@ -246,7 +256,10 @@ mod tests {
             issuer,
             lifetimes: Lifetimes::DEFAULT,
             directory,
-            grants: KubeGrantStore::new(Api::namespaced(client, "test")),
+            grants: KubeGrantStore::new(
+                Api::namespaced(client.clone(), "test"),
+                Api::namespaced(client, "test"),
+            ),
             clock: SystemClock,
             keys: keys.subscribe(),
             sealer: Sealer::ephemeral().unwrap(),
@@ -271,7 +284,8 @@ mod tests {
                 initial_idle_expires_at: secs + 3600,
                 initial_hash,
                 subject: Some("uid-alice".into()),
-                credential: None,
+                credential: Some("old".into()),
+                credential_version: Some("uid-old/1".into()),
                 user_verified: false,
                 device_bound: false,
             },
@@ -280,7 +294,19 @@ mod tests {
         grant
     }
 
-    async fn reset_case(credentials: bool, fail: Option<&'static str>) {
+    struct Case {
+        now: zeabur_identity_core::clock::UnixTime,
+        token: RefreshToken,
+        original_secret: Secret,
+        state: Arc<Mutex<Backend>>,
+        task: tokio::task::JoinHandle<()>,
+        client: kube::Client,
+        issuer: BaseUrl,
+        app: Router,
+    }
+
+    /// A signed-in user on the token endpoint, over the simulated API.
+    async fn case(credentials: bool, fail: Option<&'static str>) -> Case {
         let now = SystemClock.now();
         let name = format!("g-{}", "a".repeat(64));
         let token = RefreshToken::generate(&name).unwrap();
@@ -299,6 +325,7 @@ mod tests {
         let grant = stored_grant(&name, now.as_secs(), token.hash());
         let state = Arc::new(Mutex::new(Backend {
             credentials,
+            unreadable: false,
             invitations: true,
             fail,
             deletes: Vec::new(),
@@ -318,9 +345,38 @@ mod tests {
         .unwrap();
         let issuer = BaseUrl::parse("issuer", "https://login.example.com").unwrap();
         let app = oauth_app(client.clone(), issuer.clone()).await;
+        Case {
+            now,
+            token,
+            original_secret,
+            state,
+            task,
+            client,
+            issuer,
+            app,
+        }
+    }
+
+    async fn reset_case(credentials: bool, fail: Option<&'static str>) {
+        let Case {
+            now,
+            token,
+            original_secret,
+            state,
+            task,
+            client,
+            issuer,
+            app,
+        } = case(credentials, fail).await;
         let (status, body) = refresh(&app, &token.encode()).await;
-        assert_eq!(status, StatusCode::OK, "{body:?}");
-        let current = body.refresh_token.as_deref().unwrap();
+        // Without its credential the session is over before the reset, which still deletes it.
+        let current = if credentials {
+            assert_eq!(status, StatusCode::OK, "{body:?}");
+            body.refresh_token.unwrap()
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+            token.encode()
+        };
         if let Some(failing) = fail {
             assert!(
                 issue_setup_link(
@@ -359,7 +415,7 @@ mod tests {
             link.url
                 .starts_with("https://login.example.com/setup#token=")
         );
-        let (status, body) = refresh(&app, current).await;
+        let (status, body) = refresh(&app, &current).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body.error.as_deref(), Some("invalid_grant"));
         let backend = state.lock().await;
@@ -389,5 +445,37 @@ mod tests {
     #[tokio::test]
     async fn reset_revokes_invitations_before_anything_else() {
         reset_case(true, Some("invitations")).await;
+    }
+
+    #[tokio::test]
+    async fn a_refresh_while_the_credential_cannot_be_read_can_be_tried_again() {
+        let case = case(true, None).await;
+        let before = case
+            .state
+            .lock()
+            .await
+            .grant
+            .as_ref()
+            .unwrap()
+            .status
+            .clone();
+        case.state.lock().await.unreadable = true;
+        let (status, body) = refresh(&case.app, &case.token.encode()).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body.error.as_deref(), Some("server_error"));
+        let after = case
+            .state
+            .lock()
+            .await
+            .grant
+            .as_ref()
+            .unwrap()
+            .status
+            .clone();
+        assert_eq!(after, before);
+        case.state.lock().await.unreadable = false;
+        let (status, _) = refresh(&case.app, &case.token.encode()).await;
+        assert_eq!(status, StatusCode::OK);
+        case.task.abort();
     }
 }

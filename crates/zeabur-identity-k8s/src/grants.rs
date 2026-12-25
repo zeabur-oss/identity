@@ -3,21 +3,27 @@
 //! Creating a family is one write (the first token's hash is in `spec`); each rotation is one
 //! compare-and-swap on `status`. A rotation that loses a race re-reads the object and is
 //! classified again, so a concurrent reuse of the same token is reported as a replay.
+//!
+//! Every read of a family also reads the `Credential` of its last proof, and a family whose proof
+//! no longer holds is not there ([`Grant::proof_holds`]). So removing or changing a credential
+//! ends its sessions with that one write.
 
 use std::collections::BTreeMap;
 use std::future::Future;
 
 use kube::ResourceExt as _;
 use kube::api::{Api, DeleteParams, ListParams, ObjectMeta};
+use zeabur_identity_api::credential::Credential;
 use zeabur_identity_api::grant::{Grant as GrantObject, GrantReauth, GrantSpec, GrantStatus};
 use zeabur_identity_api::{CLIENT_LABEL, EXPIRES_AT_ANNOTATION, EXPIRY_BUCKET_LABEL, USER_LABEL};
 use zeabur_identity_core::clock::UnixTime;
 use zeabur_identity_core::crypto::ct_eq;
 use zeabur_identity_store::{
-    Classification, CreateGrant, Grant, GrantStore, NewGrant, Rotation, StoreError, User,
-    Verification, classify, retry_on_conflict, rotated,
+    Classification, CreateGrant, Grant, GrantStore, NewGrant, Rotation, StoreError,
+    StoredCredential, User, Verification, classify, retry_on_conflict, rotated,
 };
 
+use super::credentials::stored;
 use super::objects::{
     CreateOutcome, ReplaceOutcome, create_once, list_all, replace_status_if_unchanged, status_code,
 };
@@ -27,6 +33,7 @@ use super::users::{owned_by_another, user_owner};
 #[derive(Clone)]
 pub struct KubeGrantStore {
     api: Api<GrantObject>,
+    credentials: Api<Credential>,
 }
 
 impl std::fmt::Debug for KubeGrantStore {
@@ -36,10 +43,55 @@ impl std::fmt::Debug for KubeGrantStore {
 }
 
 impl KubeGrantStore {
-    /// Uses the given (namespaced) API.
+    /// Uses the given (namespaced) APIs.
     #[must_use]
-    pub const fn new(api: Api<GrantObject>) -> Self {
-        Self { api }
+    pub const fn new(api: Api<GrantObject>, credentials: Api<Credential>) -> Self {
+        Self { api, credentials }
+    }
+
+    /// The family `name`, if its last proof holds. Every method that reads one family starts here.
+    async fn read(&self, name: &str) -> Result<Option<(GrantObject, Grant)>, StoreError> {
+        let Some(object) = self.api.get_opt(name).await.map_err(StoreError::backend)? else {
+            return Ok(None);
+        };
+        let grant = from_object(&object);
+        let holds = self.proof_holds(&grant, created_at(&object)).await?;
+        Ok(holds.then_some((object, grant)))
+    }
+
+    async fn proof_holds(
+        &self,
+        grant: &Grant,
+        created_at: Option<UnixTime>,
+    ) -> Result<bool, StoreError> {
+        let Some(name) = grant.verification().credential else {
+            return Ok(grant.proof_holds(created_at, None));
+        };
+        let credential = self
+            .credentials
+            .get_opt(&name)
+            .await
+            .map_err(StoreError::backend)?;
+        Ok(grant.proof_holds(created_at, credential.as_ref().map(stored).as_ref()))
+    }
+
+    /// Writes `verification` as the latest authentication of `object`, if nothing changed it.
+    async fn write_reauth(
+        &self,
+        mut object: GrantObject,
+        mut grant: Grant,
+        verification: Verification,
+    ) -> Result<Option<bool>, StoreError> {
+        grant.reauth = Some(verification);
+        object.status = Some(status(&grant));
+        match replace_status_if_unchanged(&self.api, &object)
+            .await
+            .map_err(StoreError::backend)?
+        {
+            ReplaceOutcome::Replaced(_) => Ok(Some(true)),
+            ReplaceOutcome::NotFound => Ok(Some(false)),
+            ReplaceOutcome::Conflict => Ok(None),
+        }
     }
 }
 
@@ -49,6 +101,11 @@ fn secs(time: UnixTime) -> i64 {
 
 fn time(secs: i64) -> UnixTime {
     UnixTime::from_secs(u64::try_from(secs).unwrap_or(0))
+}
+
+fn created_at(object: &GrantObject) -> Option<UnixTime> {
+    let created = object.metadata.creation_timestamp.as_ref();
+    created.map(|t| time(t.0.as_second()))
 }
 
 fn to_object(grant: &NewGrant, idle_expires_at: UnixTime) -> GrantObject {
@@ -84,6 +141,7 @@ fn to_object(grant: &NewGrant, idle_expires_at: UnixTime) -> GrantObject {
             initial_hash: grant.initial_hash.clone(),
             subject: grant.subject.clone(),
             credential: grant.credential.clone(),
+            credential_version: grant.credential_version.clone(),
             user_verified: grant.user_verified,
             device_bound: grant.device_bound,
         },
@@ -100,6 +158,7 @@ fn status(grant: &Grant) -> GrantStatus {
         reauth: grant.reauth.as_ref().map(|reauth| GrantReauth {
             auth_time: secs(reauth.at),
             credential: reauth.credential.clone(),
+            credential_version: reauth.credential_version.clone(),
             user_verified: reauth.user_verified,
         }),
     }
@@ -119,6 +178,7 @@ fn from_object(object: &GrantObject) -> Grant {
         initial_hash: spec.initial_hash.clone(),
         subject: spec.subject.clone(),
         credential: spec.credential.clone(),
+        credential_version: spec.credential_version.clone(),
         user_verified: spec.user_verified,
         device_bound: spec.device_bound,
     };
@@ -140,6 +200,7 @@ fn from_object(object: &GrantObject) -> Grant {
             reauth: status.reauth.as_ref().map(|reauth| Verification {
                 at: time(reauth.auth_time),
                 credential: reauth.credential.clone(),
+                credential_version: reauth.credential_version.clone(),
                 user_verified: reauth.user_verified,
             }),
         },
@@ -152,9 +213,12 @@ impl GrantStore for KubeGrantStore {
         grant: &NewGrant,
         idle_expires_at: UnixTime,
     ) -> impl Future<Output = Result<CreateGrant, StoreError>> + Send {
-        let api = self.api.clone();
+        let (store, api) = (self.clone(), self.api.clone());
         let mut object = to_object(grant, idle_expires_at);
         async move {
+            if !store.proof_holds(&from_object(&object), None).await? {
+                return Ok(CreateGrant::CredentialChanged);
+            }
             object.metadata.owner_references = user_owner(&api, &object.spec.user)
                 .await?
                 .map(|owner| vec![owner]);
@@ -168,17 +232,8 @@ impl GrantStore for KubeGrantStore {
         }
     }
 
-    fn get(&self, name: &str) -> impl Future<Output = Result<Option<Grant>, StoreError>> + Send {
-        let api = self.api.clone();
-        let name = name.to_owned();
-        async move {
-            Ok(api
-                .get_opt(&name)
-                .await
-                .map_err(StoreError::backend)?
-                .as_ref()
-                .map(from_object))
-        }
+    async fn get(&self, name: &str) -> Result<Option<Grant>, StoreError> {
+        Ok(self.read(name).await?.map(|(_, grant)| grant))
     }
 
     fn rotate(
@@ -189,19 +244,18 @@ impl GrantStore for KubeGrantStore {
         now: UnixTime,
         idle_expires_at: UnixTime,
     ) -> impl Future<Output = Result<Rotation, StoreError>> + Send {
-        let api = self.api.clone();
+        let store = self.clone();
         let (name, presented, next) = (
             name.to_owned(),
             presented_hash.to_owned(),
             next_hash.to_owned(),
         );
         async move {
-            let (api, name, presented, next) = (&api, &name, &presented, &next);
+            let (store, name, presented, next) = (&store, &name, &presented, &next);
             retry_on_conflict(|| async move {
-                let Some(mut object) = api.get_opt(name).await.map_err(StoreError::backend)? else {
+                let Some((mut object, current)) = store.read(name).await? else {
                     return Ok(Some(Rotation::NotFound));
                 };
-                let current = from_object(&object);
                 match classify(&current, presented, now) {
                     Classification::Expired => return Ok(Some(Rotation::Expired)),
                     Classification::Previous => return Ok(Some(Rotation::Replay)),
@@ -210,7 +264,7 @@ impl GrantStore for KubeGrantStore {
                 }
                 let after = rotated(&current, next, idle_expires_at);
                 object.status = Some(status(&after));
-                match replace_status_if_unchanged(api, &object)
+                match replace_status_if_unchanged(&store.api, &object)
                     .await
                     .map_err(StoreError::backend)?
                 {
@@ -250,28 +304,43 @@ impl GrantStore for KubeGrantStore {
         {
             return Ok(None);
         }
-        let object = self.api.get_opt(name).await.map_err(StoreError::backend)?;
-        Ok(object
-            .as_ref()
-            .filter(|o| {
-                o.labels().get(USER_LABEL) == Some(&user.name)
-                    && !owned_by_another(&o.metadata, &user.subject)
+        Ok(self
+            .read(name)
+            .await?
+            .filter(|(object, _)| {
+                object.labels().get(USER_LABEL) == Some(&user.name)
+                    && !owned_by_another(&object.metadata, &user.subject)
             })
-            .map(from_object)
+            .map(|(_, grant)| grant)
             .filter(|grant| grant.spec.name == name && grant.belongs_to(user)))
     }
 
+    /// Two lists: the user's families and the user's credentials, both by label.
     fn list(&self, user: &User) -> impl Future<Output = Result<Vec<Grant>, StoreError>> + Send {
-        let api = self.api.clone();
+        let (api, credentials) = (self.api.clone(), self.credentials.clone());
         let user = user.clone();
         async move {
             let params = ListParams::default().labels(&format!("{USER_LABEL}={}", user.name));
-            let objects = list_all(&api, params).await.map_err(StoreError::backend)?;
+            let objects = list_all(&api, params.clone())
+                .await
+                .map_err(StoreError::backend)?;
+            // Read after the families, so a credential that was removed in between is gone.
+            let credentials: BTreeMap<String, StoredCredential> = list_all(&credentials, params)
+                .await
+                .map_err(StoreError::backend)?
+                .iter()
+                .map(|credential| (credential.name_any(), stored(credential)))
+                .collect();
             let mut grants: Vec<Grant> = objects
                 .iter()
                 .filter(|object| !owned_by_another(&object.metadata, &user.subject))
-                .map(from_object)
-                .filter(|grant| grant.belongs_to(&user))
+                .map(|object| (created_at(object), from_object(object)))
+                .filter(|(created_at, grant)| {
+                    let proof = grant.verification().credential;
+                    let credential = proof.and_then(|name| credentials.get(&name));
+                    grant.belongs_to(&user) && grant.proof_holds(*created_at, credential)
+                })
+                .map(|(_, grant)| grant)
                 .collect();
             grants.sort_by(|a, b| a.spec.name.cmp(&b.spec.name));
             Ok(grants)
@@ -284,33 +353,57 @@ impl GrantStore for KubeGrantStore {
         current_hash: &str,
         verification: &Verification,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send {
-        let api = self.api.clone();
+        let store = self.clone();
         let (name, current_hash, verification) = (
             name.to_owned(),
             current_hash.to_owned(),
             verification.clone(),
         );
         async move {
-            let (api, name, current_hash, verification) =
-                (&api, &name, &current_hash, &verification);
+            let (store, name, current_hash, verification) =
+                (&store, &name, &current_hash, &verification);
             retry_on_conflict(|| async move {
-                let Some(mut object) = api.get_opt(name).await.map_err(StoreError::backend)? else {
+                let Some((object, grant)) = store.read(name).await? else {
                     return Ok(Some(false));
                 };
-                let mut grant = from_object(&object);
                 if !ct_eq(grant.current_hash.as_bytes(), current_hash.as_bytes()) {
                     return Ok(Some(false));
                 }
-                grant.reauth = Some(verification.clone());
-                object.status = Some(status(&grant));
-                match replace_status_if_unchanged(api, &object)
-                    .await
-                    .map_err(StoreError::backend)?
+                let verification = verification.clone();
+                store.write_reauth(object, grant, verification).await
+            })
+            .await
+        }
+    }
+
+    fn renew_proof(
+        &self,
+        name: &str,
+        current_hash: &str,
+        proof: &Verification,
+        version: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let store = self.clone();
+        let (name, current_hash, proof) = (name.to_owned(), current_hash.to_owned(), proof.clone());
+        let renewed = Verification {
+            credential_version: Some(version.to_owned()),
+            ..proof.clone()
+        };
+        async move {
+            let (store, name, current_hash, proof, renewed) =
+                (&store, &name, &current_hash, &proof, &renewed);
+            retry_on_conflict(|| async move {
+                let object = store.api.get_opt(name).await.map_err(StoreError::backend)?;
+                let Some(object) = object else {
+                    return Ok(Some(false));
+                };
+                let grant = from_object(&object);
+                if grant.verification() != *proof
+                    || !ct_eq(grant.current_hash.as_bytes(), current_hash.as_bytes())
                 {
-                    ReplaceOutcome::Replaced(_) => Ok(Some(true)),
-                    ReplaceOutcome::NotFound => Ok(Some(false)),
-                    ReplaceOutcome::Conflict => Ok(None),
+                    return Ok(Some(false));
                 }
+                store.write_reauth(object, grant, renewed.clone()).await
             })
             .await
         }

@@ -165,6 +165,7 @@ pub(super) const MESSAGES: Messages = Messages {
     password_remove_body: "You won’t be able to sign in with it, and you’re signed out everywhere else.",
     password_remove_authenticator: "Your authenticator app and recovery codes stop working too.",
     password_changed: "Password changed. You’re signed out everywhere else.",
+    others_left: "Your change was saved, but some other apps are still signed in.",
     password_removed: "Password removed. You’re signed out everywhere else.",
     password_wrong: "That’s not your current password.",
     password_conflict: "Your password changed in the meantime. Try again.",

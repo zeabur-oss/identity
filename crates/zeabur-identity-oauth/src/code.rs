@@ -50,6 +50,9 @@ pub struct CodeClaims {
     /// `Credential` object name used.
     #[serde(default)]
     pub credential: Option<String>,
+    /// That credential's version (see [`Authentication::credential_version`]).
+    #[serde(default)]
+    pub credential_version: Option<String>,
     /// Whether the authenticator verified the user.
     #[serde(default)]
     pub user_verified: bool,
@@ -79,6 +82,7 @@ pub fn issue(
         auth_time: authentication.auth_time,
         amr: authentication.amr,
         credential: authentication.credential,
+        credential_version: authentication.credential_version,
         user_verified: authentication.user_verified,
         device_bound: authentication.device_bound,
         expires_at,
@@ -132,7 +136,8 @@ mod tests {
             subject: "uid-alice".into(),
             auth_time: UnixTime::from_secs(5),
             amr: vec!["hwk".into()],
-            credential: None,
+            credential: Some("c-1".into()),
+            credential_version: Some("uid/1".into()),
             user_verified: true,
             device_bound: false,
         };

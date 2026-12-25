@@ -22,7 +22,12 @@ import {
 import { wireHelp } from "./help"
 import { codeStep, entered, longEnough, wireOtherAccount } from "./password"
 import { showEnrolment, showRecovery, totpAnswer } from "./totp"
-import type { AccountRecoveryCodes, PasswordSetupOptions, TotpEnrolment } from "./contract"
+import type {
+  AccountChanged,
+  AccountRecoveryCodes,
+  PasswordSetupOptions,
+  TotpEnrolment,
+} from "./contract"
 
 const root = document.getElementById("account")
 const text = messages(root)
@@ -66,6 +71,7 @@ function showNotice(): void {
 const done: Record<string, string> = {
   "#notice=linked": "msgLinked",
   "#notice=password-changed": "msgPasswordChanged",
+  "#notice=others-left": "msgOthersLeft",
   "#notice=password-removed": "msgPasswordRemoved",
   "#notice=password-added": "msgPasswordAdded",
   "#notice=authenticator-replaced": "msgAuthenticatorReplaced",
@@ -232,10 +238,16 @@ function link(button: HTMLElement): void {
   })
 }
 
+/** Has the next load show `notice`, or that some other sessions are left if `reply` says so. */
+function announce(reply: Reply, notice: string): void {
+  const left = (reply.body as AccountChanged | AccountRecoveryCodes).others_left
+  window.location.hash = `notice=${left ? "others-left" : notice}`
+}
+
 /** Sends a password change or removal; on success, the reload shows `notice`. */
 async function password(send: () => Promise<Reply>, notice: string): Promise<Reply> {
   const reply = await send()
-  if (reply.ok) window.location.hash = `notice=${notice}`
+  if (reply.ok) announce(reply, notice)
   return reply
 }
 
@@ -245,7 +257,7 @@ async function password(send: () => Promise<Reply>, notice: string): Promise<Rep
  */
 function keepCodes(reply: Reply, notice: string, place: Place): Reply | null {
   if (!reply.ok) return reply
-  window.location.hash = `notice=${notice}`
+  announce(reply, notice)
   const codes = (reply.body as AccountRecoveryCodes).recovery_codes
   if (!codes) return reply
   write(place.status, "")

@@ -62,11 +62,13 @@ impl SignInMethod {
         }
     }
 
-    /// `user` signed in this way at `now` with the `Credential` named `credential`.
+    /// `user` signed in this way at `now` with the `Credential` named `credential`, which was
+    /// `version` when it was checked.
     pub(crate) fn authentication(
         self,
         user: &User,
         credential: String,
+        version: String,
         now: UnixTime,
     ) -> Authentication {
         let (user_verified, device_bound) = match self {
@@ -79,6 +81,7 @@ impl SignInMethod {
             auth_time: now,
             amr: self.amr().iter().map(|m| (*m).to_owned()).collect(),
             credential: Some(credential),
+            credential_version: Some(version),
             user_verified,
             device_bound,
         }

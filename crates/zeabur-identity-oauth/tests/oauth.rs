@@ -36,8 +36,9 @@ mod tests {
     use zeabur_identity_oauth::endpoints::{FLOW_COOKIE, complete_authorization, router};
     use zeabur_identity_oauth::{AuthorizationServer, Lifetimes, OneTimeIds};
     use zeabur_identity_store::{
-        Client, CreateGrant, Directory as _, Grant, GrantStore, MemoryDirectory, MemoryGrantStore,
-        NewGrant, Rotation, StoreError, User, Verification,
+        Client, CreateGrant, CredentialStore as _, Directory as _, Grant, GrantStore,
+        MemoryCredentialStore, MemoryDirectory, MemoryGrantStore, NewGrant, NewPasskey, Rotation,
+        StoreError, User, Verification,
     };
     use zeabur_identity_test_support::logging::{Capture, Record};
 
@@ -63,10 +64,40 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
+    /// The passkey every test signs in with.
+    const CREDENTIAL: &str = "c-1";
+
     struct TestGrantStore {
+        credentials: MemoryCredentialStore,
         memory: MemoryGrantStore,
         fail_revoke: AtomicBool,
+    }
+
+    impl TestGrantStore {
+        async fn with_passkey() -> Self {
+            let credentials = MemoryCredentialStore::default();
+            let passkey = NewPasskey {
+                name: CREDENTIAL.into(),
+                user: "alice".into(),
+                credential_id: "YWJj".into(),
+                record: "{}".into(),
+                label: None,
+                aaguid: None,
+                backup_eligible: false,
+                created_at: UnixTime::from_secs(START),
+            };
+            credentials.create(&passkey).await.unwrap();
+            Self {
+                memory: MemoryGrantStore::new(credentials.clone()),
+                credentials,
+                fail_revoke: AtomicBool::new(false),
+            }
+        }
+    }
+
+    fn passkey_version(h: &Harness) -> Option<String> {
+        let passkey = h.server.grants.credentials.stored(CREDENTIAL);
+        passkey.map(|passkey| passkey.version)
     }
 
     impl GrantStore for TestGrantStore {
@@ -113,6 +144,18 @@ mod tests {
         ) -> Result<bool, StoreError> {
             self.memory
                 .reauthenticate(name, current_hash, verification)
+                .await
+        }
+
+        async fn renew_proof(
+            &self,
+            name: &str,
+            current_hash: &str,
+            proof: &Verification,
+            version: &str,
+        ) -> Result<bool, StoreError> {
+            self.memory
+                .renew_proof(name, current_hash, proof, version)
                 .await
         }
     }
@@ -187,7 +230,7 @@ mod tests {
             issuer: BaseUrl::parse("issuer", ISSUER).unwrap(),
             lifetimes,
             directory,
-            grants: TestGrantStore::default(),
+            grants: TestGrantStore::with_passkey().await,
             clock: clock.clone(),
             keys,
             sealer: Sealer::ephemeral().unwrap(),
@@ -408,7 +451,8 @@ mod tests {
             subject: format!("uid-{user}"),
             auth_time: h.clock.now(),
             amr: amr.iter().map(|m| (*m).to_owned()).collect(),
-            credential: None,
+            credential: Some(CREDENTIAL.into()),
+            credential_version: passkey_version(h),
             user_verified: false,
             device_bound,
         };
@@ -534,7 +578,8 @@ mod tests {
             subject: "uid-alice".into(),
             auth_time: h.clock.now(),
             amr: vec!["hwk".into(), "user".into()],
-            credential: None,
+            credential: Some(CREDENTIAL.into()),
+            credential_version: passkey_version(&h),
             user_verified: false,
             device_bound: false,
         };
@@ -1107,7 +1152,8 @@ mod tests {
             subject: "uid-alice".into(),
             auth_time: h.clock.now(),
             amr: vec![],
-            credential: None,
+            credential: Some(CREDENTIAL.into()),
+            credential_version: passkey_version(&h),
             user_verified: false,
             device_bound: false,
         };
@@ -1171,7 +1217,8 @@ mod tests {
             subject: "uid-alice".into(),
             auth_time: h.clock.now(),
             amr: vec![],
-            credential: None,
+            credential: Some(CREDENTIAL.into()),
+            credential_version: passkey_version(&h),
             user_verified: false,
             device_bound: false,
         };
@@ -2156,7 +2203,8 @@ mod tests {
             subject: format!("uid-{user}"),
             auth_time: h.clock.now(),
             amr: amr.iter().map(|m| (*m).to_owned()).collect(),
-            credential: None,
+            credential: Some(CREDENTIAL.into()),
+            credential_version: passkey_version(h),
             user_verified: true,
             device_bound: false,
         }
@@ -2531,5 +2579,24 @@ mod tests {
         )
         .await;
         assert_eq!(reply.error(), "invalid_request");
+    }
+
+    #[tokio::test]
+    async fn a_removed_credential_ends_the_code_and_the_session() {
+        let h = harness().await;
+        let issued = exchange(&h, &sign_in(&h, "alice", &kubectl_authorize(&[])).await)
+            .await
+            .tokens();
+        let code = sign_in(&h, "alice", &kubectl_authorize(&[])).await;
+        let stored = h.server.grants.memory.stored();
+        h.server.grants.credentials.delete(CREDENTIAL);
+        for reply in [
+            exchange(&h, &code).await,
+            refresh(&h, issued.refresh_token.as_deref().unwrap()).await,
+        ] {
+            assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+            assert_eq!(reply.error(), "invalid_grant");
+        }
+        assert_eq!(h.server.grants.memory.stored(), stored);
     }
 }

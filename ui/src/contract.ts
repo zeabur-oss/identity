@@ -11,6 +11,8 @@ export type Accepted = {
 export type AccountChanged = {
   /** The session viewing the page was signed out by this change. */
   signed_out: boolean
+  /** The change should have ended the user's other sessions, and some could not be ended. */
+  others_left?: boolean
   accepted?: Accepted
 }
 
@@ -18,6 +20,8 @@ export type AccountChanged = {
 export type AccountRecoveryCodes = {
   /** Shown once; only their hashes are stored. */
   recovery_codes?: string[]
+  /** The change should have ended the user's other sessions, and some could not be ended. */
+  others_left?: boolean
 }
 
 export type AccountSignedIn = {

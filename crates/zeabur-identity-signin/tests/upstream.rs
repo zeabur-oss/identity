@@ -49,7 +49,7 @@ mod tests {
     use zeabur_identity_signin::{Backend, SignIn};
     use zeabur_identity_store::{
         Client, CredentialStore as _, Directory as _, GrantStore as _, MemoryCredentialStore,
-        MemoryDirectory, MemoryGrantStore, MemorySetupStore, NewExternal, NewGrant,
+        MemoryDirectory, MemoryGrantStore, MemorySetupStore, NewExternal, NewGrant, NewPasskey,
         SetupStore as _, User, external_credential_name,
     };
     use zeabur_identity_test_support::logging::{Capture, Record};
@@ -538,11 +538,12 @@ mod tests {
             });
         }
         let issuer = BaseUrl::parse("issuer", ISSUER).unwrap();
+        let credentials = MemoryCredentialStore::default();
         let oauth = Arc::new(AuthorizationServer {
             issuer: issuer.clone(),
             lifetimes: Lifetimes::DEFAULT,
             directory,
-            grants: MemoryGrantStore::default(),
+            grants: MemoryGrantStore::new(credentials.clone()),
             clock: SystemClock,
             keys: manager.subscribe(),
             sealer: Sealer::ephemeral().unwrap(),
@@ -570,7 +571,7 @@ mod tests {
         let sign_in = Arc::new(SignIn::<Memory> {
             oauth: Arc::clone(&oauth),
             passkeys: Passkeys::new(&issuer).unwrap(),
-            credentials: MemoryCredentialStore::default(),
+            credentials,
             setup,
             used_ceremonies: OneTimeIds::default(),
             providers: Arc::new(Providers::new(providers)),
@@ -1646,6 +1647,21 @@ mod tests {
         let now = SystemClock.now().as_secs();
         let at = UnixTime::from_secs(now - age);
         let expires_at = UnixTime::from_secs(now + 3600);
+        let passkey = NewPasskey {
+            name: "c-passkey".into(),
+            // Not one of the user's own, so tests decide what else the user can sign in with.
+            user: "nobody".into(),
+            credential_id: "YWJj".into(),
+            record: "{}".into(),
+            label: None,
+            aaguid: None,
+            backup_eligible: false,
+            created_at: at,
+        };
+        let credentials = &h.service.sign_in.credentials;
+        if credentials.stored(&passkey.name).is_none() {
+            credentials.create(&passkey).await.unwrap();
+        }
         h.service
             .sign_in
             .oauth
@@ -1662,7 +1678,8 @@ mod tests {
                     expires_at,
                     initial_hash: token.hash(),
                     subject: Some(format!("uid-{user}")),
-                    credential: Some("c-passkey".into()),
+                    credential_version: credentials.stored(&passkey.name).map(|c| c.version),
+                    credential: Some(passkey.name),
                     user_verified: true,
                     device_bound: false,
                 },
@@ -2139,6 +2156,8 @@ mod tests {
         let tokens = exchange(&h, location).await.parse::<Issued>();
         let refresh = tokens.refresh.unwrap();
 
+        // The session is over even if its grant can't be deleted.
+        h.service.sign_in.oauth.grants.fail_deletions(true);
         let reply = unlink(&session, &github).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
         assert!(!reply.parse::<Changed>().signed_out);

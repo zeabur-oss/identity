@@ -286,6 +286,7 @@ pub struct Messages {
     pub password_remove_body: &'static str,
     pub password_remove_authenticator: &'static str,
     pub password_changed: &'static str,
+    pub others_left: &'static str,
     pub password_removed: &'static str,
     pub password_wrong: &'static str,
     pub password_conflict: &'static str,

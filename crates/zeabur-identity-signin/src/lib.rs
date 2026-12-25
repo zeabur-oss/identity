@@ -354,6 +354,8 @@ pub(crate) struct Verified {
     pub(crate) user: User,
     /// `Credential` object name.
     pub(crate) credential: String,
+    /// Its version when the assertion was checked against it.
+    pub(crate) version: String,
     pub(crate) last_used_at: Option<UnixTime>,
     /// The authenticator reported BE unset at registration.
     pub(crate) device_bound: bool,
@@ -429,6 +431,7 @@ pub(crate) async fn verify_assertion<B: Backend>(
     Ok(Verified {
         user,
         credential,
+        version: stored.version,
         last_used_at: stored.last_used_at,
         device_bound,
     })
@@ -802,7 +805,12 @@ async fn login_finish<B: Backend>(
         let method = SignInMethod::Passkey {
             device_bound: verified.device_bound,
         };
-        let authentication = method.authentication(user, verified.credential.clone(), now);
+        let authentication = method.authentication(
+            user,
+            verified.credential.clone(),
+            verified.version.clone(),
+            now,
+        );
         let location = finish(&service.oauth, &flow, authentication).ok_or(NO_REQUEST)?;
         touch(&service, &verified, now).await;
         let mut response = json(

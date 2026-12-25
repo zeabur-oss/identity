@@ -35,9 +35,9 @@ mod tests {
     use zeabur_identity_k8s::grants::KubeGrantStore;
     use zeabur_identity_k8s::setup::KubeSetupStore;
     use zeabur_identity_store::{
-        AccountEvent, CredentialStore as _, GrantStore as _, NewExternal, PasswordRemoval,
-        PasswordState, PasswordWrite, Removal, Rename, Saved, SetupStore as _, Unlink, User,
-        Verification, password_credential_name,
+        AccountEvent, CreateGrant, CredentialStore as _, GrantStore as _, NewExternal,
+        PasswordRemoval, PasswordState, PasswordWrite, Removal, Rename, Rotation, SetPassword,
+        SetupStore as _, Unlink, User, Verification, password_credential_name,
     };
 
     const ALICE_UID: &str = "uid-alice";
@@ -497,6 +497,7 @@ mod tests {
                 initial_hash: "hash-1".into(),
                 subject: subject.map(Into::into),
                 credential: Some("a".into()),
+                credential_version: Some("uid-a/1".into()),
                 user_verified: true,
                 device_bound: false,
             },
@@ -505,7 +506,27 @@ mod tests {
             USER_LABEL.to_owned(),
             "alice".to_owned(),
         )]));
+        object.metadata.creation_timestamp = Some(at("2026-10-02T00:00:00Z"));
         object
+    }
+
+    fn at(time: &str) -> Time {
+        Time(time.parse().unwrap())
+    }
+
+    /// Alice's passkeys `a` and `b`.
+    fn two_passkeys() -> Backend {
+        let mut backend = Backend::default();
+        backend.insert(passkey("a", "alice", Some(ALICE_UID)));
+        backend.insert(passkey("b", "alice", Some(ALICE_UID)));
+        backend
+    }
+
+    fn grants(mock: &Mock) -> KubeGrantStore {
+        KubeGrantStore::new(
+            Api::namespaced(mock.client.clone(), "test"),
+            Api::namespaced(mock.client.clone(), "test"),
+        )
     }
 
     struct Mock {
@@ -846,14 +867,14 @@ mod tests {
                 .set_password(&alice(), "first", None, PasswordWrite::Replace(&read))
                 .await
                 .unwrap(),
-            Saved::Saved
+            SetPassword::Saved(_)
         ));
         assert!(matches!(
             store
                 .set_password(&alice(), "second", None, PasswordWrite::Replace(&read))
                 .await
                 .unwrap(),
-            Saved::Conflict
+            SetPassword::Conflict
         ));
         let kept = store.password(&alice()).await.unwrap().unwrap();
         assert_eq!(kept.hash, "first");
@@ -923,7 +944,7 @@ mod tests {
                 .set_password(&alice(), "added", None, PasswordWrite::Add)
                 .await
                 .unwrap(),
-            Saved::Conflict
+            SetPassword::Conflict
         ));
         let kept = store.password(&alice()).await.unwrap().unwrap();
         assert_eq!(kept.hash, before.hash);
@@ -958,7 +979,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_grant_read_checks_the_user_label_owner_and_subject() {
-        let mut backend = Backend::default();
+        let mut backend = two_passkeys();
         for i in 0..100 {
             backend.insert(grant(&format!("session-{i}"), Some(ALICE_UID)));
         }
@@ -971,7 +992,7 @@ mod tests {
         missing.metadata.labels = None;
         backend.insert(missing);
         let mock = mock(backend).await;
-        let store = KubeGrantStore::new(Api::namespaced(mock.client.clone(), "test"));
+        let store = grants(&mock);
         assert!(
             store
                 .get_for_user(&alice(), "current")
@@ -1001,13 +1022,13 @@ mod tests {
 
     #[tokio::test]
     async fn grants_are_listed_by_uid_and_reauthenticated_by_secret() {
-        let mut backend = Backend::default();
+        let mut backend = two_passkeys();
         backend.insert(grant("s-1", Some(ALICE_UID)));
         // A grant without a recorded UID belongs to no one.
         backend.insert(grant("g-legacy", None));
         backend.insert(grant("s-old", Some("uid-old-alice")));
         let mock = mock(backend).await;
-        let store = KubeGrantStore::new(Api::namespaced(mock.client.clone(), "test"));
+        let store = grants(&mock);
         let names: Vec<String> = store
             .list(&alice())
             .await
@@ -1020,6 +1041,7 @@ mod tests {
         let verification = Verification {
             at: UnixTime::from_secs(1_800_000_200),
             credential: Some("b".into()),
+            credential_version: Some("uid-b/1".into()),
             user_verified: true,
         };
         assert!(
@@ -1043,5 +1065,176 @@ mod tests {
         let session = store.get("s-1").await.unwrap().unwrap();
         assert_eq!(session.verification(), verification);
         assert_eq!(session.spec.credential.as_deref(), Some("a"));
+    }
+
+    const NOW: UnixTime = UnixTime::from_secs(1_800_000_100);
+
+    async fn rotate(store: &KubeGrantStore, presented: &str) -> Rotation {
+        store
+            .rotate("s-1", presented, "hash-2", NOW, NOW)
+            .await
+            .unwrap()
+    }
+
+    /// Which of the five reads still know the session `s-1` with the secret `hash-1`.
+    async fn known(store: &KubeGrantStore) -> [bool; 5] {
+        let reauth = Verification {
+            at: NOW,
+            credential: Some("b".into()),
+            credential_version: Some("uid-b/1".into()),
+            user_verified: true,
+        };
+        [
+            store.get("s-1").await.unwrap().is_some(),
+            store.get_for_user(&alice(), "s-1").await.unwrap().is_some(),
+            !store.list(&alice()).await.unwrap().is_empty(),
+            rotate(store, "wrong-hash").await == Rotation::Invalid,
+            store
+                .reauthenticate("s-1", "hash-1", &reauth)
+                .await
+                .unwrap(),
+        ]
+    }
+
+    #[tokio::test]
+    async fn no_read_returns_a_session_whose_credential_is_gone_or_changed() {
+        type Change = fn(&mut Credential);
+
+        let mut backend = two_passkeys();
+        backend.insert(grant("s-1", Some(ALICE_UID)));
+        let mock = mock(backend).await;
+        assert_eq!(known(&grants(&mock)).await, [true; 5]);
+
+        let changes: [(&str, Option<Change>); 3] = [
+            ("removed", None),
+            ("changed", Some(|a| a.metadata.generation = Some(2))),
+            (
+                "made again",
+                Some(|a| a.metadata.uid = Some("uid-new".into())),
+            ),
+        ];
+        for (name, change) in changes {
+            let mut backend = two_passkeys();
+            backend.insert(grant("s-1", Some(ALICE_UID)));
+            match change {
+                Some(change) => change(backend.credentials.get_mut("a").unwrap()),
+                None => drop(backend.credentials.remove("a")),
+            }
+            let mock = self::mock(backend).await;
+            assert_eq!(known(&grants(&mock)).await, [false; 5], "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_credential_removed_after_the_read_gives_no_new_token() {
+        let mut backend = two_passkeys();
+        backend.insert(grant("s-1", Some(ALICE_UID)));
+        let mock = mock(backend).await;
+        let store = grants(&mock);
+        assert!(store.get("s-1").await.unwrap().is_some());
+        mock.state.lock().await.credentials.remove("a");
+        assert_eq!(rotate(&store, "hash-1").await, Rotation::NotFound);
+        assert_eq!(mock.state.lock().await.grants["s-1"].status, None);
+    }
+
+    #[tokio::test]
+    async fn no_session_starts_from_a_credential_that_is_gone() {
+        let mut backend = two_passkeys();
+        backend.insert(alice_object());
+        backend.insert(grant("s-1", Some(ALICE_UID)));
+        let mock = mock(backend).await;
+        let store = grants(&mock);
+        let mut new = store.get("s-1").await.unwrap().unwrap().spec;
+        new.name = "s-2".into();
+        assert_eq!(store.create(&new, NOW).await.unwrap(), CreateGrant::Created);
+        mock.state.lock().await.credentials.remove("a");
+        new.name = "s-3".into();
+        assert_eq!(
+            store.create(&new, NOW).await.unwrap(),
+            CreateGrant::CredentialChanged
+        );
+        assert!(!mock.state.lock().await.grants.contains_key("s-3"));
+    }
+
+    /// Sessions of releases that recorded no version, and one without a credential.
+    #[tokio::test]
+    async fn a_session_without_a_version_needs_a_credential_that_is_not_newer() {
+        let cases = [
+            ("older", "2026-10-01T00:00:00Z", 1, true),
+            ("the same second", "2026-10-02T00:00:00Z", 1, true),
+            ("made again", "2026-10-02T00:00:01Z", 1, false),
+            ("changed", "2026-10-01T00:00:00Z", 2, false),
+        ];
+        for (name, created, generation, valid) in cases {
+            let mut backend = two_passkeys();
+            let a = backend.credentials.get_mut("a").unwrap();
+            a.metadata.creation_timestamp = Some(at(created));
+            a.metadata.generation = Some(generation);
+            let mut session = grant("s-1", Some(ALICE_UID));
+            session.spec.credential_version = None;
+            backend.insert(session);
+            let mock = mock(backend).await;
+            assert_eq!(known(&grants(&mock)).await, [valid; 5], "{name}");
+        }
+
+        let mut backend = two_passkeys();
+        let mut session = grant("s-1", Some(ALICE_UID));
+        session.spec.credential = None;
+        session.spec.credential_version = None;
+        backend.insert(session);
+        let mock = mock(backend).await;
+        assert_eq!(known(&grants(&mock)).await, [false; 5]);
+    }
+
+    #[tokio::test]
+    async fn a_re_authentication_is_the_proof_that_counts() {
+        let mut backend = two_passkeys();
+        backend.insert(grant("s-1", Some(ALICE_UID)));
+        let mock = mock(backend).await;
+        let store = grants(&mock);
+        // Signed in with `a`, then confirmed with `b`.
+        assert_eq!(known(&store).await, [true; 5]);
+        mock.state.lock().await.credentials.remove("a");
+        assert!(store.get("s-1").await.unwrap().is_some());
+
+        // Without a version, `b` is compared with the time of the confirmation.
+        let confirmed = |backend: &mut Backend, time: i64| {
+            let session = backend.grants.get_mut("s-1").unwrap();
+            let reauth = session.status.as_mut().unwrap().reauth.as_mut().unwrap();
+            reauth.credential_version = None;
+            reauth.auth_time = time;
+        };
+        let made = at("2026-10-01T00:00:00Z").0.as_second();
+        confirmed(&mut *mock.state.lock().await, made);
+        assert!(store.get("s-1").await.unwrap().is_some());
+        confirmed(&mut *mock.state.lock().await, made - 1);
+        assert!(store.get("s-1").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn only_the_session_that_changed_its_credential_is_renewed() {
+        let mut backend = two_passkeys();
+        backend.insert(grant("s-1", Some(ALICE_UID)));
+        let mock = mock(backend).await;
+        let store = grants(&mock);
+        let proof = store.get("s-1").await.unwrap().unwrap().verification();
+        let changed = |backend: &mut Backend| {
+            let a = backend.credentials.get_mut("a").unwrap();
+            a.metadata.generation = Some(2);
+        };
+        changed(&mut *mock.state.lock().await);
+        let other = Verification {
+            credential: Some("b".into()),
+            ..proof.clone()
+        };
+        for (hash, proof) in [("wrong-hash", &proof), ("hash-1", &other)] {
+            let renewed = store.renew_proof("s-1", hash, proof, "uid-a/2").await;
+            assert!(!renewed.unwrap());
+        }
+        assert!(store.get("s-1").await.unwrap().is_none());
+        let renewed = store.renew_proof("s-1", "hash-1", &proof, "uid-a/2").await;
+        assert!(renewed.unwrap());
+        let session = store.get("s-1").await.unwrap().unwrap();
+        assert_eq!(session.verification().at, proof.at);
     }
 }
