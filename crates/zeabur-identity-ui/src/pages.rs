@@ -482,6 +482,9 @@ struct AccountItems<'a> {
     password: Option<PasswordView>,
     password_addable: bool,
     passkey_confirms: bool,
+    /// The title and text for a user with one way to sign in, of the passkeys, the password and
+    /// the linked accounts.
+    second_way: Option<(&'static str, &'static str)>,
     this_session: Option<SessionItem<'a>>,
     other_sessions: Vec<SessionItem<'a>>,
 }
@@ -504,6 +507,18 @@ struct AccountPage<'a> {
     m: &'static Messages,
     view: Option<AccountItems<'a>>,
     reset_command: &'static str,
+}
+
+fn second_way(
+    view: &AccountView<'_>,
+    m: &'static Messages,
+) -> Option<(&'static str, &'static str)> {
+    let ways = view.passkeys.len() + view.linked.len() + usize::from(view.password.is_some());
+    match (ways, view.passkeys) {
+        (1, []) => Some((m.only_way_title, m.only_way_body)),
+        (1, _) => Some((m.backup_title, m.backup_body)),
+        _ => None,
+    }
 }
 
 /// Renders the account page: a sign-in form without `view`, else the user's sign-in methods
@@ -544,6 +559,7 @@ pub fn account_page(lang: Lang, view: Option<AccountView<'_>>) -> Response {
         password: view.password,
         password_addable: view.password_addable,
         passkey_confirms: view.passkey_confirms,
+        second_way: second_way(&view, m),
         this_session: view
             .sessions
             .iter()
@@ -588,6 +604,67 @@ mod tests {
             assert!(!forms.is_empty(), "{name} has no script-driven form");
             for tag in forms {
                 assert!(tag.contains(r#"method="post""#), "{name}: <form{tag}>");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_account_page_suggests_a_second_way_only_to_a_user_with_one() {
+        const PASSKEY: PasskeyRow<'static> = PasskeyRow {
+            name: "cred-1",
+            label: None,
+            added: None,
+            last_used: None,
+            storage: Storage::Unknown,
+            this_device: true,
+        };
+        const LINKED: LinkedRow<'static> = LinkedRow {
+            name: "cred-2",
+            provider: ProviderButton {
+                id: "github",
+                label: "GitHub",
+                icon: "Key",
+            },
+            linked: None,
+        };
+        // Passkeys, linked accounts, a password, and which of the two titles is shown.
+        let cases = [
+            (1, 0, false, Some(0)),
+            (0, 0, true, Some(1)),
+            (0, 1, false, Some(1)),
+            (2, 0, false, None),
+            (1, 0, true, None),
+            (0, 1, true, None),
+        ];
+        for lang in Lang::ALL {
+            let m = lang.messages();
+            for (passkeys, linked, password, expected) in cases {
+                let page = account_page(
+                    lang,
+                    Some(AccountView {
+                        username: "alice",
+                        passkeys: &[PASSKEY; 2][..passkeys],
+                        linked: &[LINKED][..linked],
+                        providers: &[],
+                        providers_held_back: false,
+                        password: password.then_some(PasswordView {
+                            authenticator: true,
+                        }),
+                        password_addable: false,
+                        passkey_confirms: passkeys > 0,
+                        sessions: &[],
+                    }),
+                );
+                let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body = std::str::from_utf8(&body).unwrap();
+                let shown = [m.backup_title, m.only_way_title].map(|title| body.contains(title));
+                assert_eq!(
+                    shown,
+                    [expected == Some(0), expected == Some(1)],
+                    "{lang:?}: {passkeys} passkeys, {linked} linked, password {password}"
+                );
             }
         }
     }

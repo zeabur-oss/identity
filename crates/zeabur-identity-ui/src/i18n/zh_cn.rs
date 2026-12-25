@@ -83,6 +83,8 @@ pub(super) const MESSAGES: Messages = Messages {
     backup_title: "添加备用通行密钥",
     backup_body: "如果此通行密钥不会同步到其他设备，建议在另一台设备（例如手机）上再创建一个。丢失其中一台设备时，仍可用另一台设备登录。",
     backup_new_link: "此链接只能使用一次。如需新链接，可以请管理员在 Zeabur 开源版的“成员”页面创建邀请，或请管理服务器的人在服务器上运行：",
+    only_way_title: "你只有一种登录方式",
+    only_way_body: "如果这种方式不能用了，你就无法登录。请用设置链接添加一个通行密钥，管理员可以在 Zeabur 开源版的“成员”页面创建链接。",
     account_title: "账号",
     account_signed_out: "登录后可以查看你的通行密钥和当前会话。",
     signed_in_as: |user| format!("当前以 {user} 登录"),
