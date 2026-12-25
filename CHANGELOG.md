@@ -2,6 +2,52 @@
 
 All notable changes to Zeabur Identity. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (docs/internal/releasing.md).
 
+## 0.4.0 (2026-12-25)
+
+### Breaking Changes
+
+#### New sign-in, setup and account pages
+
+Every page has a new layout. Sign-in and setup show what the page is for on the left and what to do on the right. The account page lists your passkeys, password, linked accounts and signed-in apps in one place. If you can’t sign in, **Can’t sign in?** shows how to get back in, and the language menu is now in the top right corner.
+
+Everyone signs in with the same accounts, passwords and passkeys as before. You don’t need to do anything by hand to upgrade.
+
+### Features
+
+#### Helm upgrades update the CRDs
+
+`helm upgrade` now updates the CRDs of Zeabur Identity before it changes any other resource, so you no longer apply them by hand. `helm rollback` keeps the newer CRDs. To keep updating them yourself, set `crds.upgrade` to `false` (`identity.crds.upgrade` in the Zeabur OSS chart).
+
+#### A password changes in one step
+
+Changing a password, replacing the authenticator app and making new recovery codes are each stored completely or not at all. If the server can't store the change, the old password and codes keep working.
+
+The Helm chart updates the CRDs for you. If you apply the manifests yourself, apply the new CRDs before the new Deployment, as the upgrade guide says. With the CRDs of v0.3, changing a password fails.
+
+#### Removing a sign-in method ends its sessions at once
+
+A session now depends on the passkey, linked account or password that signed it in. When that is removed or changed, the session is over with that same step, and its refresh token no longer works. This also holds if you delete the `Credential` with `kubectl`. Access tokens that are already out keep working until they expire, at most 10 minutes later.
+
+- After you remove your password, a session that signed in with it ends too, also the one you removed it from.
+- New recovery codes are always shown once they are stored.
+- If some of your other sessions can't be ended after a password change, the account page says so.
+
+### Fixes
+
+#### A reset removes the credentials of exactly one person
+
+`setup-link --reset` and `invite --reset` remove the passkeys, password and linked accounts of the user you name. If an earlier user had the same name, that user's credentials stay until Kubernetes collects them.
+
+The event on the user is now written before the link is stored. If a step fails, the command reports the error, and you can run it again.
+
+#### Resetting an account also ends its unused setup link
+
+`zeabur-identityctl invite --reset` now deletes a setup link of that account that nobody has used yet, as it already did with pending invitations. Links for other accounts stay.
+
+#### A reset works only for a user who exists
+
+`setup-link --reset` and `invite --reset` stop when no user has the name you give, and nothing changes in the cluster. To create a user, run the command without `--reset`. `setup-link` creates an administrator.
+
 ## 0.3.17 (2026-12-25)
 
 ### Fixes
