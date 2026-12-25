@@ -256,6 +256,13 @@ pub(crate) struct Account {
     pub(crate) token: SessionToken,
 }
 
+impl Account {
+    /// Whether the session's last proof is `credential`, so it ends when that is removed.
+    pub(crate) fn proved_with(&self, credential: &str) -> bool {
+        self.session.verification().credential.as_deref() == Some(credential)
+    }
+}
+
 /// The account session the request carries, if it is valid: current secret, not expired, an
 /// account session, and its user enabled with the UID recorded at sign-in.
 pub(crate) async fn current<B: Backend>(
@@ -387,19 +394,33 @@ pub(crate) fn with_cookie(mut response: Response, token: &SessionToken) -> Respo
 pub(crate) struct Done {
     /// The session viewing the page was signed out by this change.
     signed_out: bool,
+    /// The change should have ended the user's other sessions, and some could not be ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    others_left: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     accepted: Option<Accepted>,
 }
 
 pub(crate) fn done(signed_out: bool, accepted: Option<Accepted>) -> Response {
-    let mut response = json(
-        StatusCode::OK,
-        &Done {
-            signed_out,
-            accepted,
-        },
-    );
-    if signed_out {
+    respond(&Done {
+        signed_out,
+        others_left: false,
+        accepted,
+    })
+}
+
+/// The reply to a password change or removal.
+pub(crate) fn password_done(signed_out: bool, others_left: bool) -> Response {
+    respond(&Done {
+        signed_out,
+        others_left,
+        accepted: None,
+    })
+}
+
+fn respond(done: &Done) -> Response {
+    let mut response = json(StatusCode::OK, done);
+    if done.signed_out {
         clear_cookie(&mut response, SESSION_COOKIE, "Lax");
     }
     response
@@ -757,6 +778,7 @@ pub(crate) async fn start_session<B: Backend>(
         initial_hash: token.hash(),
         subject: Some(authentication.subject.clone()),
         credential: authentication.credential.clone(),
+        credential_version: authentication.credential_version.clone(),
         user_verified: authentication.user_verified,
         device_bound: authentication.device_bound,
     };
@@ -769,6 +791,8 @@ pub(crate) async fn start_session<B: Backend>(
     {
         CreateGrant::Created => Ok(token),
         CreateGrant::AlreadyExists => Err(Problem::internal("session name collision")),
+        // Removed or changed since it was checked: this sign-in is already over.
+        CreateGrant::CredentialChanged => Err(SIGNED_OUT),
     }
 }
 
@@ -799,8 +823,12 @@ async fn session_create<B: Backend>(
         let method = SignInMethod::Passkey {
             device_bound: verified.device_bound,
         };
-        let authentication =
-            method.authentication(&verified.user, verified.credential.clone(), now);
+        let authentication = method.authentication(
+            &verified.user,
+            verified.credential.clone(),
+            verified.version.clone(),
+            now,
+        );
         let token = start_session(&service, &authentication).await?;
         audit.session = Some(token.name.clone());
         touch(&service, &verified, now).await;
@@ -890,6 +918,7 @@ async fn reauth<B: Backend>(
         let verification = Verification {
             at: now,
             credential: Some(verified.credential.clone()),
+            credential_version: Some(verified.version.clone()),
             user_verified: true,
         };
         let recorded = service
@@ -1071,40 +1100,59 @@ async fn rename<B: Backend>(
     result.unwrap_or_else(IntoResponse::into_response)
 }
 
-/// Revokes the user's sessions and grants that signed in, or last re-authenticated, with
-/// `credential`. Returns how many, and whether `current` was one of them.
-pub(crate) async fn revoke_by_credential<B: Backend>(
+/// The user's sessions and grants that signed in, or last re-authenticated, with `credential`.
+/// Read before the credential is removed: after that, the store no longer shows them. They end
+/// with the credential, so a failure here only leaves their objects behind, and is logged.
+async fn signed_in_with<B: Backend>(
     service: &SignIn<B>,
     user: &User,
     credential: &str,
-    current: &str,
-) -> Result<(usize, bool), Problem> {
-    let grants = service
-        .oauth
-        .grants
-        .list(user)
-        .await
-        .map_err(Problem::internal)?;
-    let mut revoked = 0;
-    let mut signed_out = false;
-    for grant in grants {
-        let signed_in_with = grant.spec.credential.as_deref() == Some(credential)
-            || grant
-                .reauth
-                .as_ref()
-                .is_some_and(|r| r.credential.as_deref() == Some(credential));
-        if signed_in_with {
-            service
-                .oauth
-                .grants
-                .revoke(&grant.spec.name)
-                .await
-                .map_err(Problem::internal)?;
-            revoked += 1;
-            signed_out |= grant.spec.name == current;
+) -> Vec<Grant> {
+    let mut grants = listed(service, user).await.unwrap_or_default();
+    grants.retain(|grant| {
+        let reauth = grant.reauth.as_ref().and_then(|r| r.credential.as_deref());
+        grant.spec.credential.as_deref() == Some(credential) || reauth == Some(credential)
+    });
+    grants
+}
+
+/// The user's sessions and grants, or `None` if they cannot be read; that is logged.
+pub(crate) async fn listed<B: Backend>(service: &SignIn<B>, user: &User) -> Option<Vec<Grant>> {
+    let grants = service.oauth.grants.list(user).await;
+    grants
+        .inspect_err(|error| {
+            tracing::warn!(reason = "session_list_failed", %error, "listing the sessions failed");
+        })
+        .ok()
+}
+
+/// Deletes `grants` and returns the names of those deleted. A failure is logged and does not stop
+/// the others.
+pub(crate) async fn end<B: Backend>(service: &SignIn<B>, grants: &[Grant]) -> Vec<String> {
+    let mut ended = Vec::new();
+    for name in grants.iter().map(|grant| &grant.spec.name) {
+        match service.oauth.grants.revoke(name).await {
+            Ok(()) => ended.push(name.clone()),
+            Err(error) => {
+                tracing::warn!(reason = "session_not_ended", %error, session = %name, "ending a session failed");
+            }
         }
     }
-    Ok((revoked, signed_out))
+    ended
+}
+
+/// Deletes the sessions `used` of a credential that was removed. Returns whether `account` was
+/// signed out.
+async fn end_with<B: Backend>(
+    service: &SignIn<B>,
+    account: &Account,
+    credential: &str,
+    used: &[Grant],
+    audit: &mut Audit<'_>,
+) -> bool {
+    let ended = end(service, used).await;
+    audit.revoked = ended.len();
+    account.proved_with(credential) || ended.contains(&account.token.name)
 }
 
 async fn remove<B: Backend>(
@@ -1131,6 +1179,7 @@ async fn remove<B: Backend>(
         let target = passkeys.iter().find(|p| p.name == name).ok_or(NOT_FOUND)?;
         audit.credential = Some(target.name.clone());
         audit.aaguid.clone_from(&target.aaguid);
+        let used = signed_in_with(&service, &account.user, &target.name).await;
         match service
             .credentials
             .remove(&account.user, &target.name)
@@ -1142,10 +1191,7 @@ async fn remove<B: Backend>(
             Removal::NotFound => return Err(NOT_FOUND),
             Removal::Conflict => return Err(CONFLICT),
         }
-        let (revoked, signed_out) =
-            revoke_by_credential(&service, &account.user, &target.name, &account.token.name)
-                .await?;
-        audit.revoked = revoked;
+        let signed_out = end_with(&service, &account, &target.name, &used, &mut audit).await;
         record(&service, &account.user, "PasskeyRemoved", &audit, now).await;
         let signal = accepted(&service, &account.user).await;
         user = Some(account.user);
@@ -1180,6 +1226,7 @@ async fn unlink<B: Backend>(
             .map_err(Problem::internal)?;
         let target = linked.iter().find(|l| l.name == name).ok_or(NOT_FOUND)?;
         audit.credential = Some(target.name.clone());
+        let used = signed_in_with(&service, &account.user, &target.name).await;
         match service
             .credentials
             .unlink(&account.user, &target.name)
@@ -1191,10 +1238,7 @@ async fn unlink<B: Backend>(
             Unlink::NotFound => return Err(NOT_FOUND),
             Unlink::Conflict => return Err(CONFLICT),
         }
-        let (revoked, signed_out) =
-            revoke_by_credential(&service, &account.user, &target.name, &account.token.name)
-                .await?;
-        audit.revoked = revoked;
+        let signed_out = end_with(&service, &account, &target.name, &used, &mut audit).await;
         record(&service, &account.user, "AccountUnlinked", &audit, now).await;
         user = Some(account.user);
         Ok(done(signed_out, None))
@@ -1246,29 +1290,21 @@ async fn revoke<B: Backend>(
     result.unwrap_or_else(IntoResponse::into_response)
 }
 
-/// Revokes every session and grant of `user` but the session `current`. Returns how many.
-pub(crate) async fn revoke_all_but<B: Backend>(
+/// Ends every session and grant of `user` but the session `current`, and counts them in `audit`.
+/// Returns whether some are left.
+pub(crate) async fn end_others<B: Backend>(
     service: &SignIn<B>,
     user: &User,
     current: &str,
-) -> Result<usize, Problem> {
-    let grants = service
-        .oauth
-        .grants
-        .list(user)
-        .await
-        .map_err(Problem::internal)?;
-    let mut revoked = 0;
-    for grant in grants.iter().filter(|g| g.spec.name != current) {
-        service
-            .oauth
-            .grants
-            .revoke(&grant.spec.name)
-            .await
-            .map_err(Problem::internal)?;
-        revoked += 1;
-    }
-    Ok(revoked)
+    audit: &mut Audit<'_>,
+) -> bool {
+    let Some(mut others) = listed(service, user).await else {
+        return true;
+    };
+    others.retain(|grant| grant.spec.name != current);
+    let ended = end(service, &others).await.len();
+    audit.revoked += ended;
+    ended < others.len()
 }
 
 async fn revoke_others<B: Backend>(
@@ -1284,7 +1320,9 @@ async fn revoke_others<B: Backend>(
     };
     let result: Result<Response, Problem> = async {
         let account = account?;
-        audit.revoked = revoke_all_but(&service, &account.user, &account.token.name).await?;
+        if end_others(&service, &account.user, &account.token.name, &mut audit).await {
+            return Err(Problem::internal("some sessions could not be ended"));
+        }
         record(&service, &account.user, "SessionRevoked", &audit, now).await;
         user = Some(account.user);
         Ok(done(false, None))

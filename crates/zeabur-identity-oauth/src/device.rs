@@ -514,6 +514,7 @@ mod tests {
             auth_time: T0,
             amr: vec!["swk".into(), "mfa".into()],
             credential: Some("c-1".into()),
+            credential_version: Some("uid/1".into()),
             user_verified: true,
             device_bound: false,
         }

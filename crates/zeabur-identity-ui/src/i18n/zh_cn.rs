@@ -161,6 +161,7 @@ pub(super) const MESSAGES: Messages = Messages {
     password_remove_body: "移除后就无法再用密码登录，其他应用都会退出登录。",
     password_remove_authenticator: "身份验证器应用和恢复码也会一起失效。",
     password_changed: "密码已修改，其他应用都已退出登录。",
+    others_left: "修改已保存，但还有一些应用没有退出登录。",
     password_removed: "密码已移除，其他应用都已退出登录。",
     password_wrong: "当前密码不正确。",
     password_conflict: "密码已有变更，请重试。",

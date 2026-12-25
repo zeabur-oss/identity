@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::future::{self, Future};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use zeabur_identity_api::ADMIN_GROUP;
 use zeabur_identity_api::client::{ClientType, GrantType};
@@ -182,6 +182,8 @@ pub struct NewGrant {
     pub subject: Option<String>,
     /// `Credential` object name the user signed in with.
     pub credential: Option<String>,
+    /// [`StoredCredential::version`] of that credential at sign-in.
+    pub credential_version: Option<String>,
     /// Whether the authenticator verified the user (WebAuthn UV) at sign-in.
     pub user_verified: bool,
     /// Whether the user signed in with a passkey whose authenticator reported BE unset. A
@@ -196,8 +198,22 @@ pub struct Verification {
     pub at: UnixTime,
     /// `Credential` object name used.
     pub credential: Option<String>,
+    /// [`StoredCredential::version`] of that credential when it was used.
+    pub credential_version: Option<String>,
     /// Whether the authenticator verified the user.
     pub user_verified: bool,
+}
+
+/// What a grant's last proof is compared with: a credential as it is stored now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCredential {
+    /// `<uid>/<generation>`: another one after the credential changed, and after it was removed
+    /// and made again under the same name.
+    pub version: String,
+    /// How often it changed, counted from 1.
+    pub generation: i64,
+    /// When it was made.
+    pub created_at: Option<UnixTime>,
 }
 
 /// A stored refresh-token family.
@@ -230,8 +246,40 @@ impl Grant {
         self.reauth.clone().unwrap_or_else(|| Verification {
             at: self.spec.auth_time,
             credential: self.spec.credential.clone(),
+            credential_version: self.spec.credential_version.clone(),
             user_verified: self.spec.user_verified,
         })
+    }
+
+    /// Whether the grant's last proof still holds: the credential of [`Grant::verification`]
+    /// exists, unchanged. `credential` is that credential as it is stored now, `created_at` is
+    /// when the grant was stored. Shared by every backend, as [`classify`] is.
+    ///
+    /// A grant without the name of a credential does not say what proved the user, so it is not
+    /// valid. Every sign-in of every release records the name.
+    ///
+    /// Releases before v0.4 recorded no version. Such a grant holds while the credential never
+    /// changed and is not newer than the proof. Times are in whole seconds: a credential removed
+    /// and made again within the second of the proof counts as the same one.
+    #[must_use]
+    pub fn proof_holds(
+        &self,
+        created_at: Option<UnixTime>,
+        credential: Option<&StoredCredential>,
+    ) -> bool {
+        let proof = self.verification();
+        let (Some(_), Some(credential)) = (proof.credential, credential) else {
+            return false;
+        };
+        if let Some(version) = proof.credential_version {
+            return version == credential.version;
+        }
+        let proved_at = self.reauth.as_ref().map(|r| r.at).or(created_at);
+        credential.generation == 1
+            && credential
+                .created_at
+                .zip(proved_at)
+                .is_some_and(|(made, proved)| made <= proved)
     }
 
     /// Whether the grant belongs to `user`: the same object name and the same UID. A grant
@@ -249,6 +297,8 @@ pub enum CreateGrant {
     Created,
     /// A grant with that name exists: the code was already redeemed.
     AlreadyExists,
+    /// The credential the user signed in with is gone or changed; nothing was created.
+    CredentialChanged,
 }
 
 /// Outcome of [`GrantStore::rotate`].
@@ -269,10 +319,15 @@ pub enum Rotation {
 }
 
 /// Refresh-token families.
+///
+/// A family is valid only while its last proof holds (see [`Grant::proof_holds`]). Every method
+/// that reads one checks this, and treats a family without its proof as one that does not exist.
+/// A credential that cannot be read is an error.
 pub trait GrantStore: Send + Sync + 'static {
     /// Creates a family unless one with that name exists. The name derives from the
     /// authorization code, so [`CreateGrant::AlreadyExists`] means the code was redeemed twice,
-    /// possibly by another process.
+    /// possibly by another process. Creates nothing if the credential in `grant` is gone or
+    /// changed.
     fn create(
         &self,
         grant: &NewGrant,
@@ -322,6 +377,17 @@ pub trait GrantStore: Send + Sync + 'static {
         name: &str,
         current_hash: &str,
         verification: &Verification,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+
+    /// Keeps the family `name` valid after its own user changed the credential of its last proof:
+    /// that proof, which must still be `proof`, now counts for `version`. The one method that
+    /// reads a family whose proof no longer holds. `false` as for [`GrantStore::reauthenticate`].
+    fn renew_proof(
+        &self,
+        name: &str,
+        current_hash: &str,
+        proof: &Verification,
+        version: &str,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send;
 }
 
@@ -448,30 +514,57 @@ impl Directory for MemoryDirectory {
     }
 }
 
-/// In-memory grant store, for tests.
-#[derive(Debug, Default)]
+/// In-memory grant store, for tests. It knows no creation times, so a grant without a
+/// credential version is not valid here.
+#[derive(Debug)]
 pub struct MemoryGrantStore {
     grants: Mutex<HashMap<String, Grant>>,
+    credentials: MemoryCredentialStore,
 }
 
 impl MemoryGrantStore {
-    fn create_now(&self, grant: &NewGrant, idle_expires_at: UnixTime) -> CreateGrant {
-        let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
-        if grants.contains_key(&grant.name) {
-            return CreateGrant::AlreadyExists;
+    /// An empty store whose grants are proved by `credentials`.
+    #[must_use]
+    pub fn new(credentials: MemoryCredentialStore) -> Self {
+        Self {
+            grants: Mutex::default(),
+            credentials,
         }
-        grants.insert(
-            grant.name.clone(),
-            Grant {
-                spec: grant.clone(),
-                rotation: 0,
-                current_hash: grant.initial_hash.clone(),
-                previous_hash: None,
-                idle_expires_at,
-                reauth: None,
-            },
-        );
-        CreateGrant::Created
+    }
+
+    /// The names of all stored grants, also of those that are no longer valid.
+    #[must_use]
+    pub fn stored(&self) -> Vec<String> {
+        let grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
+        grants.keys().cloned().collect()
+    }
+
+    fn holds(&self, grant: &Grant) -> bool {
+        let proof = grant.verification().credential;
+        let credential = proof.and_then(|name| self.credentials.stored(&name));
+        grant.proof_holds(None, credential.as_ref())
+    }
+
+    fn create_now(&self, grant: &NewGrant, idle_expires_at: UnixTime) -> CreateGrant {
+        let created = Grant {
+            spec: grant.clone(),
+            rotation: 0,
+            current_hash: grant.initial_hash.clone(),
+            previous_hash: None,
+            idle_expires_at,
+            reauth: None,
+        };
+        if !self.holds(&created) {
+            return CreateGrant::CredentialChanged;
+        }
+        let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
+        match grants.entry(grant.name.clone()) {
+            Entry::Occupied(_) => CreateGrant::AlreadyExists,
+            Entry::Vacant(entry) => {
+                entry.insert(created);
+                CreateGrant::Created
+            }
+        }
     }
 
     fn rotate_now(
@@ -485,6 +578,7 @@ impl MemoryGrantStore {
         let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
         let outcome = match grants
             .get(name)
+            .filter(|g| self.holds(g))
             .map(|g| (classify(g, presented_hash, now), g.clone()))
         {
             None => Rotation::NotFound,
@@ -513,7 +607,7 @@ impl GrantStore for MemoryGrantStore {
 
     fn get(&self, name: &str) -> impl Future<Output = Result<Option<Grant>, StoreError>> + Send {
         let grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
-        future::ready(Ok(grants.get(name).cloned()))
+        future::ready(Ok(grants.get(name).filter(|g| self.holds(g)).cloned()))
     }
 
     fn rotate(
@@ -545,7 +639,7 @@ impl GrantStore for MemoryGrantStore {
         let grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
         let mut list: Vec<Grant> = grants
             .values()
-            .filter(|grant| grant.belongs_to(user))
+            .filter(|grant| grant.belongs_to(user) && self.holds(grant))
             .cloned()
             .collect();
         drop(grants);
@@ -561,7 +655,10 @@ impl GrantStore for MemoryGrantStore {
     ) -> impl Future<Output = Result<bool, StoreError>> + Send {
         let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
         let recorded = match grants.get_mut(name) {
-            Some(grant) if ct_eq(grant.current_hash.as_bytes(), current_hash.as_bytes()) => {
+            Some(grant)
+                if self.holds(grant)
+                    && ct_eq(grant.current_hash.as_bytes(), current_hash.as_bytes()) =>
+            {
                 grant.reauth = Some(verification.clone());
                 true
             }
@@ -569,6 +666,31 @@ impl GrantStore for MemoryGrantStore {
         };
         drop(grants);
         future::ready(Ok(recorded))
+    }
+
+    fn renew_proof(
+        &self,
+        name: &str,
+        current_hash: &str,
+        proof: &Verification,
+        version: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
+        let renewed = match grants.get_mut(name) {
+            Some(grant)
+                if grant.verification() == *proof
+                    && ct_eq(grant.current_hash.as_bytes(), current_hash.as_bytes()) =>
+            {
+                grant.reauth = Some(Verification {
+                    credential_version: Some(version.to_owned()),
+                    ..proof.clone()
+                });
+                true
+            }
+            Some(_) | None => false,
+        };
+        drop(grants);
+        future::ready(Ok(renewed))
     }
 }
 
@@ -707,6 +829,8 @@ impl NewExternal {
 /// The user an upstream account is linked to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedAccount {
+    /// Its [`StoredCredential::version`].
+    pub version: String,
     /// `User` object name.
     pub user: String,
     /// The UID of the `User` the account was linked to. `None` if storage holds no single UID.
@@ -759,6 +883,8 @@ pub fn external_credential_name(id: &ExternalId) -> String {
 /// A stored passkey.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredPasskey {
+    /// Its [`StoredCredential::version`].
+    pub version: String,
     /// `User` object name.
     pub user: String,
     /// The serialized credential record.
@@ -793,6 +919,8 @@ pub struct StoredPassword {
     /// The stored version that [`CredentialStore::save_state`] and
     /// [`CredentialStore::set_password`] compare against.
     pub version: String,
+    /// Its [`StoredCredential::version`], which stays the same when only `state` changes.
+    pub credential_version: String,
 }
 
 impl std::fmt::Debug for StoredPassword {
@@ -842,12 +970,21 @@ pub enum Saved {
     Conflict,
 }
 
+/// Outcome of [`CredentialStore::set_password`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetPassword {
+    /// Written. The password's new [`StoredCredential::version`].
+    Saved(String),
+    /// The stored password is not what the caller may write over; nothing was written.
+    Conflict,
+}
+
 /// What [`CredentialStore::set_password`] may write over.
 #[derive(Debug, Clone, Copy)]
 pub enum PasswordWrite<'a> {
-    /// Adds a password; [`Saved::Conflict`] if the user has one.
+    /// Adds a password; [`SetPassword::Conflict`] if the user has one.
     Add,
-    /// Replaces this stored password; [`Saved::Conflict`] if it changed since it was read.
+    /// Replaces this stored password; [`SetPassword::Conflict`] if it changed since it was read.
     Replace(&'a StoredPassword),
     /// Adds a password, or replaces any the user has.
     Overwrite,
@@ -950,7 +1087,7 @@ pub trait CredentialStore: Send + Sync + 'static {
         hash: &str,
         totp: Option<&StoredTotp>,
         write: PasswordWrite<'_>,
-    ) -> impl Future<Output = Result<Saved, StoreError>> + Send;
+    ) -> impl Future<Output = Result<SetPassword, StoreError>> + Send;
 
     /// Saves a new state for a stored password unless it changed since it was read.
     fn save_state(
@@ -1025,18 +1162,19 @@ pub trait SetupStore: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Consume, StoreError>> + Send;
 }
 
-/// In-memory credentials, for tests.
-#[derive(Debug, Default)]
+/// In-memory credentials, for tests. Clones share the same credentials.
+#[derive(Debug, Default, Clone)]
 pub struct MemoryCredentialStore {
-    passkeys: Mutex<HashMap<String, MemoryPasskey>>,
-    externals: Mutex<HashMap<String, (LinkedAccount, Issuer)>>,
-    events: Mutex<Vec<AccountEvent>>,
-    passwords: Mutex<HashMap<String, StoredPassword>>,
-    versions: std::sync::atomic::AtomicU64,
+    passkeys: Arc<Mutex<HashMap<String, MemoryPasskey>>>,
+    externals: Arc<Mutex<HashMap<String, (LinkedAccount, Issuer)>>>,
+    events: Arc<Mutex<Vec<AccountEvent>>>,
+    passwords: Arc<Mutex<HashMap<String, StoredPassword>>>,
+    versions: Arc<std::sync::atomic::AtomicU64>,
 }
 
 #[derive(Debug, Clone)]
 struct MemoryPasskey {
+    version: String,
     passkey: NewPasskey,
     label: Option<String>,
     last_used_at: Option<UnixTime>,
@@ -1056,6 +1194,33 @@ impl MemoryCredentialStore {
         self.versions
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .to_string()
+    }
+
+    /// The credential `name` as it is now.
+    #[must_use]
+    pub fn stored(&self, name: &str) -> Option<StoredCredential> {
+        let passkey = || {
+            let passkeys = self.passkeys.lock().unwrap_or_else(PoisonError::into_inner);
+            passkeys.get(name).map(|stored| stored.version.clone())
+        };
+        let external = || {
+            let externals = &self.externals;
+            let externals = externals.lock().unwrap_or_else(PoisonError::into_inner);
+            externals
+                .get(name)
+                .map(|(linked, _)| linked.version.clone())
+        };
+        let password = || {
+            let passwords = &self.passwords;
+            let passwords = passwords.lock().unwrap_or_else(PoisonError::into_inner);
+            passwords.get(name).map(|p| p.credential_version.clone())
+        };
+        let version = passkey().or_else(external).or_else(password)?;
+        Some(StoredCredential {
+            version,
+            generation: 1,
+            created_at: None,
+        })
     }
 
     /// Deletes a passkey as an administrator would, without the last-passkey check.
@@ -1079,6 +1244,7 @@ impl CredentialStore for MemoryCredentialStore {
             passkeys.insert(
                 passkey.name.clone(),
                 MemoryPasskey {
+                    version: self.next_version(),
                     passkey: passkey.clone(),
                     label: passkey.label.clone(),
                     last_used_at: None,
@@ -1096,6 +1262,7 @@ impl CredentialStore for MemoryCredentialStore {
     ) -> impl Future<Output = Result<Option<StoredPasskey>, StoreError>> + Send {
         let passkeys = self.passkeys.lock().unwrap_or_else(PoisonError::into_inner);
         future::ready(Ok(passkeys.get(name).map(|stored| StoredPasskey {
+            version: stored.version.clone(),
             user: stored.passkey.user.clone(),
             record: stored.passkey.record.clone(),
             last_used_at: stored.last_used_at,
@@ -1115,6 +1282,7 @@ impl CredentialStore for MemoryCredentialStore {
             Entry::Vacant(entry) => {
                 entry.insert((
                     LinkedAccount {
+                        version: self.next_version(),
                         user: external.user.clone(),
                         user_subject: Some(external.user_subject.clone()),
                     },
@@ -1313,7 +1481,7 @@ impl CredentialStore for MemoryCredentialStore {
         hash: &str,
         totp: Option<&StoredTotp>,
         write: PasswordWrite<'_>,
-    ) -> impl Future<Output = Result<Saved, StoreError>> + Send {
+    ) -> impl Future<Output = Result<SetPassword, StoreError>> + Send {
         let name = password_credential_name(&user.subject);
         let mut passwords = self
             .passwords
@@ -1326,6 +1494,7 @@ impl CredentialStore for MemoryCredentialStore {
             PasswordWrite::Overwrite => true,
         };
         let outcome = if allowed {
+            let credential_version = self.next_version();
             passwords.insert(
                 name.clone(),
                 StoredPassword {
@@ -1334,11 +1503,12 @@ impl CredentialStore for MemoryCredentialStore {
                     totp: totp.cloned(),
                     state: PasswordState::default(),
                     version: self.next_version(),
+                    credential_version: credential_version.clone(),
                 },
             );
-            Saved::Saved
+            SetPassword::Saved(credential_version)
         } else {
-            Saved::Conflict
+            SetPassword::Conflict
         };
         drop(passwords);
         future::ready(Ok(outcome))

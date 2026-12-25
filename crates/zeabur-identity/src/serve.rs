@@ -148,7 +148,10 @@ pub async fn serve(config: ServeConfig) -> Result<(), ServeError> {
             _ = stop.changed() => {},
         }
     });
-    let grants = KubeGrantStore::new(Api::namespaced(client.clone(), &namespace));
+    let grants = KubeGrantStore::new(
+        Api::namespaced(client.clone(), &namespace),
+        Api::namespaced(client.clone(), &namespace),
+    );
     let credentials = KubeCredentialStore::new(Api::namespaced(client.clone(), &namespace));
     let mut setup = KubeSetupStore::new(Api::namespaced(client.clone(), &namespace));
     if config.invitations {

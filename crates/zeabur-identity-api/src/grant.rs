@@ -75,11 +75,16 @@ pub struct GrantSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 128))]
     pub subject: Option<String>,
-    /// Name of the `Credential` the user signed in with. Removing that credential revokes the
-    /// grant.
+    /// Name of the `Credential` the user signed in with. The grant is valid only while the
+    /// credential of the latest authentication (this one, or `status.reauth`) exists, unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 253))]
     pub credential: Option<String>,
+    /// `<uid>/<generation>` of that `Credential` at sign-in. Without it, the credential must be
+    /// of generation 1 and not newer than the grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 256))]
+    pub credential_version: Option<String>,
     /// Whether the authenticator verified the user at sign-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub user_verified: bool,
@@ -123,6 +128,10 @@ pub struct GrantReauth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 253))]
     pub credential: Option<String>,
+    /// `<uid>/<generation>` of that `Credential`, as in the spec.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 256))]
+    pub credential_version: Option<String>,
     /// Whether the authenticator verified the user.
     #[serde(default)]
     pub user_verified: bool,
