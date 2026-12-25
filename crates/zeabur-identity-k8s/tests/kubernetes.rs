@@ -577,7 +577,7 @@ mod tests {
         use proptest::strategy::{Strategy as _, ValueTree as _};
         use proptest::test_runner::TestRunner;
         use url::{Host, Url};
-        use zeabur_identity_k8s::clients::redirect_uri_allowed;
+        use zeabur_identity_api::registration::redirect_uri_allowed;
 
         let env = Env::new().await;
         let clients: Api<OAuthClient> = env.admin_api();
@@ -1213,8 +1213,8 @@ mod tests {
 
         // A client from `zeabur-identityctl client create` passes admission. It is created before
         // the directory starts, so the directory's initial list includes it.
-        let registration = zeabur_identity_k8s::clients::register(
-            zeabur_identity_k8s::clients::NewClient {
+        let registration = zeabur_identity_api::registration::register(
+            zeabur_identity_api::registration::NewClient {
                 grant_types: zeabur_identity_api::client::GrantType::DEFAULT.to_vec(),
                 client_id: "dashboard".into(),
                 kind: ClientType::Confidential,
@@ -1228,7 +1228,7 @@ mod tests {
         )
         .unwrap();
         env.admin_api::<OAuthClient>()
-            .create(&pp, &registration.client)
+            .create(&pp, &registration.manifest)
             .await
             .unwrap();
 

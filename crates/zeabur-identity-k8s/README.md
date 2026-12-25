@@ -17,8 +17,8 @@ garbage collection of expired objects, the install manifests, and the kube-apise
   `deploy/chart/identity/files/deployment.json` against them.
 - [`kube_config`](crate::kube_config), [`internal_tls`](crate::internal_tls): the
   kube-apiserver configuration and the in-cluster discovery certificate.
-- [`invitations`](crate::invitations), [`setup`](crate::setup), [`clients`](crate::clients): the
-  admin's side of `zeabur-identityctl invite`, `zeabur-identityctl setup-link` and `zeabur-identityctl client create`.
+- [`invitations`](crate::invitations), [`setup`](crate::setup): the admin's side of
+  `zeabur-identityctl invite` and `zeabur-identityctl setup-link`.
 
 ## Place in the workspace
 

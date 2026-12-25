@@ -1,25 +1,25 @@
-//! Client registration: the admin's side (`zeabur-identityctl client create`).
+//! Registers an `OAuthClient`: checks an application's values and generates its secret, for
+//! `zeabur-identityctl client create` and other programs that write clients.
 //!
 //! A confidential client's secret is stored as an unsalted SHA-256 hash
-//! ([`zeabur_identity_api::token_hash`]), which anyone with `get` on `OAuthClient`
-//! objects, or with the GitOps repository, can read. That is safe only for a high-entropy secret: a
-//! fast, unsalted hash of a password falls to an offline dictionary attack, and the server cannot
-//! tell, because it only ever sees the hash. So the secret is generated here, never chosen by a
+//! ([`token_hash`]), which anyone with `get` on `OAuthClient` objects, or with the GitOps
+//! repository, can read. That is safe only for a high-entropy secret: a fast, unsalted hash of a
+//! password falls to an offline dictionary attack, and the server cannot tell, because it only
+//! ever sees the hash. So the secret is generated here, never chosen by a
 //! person: 256 bits from the system CSPRNG, the same strength as every other secret Zeabur Identity
 //! hashes.
 //!
 //! The rules the `OAuthClient` schema enforces at admission are checked here too, so a mistake
 //! fails before `kubectl apply`, with a message that names the bad value.
 
-use kube::api::ObjectMeta;
+use kube::core::ObjectMeta;
 use thiserror::Error;
-use zeabur_identity_api::client::{
-    ClientType, GrantType, MAX_AUDIENCE, MAX_AUDIENCES, MAX_DISPLAY_NAME, MAX_REDIRECT_URI,
-    MAX_REDIRECT_URIS, OAuthClient, OAuthClientSpec,
+
+use crate::client::{
+    Algorithm, ClientRegistration, ClientType, GrantType, MAX_AUDIENCE, MAX_AUDIENCES,
+    MAX_DISPLAY_NAME, MAX_REDIRECT_URI, MAX_REDIRECT_URIS, OAuthClient, OAuthClientSpec,
 };
-use zeabur_identity_api::token_hash;
-use zeabur_identity_core::crypto::{hex, random};
-use zeabur_identity_keys::Algorithm;
+use crate::{hex, token_hash};
 
 /// Longest client ID. The client ID is the `OAuthClient` object name and also the
 /// `identity.zeabur.com/client` label value on grants, which Kubernetes caps at 63 characters.
@@ -90,16 +90,6 @@ pub struct NewClient {
     pub home_url: Option<String>,
 }
 
-/// A registered client, ready for `kubectl apply`.
-#[derive(Debug)]
-pub struct Registration {
-    /// The object; a confidential client's carries only the secret's hash.
-    pub client: OAuthClient,
-    /// A confidential client's secret: 64 lowercase hex digits. Shown once; it cannot be
-    /// recovered from the object.
-    pub secret: Option<String>,
-}
-
 /// Validates `new` and builds its `OAuthClient` in `namespace`, generating a secret for a
 /// confidential client.
 ///
@@ -107,17 +97,19 @@ pub struct Registration {
 ///
 /// Returns [`ClientError`] for a value the `OAuthClient` schema would reject, or when randomness
 /// fails.
-pub fn register(new: NewClient, namespace: &str) -> Result<Registration, ClientError> {
+pub fn register(new: NewClient, namespace: &str) -> Result<ClientRegistration, ClientError> {
     validate(&new)?;
     let secret = match new.kind {
         ClientType::Public => None,
-        ClientType::Confidential => Some(hex(
-            &random::<SECRET_BYTES>().map_err(|_crypto| ClientError::Crypto)?
-        )),
+        ClientType::Confidential => {
+            let mut bytes = [0_u8; SECRET_BYTES];
+            aws_lc_rs::rand::fill(&mut bytes).map_err(|_unspecified| ClientError::Crypto)?;
+            Some(hex(&bytes))
+        }
     };
-    let client = OAuthClient {
+    let manifest = OAuthClient {
         metadata: ObjectMeta {
-            name: Some(new.client_id),
+            name: Some(new.client_id.clone()),
             namespace: Some(namespace.to_owned()),
             ..ObjectMeta::default()
         },
@@ -134,7 +126,11 @@ pub fn register(new: NewClient, namespace: &str) -> Result<Registration, ClientE
             home_url: new.home_url,
         },
     };
-    Ok(Registration { client, secret })
+    Ok(ClientRegistration {
+        client_id: new.client_id,
+        secret,
+        manifest,
+    })
 }
 
 /// `grantTypes` for `grants`: absent for the default, so the object reads as before.
@@ -210,7 +206,7 @@ fn is_client_id(id: &str) -> bool {
 
 /// Whether `uri` is a redirect URI a browser can follow and the `OAuthClient` schema accepts.
 ///
-/// [`REDIRECT_URI_RULE`](zeabur_identity_api::client::REDIRECT_URI_RULE) is the floor: `https://` with a
+/// [`REDIRECT_URI_RULE`](crate::client::REDIRECT_URI_RULE) is the floor: `https://` with a
 /// host, or `http://127.0.0.1` / `http://[::1]` with a path (RFC 9700 §2.1, RFC 8252 §7.3), no
 /// fragment (RFC 6749 §3.1.2) and no user information. On top of it, `uri` must parse as a URL
 /// the way a browser parses it (the WHATWG URL Standard, which the `url` crate implements) and be
@@ -283,17 +279,18 @@ mod tests {
         assert!(secret.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_ne!(Some(&secret), second.secret.as_ref());
         assert_eq!(
-            first.client.spec.secret_hash,
+            first.manifest.spec.secret_hash,
             Some(token_hash(secret.as_bytes()))
         );
-        let json = serde_json::to_string(&first.client).unwrap();
+        let json = serde_json::to_string(&first.manifest).unwrap();
         assert!(!json.contains(&secret));
+        assert!(!format!("{second:?}").contains(second.secret.as_deref().unwrap()));
     }
 
     #[test]
     fn emitted_objects_satisfy_the_schema_rules() {
         let confidential = register(new_client(ClientType::Confidential), "ns").unwrap();
-        let client = &confidential.client;
+        let client = &confidential.manifest;
         assert_eq!(
             OAuthClient::api_version(&()),
             "identity.zeabur.com/v1alpha1"
@@ -318,8 +315,8 @@ mod tests {
 
         let public = register(new_client(ClientType::Public), "ns").unwrap();
         assert!(public.secret.is_none());
-        assert_eq!(public.client.spec.kind, ClientType::Public);
-        assert!(public.client.spec.secret_hash.is_none());
+        assert_eq!(public.manifest.spec.kind, ClientType::Public);
+        assert!(public.manifest.spec.secret_hash.is_none());
     }
 
     #[test]
@@ -331,19 +328,20 @@ mod tests {
             GrantType::DeviceCode,
         ];
         assert_eq!(
-            register(both, "ns").unwrap().client.spec.grant_types,
+            register(both, "ns").unwrap().manifest.spec.grant_types,
             Some(vec![GrantType::AuthorizationCode, GrantType::DeviceCode])
         );
         let mut device = new_client(ClientType::Public);
         device.grant_types = vec![GrantType::DeviceCode];
         device.redirect_uris = vec![];
-        let spec = register(device, "ns").unwrap().client.spec;
+        let spec = register(device, "ns").unwrap().manifest.spec;
         assert_eq!(spec.grant_types, Some(vec![GrantType::DeviceCode]));
         assert_eq!(spec.redirect_uris, Vec::<String>::new());
     }
 
-    /// The policy, by example. `tests/redirect_uris.rs` checks generated candidates against
-    /// every parser on the way to the browser, and the cluster tests against admission.
+    /// The policy, by example. `tests/redirect_uris.rs` in `zeabur-identity-k8s` checks generated
+    /// candidates against every parser on the way to the browser, and the cluster tests against
+    /// admission.
     #[test]
     fn redirect_uris_are_https_or_loopback_in_the_form_a_browser_uses() {
         for allowed in [

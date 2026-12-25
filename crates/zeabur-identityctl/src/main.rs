@@ -147,9 +147,8 @@ struct Resources {
 }
 
 fn client_create(args: ClientCreateArgs, format: OutputFormat) -> Result<(), Failure> {
-    use kube::ResourceExt as _;
-    use zeabur_identity_api::client::{ClientRegistration, ClientType, GrantType};
-    let new = zeabur_identity_k8s::clients::NewClient {
+    use zeabur_identity_api::client::{ClientType, GrantType};
+    let new = zeabur_identity_api::registration::NewClient {
         kind: match args.kind {
             ClientKind::Public => ClientType::Public,
             ClientKind::Confidential => ClientType::Confidential,
@@ -178,16 +177,12 @@ fn client_create(args: ClientCreateArgs, format: OutputFormat) -> Result<(), Fai
             "the authorization_code grant needs a redirect URI; give one with --redirect-uri",
         ));
     }
-    let registration = zeabur_identity_k8s::clients::register(new, &args.namespace)
+    let registration = zeabur_identity_api::registration::register(new, &args.namespace)
         .map_err(|error| Failure::new(Kind::InvalidCommandLine, error.to_string()))?;
     if format == OutputFormat::Json {
-        return print_json(serde_json::to_string_pretty(&ClientRegistration {
-            client_id: registration.client.name_any(),
-            secret: registration.secret,
-            manifest: registration.client,
-        }));
+        return print_json(serde_json::to_string_pretty(&registration));
     }
-    print_json(serde_json::to_string_pretty(&registration.client))?;
+    print_json(serde_json::to_string_pretty(&registration.manifest))?;
     if let Some(secret) = registration.secret {
         output::stderr(
             "Client secret (shown only once; the cluster keeps only its hash, so a lost secret has to be replaced):",
