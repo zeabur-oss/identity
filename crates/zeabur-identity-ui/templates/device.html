@@ -17,16 +17,16 @@
 {%- endblock -%}
 {%- block content %}
 {{ ui::status() }}
-<noscript>{% call ui::alert(m.noscript_title, "default", "Key", live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
+<noscript>{% call ui::alert(m.noscript_title) %}{{ m.noscript_body }}{% endcall %}</noscript>
 <form id="device" method="post" class="flex flex-col gap-5" novalidate
       data-msg-error="{{ m.generic_error }}" data-msg-working="{{ m.working }}"
       data-msg-approved-title="{{ m.device_approved_title }}" data-msg-approved-body="{{ m.device_approved_body }}"
       data-msg-denied-title="{{ m.device_denied_title }}" data-msg-denied-body="{{ m.device_denied_body }}">
   {% call ui::field("user-code", m.device_code_label) %}
-  <input id="user-code" name="user-code" type="text" value="{{ user_code }}" class="{{ ds::input() }} type-mono uppercase tracking-widest"
-         autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="32" required>
+  <input id="user-code" name="user-code" type="text" value="{{ user_code }}" class="{{ ds::mono_input() }} uppercase tracking-widest"
+         autocomplete="off" autocapitalize="characters" translate="no" spellcheck="false" maxlength="32" required>
   {% endcall %}
-  <button type="submit" class="{{ ds::button("default", "lg") }} w-full">{{ m.device_continue }}</button>
+  <button type="submit" class="{{ ds::button("default") }} w-full">{{ m.device_continue }}</button>
 </form>
 <div id="confirm" hidden class="flex flex-col gap-5">
   <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm leading-5">
@@ -36,8 +36,8 @@
     <dt class="text-secondary">{{ m.device_user }}</dt><dd id="confirm-user" class="text-main break-words"></dd>
   </dl>
   <div class="flex flex-col gap-3">
-    <button type="button" id="approve" class="{{ ds::button("default", "lg") }} w-full">{{ m.device_approve }}</button>
-    <button type="button" id="deny" class="{{ ds::button("secondary", "lg") }} w-full">{{ m.device_deny }}</button>
+    <button type="button" id="approve" class="{{ ds::button("default") }} w-full">{{ m.device_approve }}</button>
+    <button type="button" id="deny" class="{{ ds::button("secondary") }} w-full">{{ m.device_deny }}</button>
   </div>
 </div>
 {%- endblock %}

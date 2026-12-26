@@ -181,13 +181,11 @@ def stack(*paints: Paint) -> Layers:
 
 PAGE_BG = stack(paint("page"))  # base.html body: bg-surface-page
 CARD = stack(paint("card"))  # frame.html and the account sections: bg-card
-GROUP = stack(paint("surface-frame"))  # ui.html group: bg-surface-frame
-TILE = stack(paint("card"), paint("v2-surface-hover"))  # setup.html tile and row hover, help command
-ALERT = stack(paint("card"), paint("v2-surface-hover"))  # alert default: bg-v2-surface-hover
-ALERT_WARN = stack(paint("card"), paint("amber", 0.08))  # alert warn: bg-amber/8
-ALERT_FAIL = stack(paint("card"), paint("danger", 0.06))  # alert destructive: bg-danger/6
+PLANE = stack(paint("card"), paint("plane"))  # commands, codes, the chosen account: bg-plane
+HOVER = stack(paint("card"), paint("hover"))  # ds.html button ghost hover: bg-hover
+ALERT = stack(paint("card"), paint("muted"))  # ds.html alert: bg-muted
 DIALOG = stack(paint("popover"))  # ds.html dialog: bg-popover
-DIALOG_FOOTER = stack(paint("popover"), paint("v2-surface-hover"))  # dialog footer: bg-v2-surface-hover
+DIALOG_FOOTER = stack(paint("popover"), paint("muted"))  # dialog footer: bg-muted
 # button-primary and button-destructive: the lightest gradient stop.
 PRIMARY_LIGHTEST = stack(paint("#8340ff"))
 DESTRUCTIVE_LIGHTEST = stack(paint("destructive-from"))
@@ -199,30 +197,24 @@ COMMON: tuple[Pair, ...] = (
          source="card and field descriptions, #status, separator text, badge (text-secondary)"),
     Pair(name="error text on card", kind=Kind.TEXT, fg=paint("fail-strong"), bg=CARD,
          source="login/setup #error (text-fail-strong)"),
-    Pair(name="link on card", kind=Kind.TEXT, fg=paint("brand"), bg=CARD,
-         source="ui.html help_link, ds.html button link"),
     Pair(name="account title", kind=Kind.TEXT, fg=paint("text-main"), bg=PAGE_BG,
          source="account.html title, languages.html button hover (text-main)"),
     Pair(name="text on page", kind=Kind.TEXT, fg=paint("text-secondary"), bg=PAGE_BG,
          source="account.html first line, languages.html button (text-secondary)"),
     Pair(name="error text on page", kind=Kind.TEXT, fg=paint("fail-strong"), bg=PAGE_BG,
          source="account.html #error (text-fail-strong)"),
-    Pair(name="group title", kind=Kind.TEXT, fg=paint("text-secondary"), bg=GROUP,
-         source="ui.html group_header title and its ghost button, badge"),
-    Pair(name="group action hover", kind=Kind.TEXT, fg=paint("text-main"), bg=GROUP,
-         source="ui.html group_header, ds.html button ghost hover"),
-    Pair(name="text on tile", kind=Kind.TEXT, fg=paint("text-secondary"), bg=TILE,
-         source="setup.html option hint on hover, tile icon"),
-    Pair(name="focus outline against group", kind=Kind.FOCUS, fg=paint("focus-ring"), bg=GROUP,
-         source="ui.html group_header buttons, base.css :focus-visible"),
+    Pair(name="text on a grey block", kind=Kind.TEXT, fg=paint("text-main"), bg=PLANE,
+         source="totp.html secret and recovery codes, ui.html command (text-main)"),
+    Pair(name="quiet button hover", kind=Kind.TEXT, fg=paint("text-main"), bg=HOVER,
+         source="ds.html button ghost hover"),
+    Pair(name="quiet button on a grey block", kind=Kind.TEXT, fg=paint("text-secondary"), bg=PLANE,
+         source="password.html other account, ui.html copy button (text-secondary)"),
+    Pair(name="focus outline against a grey block", kind=Kind.FOCUS, fg=paint("focus-ring"), bg=PLANE,
+         source="password.html other account, base.css :focus-visible"),
     Pair(name="alert title", kind=Kind.TEXT, fg=paint("text-main"), bg=ALERT,
-         source="ds.html alert default"),
+         source="ds.html alert"),
     Pair(name="alert description", kind=Kind.TEXT, fg=paint("text-secondary"), bg=ALERT,
-         source="ds.html alert default, description text-secondary"),
-    Pair(name="warning alert text", kind=Kind.TEXT, fg=paint("warn-strong"), bg=ALERT_WARN,
-         source="ds.html alert warn, text-warn-strong"),
-    Pair(name="error alert text", kind=Kind.TEXT, fg=paint("fail-strong"), bg=ALERT_FAIL,
-         source="ds.html alert destructive (account.html), text-fail-strong"),
+         source="ds.html alert, description text-secondary"),
     Pair(name="primary button text", kind=Kind.TEXT, fg=paint("#ffffff"), bg=PRIMARY_LIGHTEST,
          source="ds.html button primary (button-primary), lightest gradient stop"),
     Pair(name="destructive button text", kind=Kind.TEXT, fg=paint("on-primary"), bg=DESTRUCTIVE_LIGHTEST,

@@ -1,4 +1,5 @@
 {%- extends "base.html" -%}
+{%- import "ds.html" as ds -%}
 {%- import "ui.html" as ui -%}
 {%- import "languages.html" as languages -%}
 {#- The frame of a short task: what it is, or how it ended, on the left; what to do on the right.
@@ -8,13 +9,15 @@
 {%- block body %}
 <header class="absolute top-3 right-4 md:right-8">{{ languages::menu(m, lang, langs) }}</header>
 <main class="flex min-h-svh flex-col items-center justify-center px-4 py-16 md:px-8">
-  <div data-slot="frame" class="grid w-full max-w-100 rounded-xl border border-v2-border bg-card md:not-alone:max-w-240 md:not-alone:grid-cols-2">
-    <div class="flex min-w-0 flex-col gap-8 px-6 pt-6 md:p-10 max-md:alone:pb-6">
-      {{ ui::brand() }}
-      {% block heading %}{% endblock %}
-    </div>
-    <div class="flex min-w-0 flex-col gap-5 p-6 md:p-10 alone:hidden">
-      {%- block content %}{% endblock -%}
+  <div data-slot="frame" class="{{ ds::card() }} w-full max-w-100 md:not-alone:max-w-240">
+    <div class="grid md:not-alone:grid-cols-2">
+      <div class="flex min-w-0 flex-col gap-8 px-6 pt-6 md:p-10 max-md:alone:pb-6">
+        {{ ui::brand() }}
+        {% block heading %}{% endblock %}
+      </div>
+      <div class="flex min-w-0 flex-col gap-5 p-6 md:p-10 alone:hidden">
+        {%- block content %}{% endblock -%}
+      </div>
     </div>
   </div>
 </main>

@@ -78,13 +78,15 @@ mod tests {
         while let Some(at) = rest.find("data-provider=\"") {
             rest = rest.get(at + "data-provider=\"".len()..).unwrap();
             let id = rest.get(..rest.find('"').unwrap()).unwrap().to_owned();
-            let inner = rest.get(rest.find('>').unwrap() + 1..rest.find("</button>").unwrap());
+            let markup = rest.get(id.len() + 1..rest.find("</button>").unwrap());
             let mut text = String::new();
-            let mut in_tag = false;
-            for c in inner.unwrap().chars() {
+            // A `>` inside an attribute, such as a class, does not end the tag.
+            let (mut in_tag, mut quoted) = (true, false);
+            for c in markup.unwrap().chars() {
                 match c {
+                    '"' if in_tag => quoted = !quoted,
                     '<' => in_tag = true,
-                    '>' => in_tag = false,
+                    '>' if !quoted => in_tag = false,
                     c if !in_tag => text.push(c),
                     _ => {}
                 }
