@@ -53,7 +53,7 @@ v0.3.0 及更早的版本由 `zeabur-oss/.github` 的 `release.yml` 簽署，驗
 設定發行版本與架構，再下載該版本的檔案：
 
 ```sh
-version=v0.1.1
+version=v0.4.0
 arch=arm64 # use amd64 for x86_64
 identity='^https://github\.com/zeabur-oss/identity/\.github/workflows/release\.yml@'
 gh release download "$version" --repo zeabur-oss/identity --dir downloaded
@@ -91,6 +91,8 @@ gh release download "$version" --repo zeabur-oss/identity --dir downloaded
 ```sh
 tar -xzf "downloaded/zeabur-identityctl-$version-linux-$arch.tar.gz"
 ./zeabur-identityctl --help
+install -Dm 0755 zeabur-identityctl "$HOME/.local/bin/zeabur-identityctl"
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
 </Step>
@@ -112,6 +114,12 @@ cosign verify-attestation --type cyclonedx --certificate-identity-regexp "$ident
   --certificate-github-workflow-ref "refs/tags/$version" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image"
 docker pull --platform "linux/$arch" "$image"
+```
+
+兩項驗證都通過、映像檔也下載成功後，設定安裝時要用的環境變數：
+
+```sh
+export ZEABUR_IDENTITY_IMAGE="$image"
 ```
 
 </Step>

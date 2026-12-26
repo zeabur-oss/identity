@@ -3,7 +3,7 @@ title: Register passkeys again after changing the Identity hostname
 description: Check the new issuer, recover an existing administrator account, and help users register passkeys on the new host.
 ---
 
-If you changed only the Zeabur dashboard URL, everyone can keep using their passkeys. Moving Zeabur Identity to a new hostname is different. Identity uses the hostname in its issuer URL as the WebAuthn relying party ID (RP ID). A passkey registered at `identity.example.com` won’t work at `login.example.com`, even if both names point to the same cluster and the passkey has synced to every device.
+If you changed only the Zeabur OSS dashboard URL, everyone can keep using their passkeys. Moving Zeabur Identity to a new hostname is different. Identity uses the hostname in its issuer URL as the WebAuthn relying party ID (RP ID). A passkey registered at `identity.example.com` won’t work at `login.example.com`, even if both names point to the same cluster and the passkey has synced to every device.
 
 Some users will still be able to sign in with a password. When they try to [add a passkey on the account page](../users/manage-users.mdx), however, Identity asks them to confirm the change with an existing passkey, which they can no longer use on the new host. These users need the same help as anyone who relied on a passkey to sign in. Users who can sign in and don’t need a new passkey can skip recovery.
 
@@ -25,7 +25,7 @@ If the provider accepts more than one callback URL, add the new URL ahead of tim
 
 ## Switch to the new issuer
 
-Point the new hostname at your ingress and make sure the TLS certificate covers it. If you installed Identity on its own, set `issuer` in the Identity chart. If you installed it with Zeabur, set `identity.issuer` in the Zeabur chart. Use the full HTTPS URL without a path in either case. For a manifest installation, update `ZEABUR_IDENTITY_ISSUER` and regenerate the manifests with the same options you used to install Identity.
+Point the new hostname at your ingress and make sure the TLS certificate covers it. If you installed Identity on its own, set `issuer` in the Identity chart. If you installed it with Zeabur OSS, set `identity.issuer` in the Zeabur OSS chart. Use the full HTTPS URL without a path in either case. For a manifest installation, update `ZEABUR_IDENTITY_ISSUER` and regenerate the manifests with the same options you used to install Identity.
 
 Once you’ve applied the changes, check the discovery document at your new URL. Replace `https://login.example.com` with your issuer URL.
 
@@ -65,11 +65,11 @@ zeabur-identityctl setup-link --namespace "$NS" --issuer "$ZEABUR_IDENTITY_ISSUE
   --username "$RECOVERY_USER" --reset
 ```
 
-Anyone with the link can take over the account until the link is used or expires. The default lifetime is one hour. If you’re helping someone else, check the hostname without opening the link and send it directly to them through the private channel you agreed on. Keep the link out of issue trackers and logs.
+Anyone with the link can take over the account until the link is used, expires or is replaced. Issuing another setup link in the same namespace invalidates the previous one, even for a different user. The default lifetime is one hour. If you’re helping someone else, check the hostname without opening the link and send it directly to them through the private channel you agreed on. Keep the link out of issue trackers and logs.
 
 ## Register a passkey and verify access
 
-Have the account owner open the link on their own device, check the hostname and choose **Create a passkey**. Once they’ve followed the browser prompts, ask them to sign in at `https://login.example.com/account` in a private window using the new passkey. If they use the Zeabur dashboard, check that signing in takes them back to the dashboard.
+Have the account owner open the link on their own device, check the hostname and choose **Create passkey**. Once they’ve followed the browser prompts, ask them to sign in at `https://login.example.com/account` in a private window using the new passkey. To test Zeabur OSS, start a separate sign-in from its dashboard and confirm that the browser returns there.
 
 To verify cluster access, switch back to the administrator’s usual OIDC kubeconfig. Sign in again and run `kubectl auth whoami` to check the username and groups. Once the administrator has access, repeat the recovery process for each user who requests it.
 

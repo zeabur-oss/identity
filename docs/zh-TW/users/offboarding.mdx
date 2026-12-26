@@ -14,15 +14,16 @@ kubectl -n zeabur-identity delete zbgrant -l identity.zeabur.com/user=alice
 
 每個已登入的工作階段都對應一個 `Grant`。上面的指令會列出並刪除 `alice` 的所有工作階段。
 
-刪除後，這些工作階段就無法再更新權杖。使用者手上的權杖到期前仍可使用，最長 10 分鐘。
+刪除後，這些工作階段就無法再更新權杖。已核發的存取權杖和 ID 權杖在到期前仍可使用，預設最長 10 分鐘，可設定為最長 1 小時。
 
 ## 通行密鑰遺失時救援帳號
 
 ```sh
+export ZEABUR_IDENTITY_ISSUER=https://identity.example.test  # 請換成你的 Issuer 網址
 zeabur-identityctl setup-link --username alice --reset
 ```
 
-這個指令會刪除 `alice` 的所有認證資訊、工作階段、尚未接受的邀請，以及還沒用過的設定連結。認證資訊包含通行密鑰、密碼（連同驗證器 App 和備援碼），以及已連結的外部帳號。
+這個指令會刪除 `alice` 的認證資訊、工作階段和尚未接受的邀請。同一個命名空間只能有一個有效的設定連結。產生新連結後，先前的設定連結就會失效，即使是給其他使用者的也一樣。若已啟用邀請功能，要同時救援多個帳號時請改用邀請。如果重設時有人正在註冊，可能會留下新的認證資訊。重設後請執行 `kubectl -n zeabur-identity get zbcred -l identity.zeabur.com/user=alice` 檢查。認證資訊包含通行密鑰、密碼（連同驗證器 App 和備援碼），以及已連結的外部帳號。
 
 指令會輸出新的單次設定連結，有效時間為 1 小時。如果指令回報錯誤，請再執行一次，完成重設。
 
@@ -34,7 +35,7 @@ zeabur-identityctl setup-link --username alice --reset
 
 發出連結時，`User` 會新增 `SetupLinkIssued` 事件。有人使用連結後，`User` 會新增 `SetupLinkRedeemed` 事件。
 
-一般帳號也可以改用邀請：
+如果伺服器已啟用 `--invitations`，一般帳號也可以改用邀請：
 
 ```sh
 zeabur-identityctl invite --username alice --reset
@@ -50,7 +51,7 @@ kubectl -n zeabur-identity patch zbuser alice --type=merge -p '{"spec":{"disable
 
 移除使用者前，先停用帳號。停用後，使用者無法登入，工作階段也無法再更新權杖，設定連結與邀請也會失效。
 
-停用帳號不會刪除任何資料。把 `disabled` 改回 `false` 就能還原帳號。
+停用帳號本身不會刪除任何資料。停用期間，如果應用程式用目前或上一個更新權杖要求更新，該工作階段就會結束。把 `disabled` 改回 `false` 就能還原帳號。
 
 執行下列指令確認狀態：
 
@@ -70,7 +71,7 @@ kubectl -n zeabur-identity delete zbuser alice
 
 這些物件都綁定原本 `User` 的 UID。即使建立同名的 `User`，新物件也會取得新的 UID。
 
-使用者手上的權杖到期前仍可使用，最長 10 分鐘。
+已核發的存取權杖和 ID 權杖在到期前仍可使用，預設最長 10 分鐘，可設定為最長 1 小時。
 
 Kubernetes 垃圾回收機制稍後會刪除相關物件。如果要立即刪除，可以在刪除 `User` 前或後執行：
 

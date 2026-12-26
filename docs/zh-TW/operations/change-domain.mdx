@@ -3,7 +3,7 @@ title: 更換 Identity 網域後重新註冊通行密鑰
 description: 確認新的 issuer，先救援既有管理員帳號，再協助使用者在新網域註冊通行密鑰。
 ---
 
-如果你只更換 Zeabur 面板的網址，登入時仍會前往原本的 Zeabur Identity，大家都可以繼續使用現有的通行密鑰。但如果你把 Identity 從 `identity.example.com` 搬到 `login.example.com`，即使兩個網址都指向同一個叢集，使用者也得重新註冊通行密鑰。這是因為 Identity 會以簽發者（issuer）的主機名稱作為 WebAuthn 的信賴方識別碼（RP ID），而密碼管理工具在裝置之間同步通行密鑰時，並不會改變這個識別碼。
+如果你只更換 Zeabur 開源版管理面板的網址，登入時仍會前往原本的 Zeabur Identity，大家都可以繼續使用現有的通行密鑰。但如果你把 Identity 從 `identity.example.com` 搬到 `login.example.com`，即使兩個網址都指向同一個叢集，使用者也得重新註冊通行密鑰。這是因為 Identity 會以簽發者（issuer）的主機名稱作為 WebAuthn 的信賴方識別碼（RP ID），而密碼管理工具在裝置之間同步通行密鑰時，並不會改變這個識別碼。
 
 有些使用者換了網域後，還是可以用密碼登入，卻在[帳號頁新增通行密鑰](../users/manage-users.mdx)時卡住了。這是因為新增通行密鑰時，Identity 會要求使用者再用一把已經註冊的通行密鑰確認身分。遇到這種情況，或是使用者原本就只能用通行密鑰登入，才需要由管理員協助救援。如果使用者能照常登入，也不打算新增通行密鑰，就不必重設帳號。
 
@@ -25,7 +25,7 @@ description: 確認新的 issuer，先救援既有管理員帳號，再協助使
 
 ## 更換 Identity 網址並驗證登入
 
-將新網域指向叢集的 Ingress，並備妥 HTTPS 憑證後，請依安裝方式設定新的 issuer。單獨安裝 Identity 時，請修改 Identity chart 的 `issuer`，隨 Zeabur 一起安裝時，則修改 Zeabur chart 的 `identity.issuer`。兩者都要填入完整的 HTTPS 網址，不含路徑。如果當初是用 manifest 安裝，請改好 `ZEABUR_IDENTITY_ISSUER`，沿用原本的選項重新產生並套用 manifest。
+將新網域指向叢集的 Ingress，並備妥 HTTPS 憑證後，請依安裝方式設定新的 issuer。單獨安裝 Identity 時，請修改 Identity chart 的 `issuer`。隨 Zeabur 開源版一起安裝時，則修改 Zeabur 開源版的 Helm chart 的 `identity.issuer`。兩者都要填入完整的 HTTPS 網址，不含路徑。如果當初是用 manifest 安裝，請改好 `ZEABUR_IDENTITY_ISSUER`，沿用原本的選項重新產生並套用 manifest。
 
 套用設定後，將下方的 `https://login.example.com` 換成你的新網址，檢查 Identity 對外公布的 OIDC 設定。
 
@@ -40,7 +40,7 @@ curl -fsS "$ZEABUR_IDENTITY_ISSUER/.well-known/openid-configuration"
 
 每個提供者都要測試一次。請已經連結該外部帳號的使用者開啟無痕視窗登入，確認瀏覽器會回到新網域，而且登入後看到的仍是原本的 Identity 帳號。如果提供者顯示重新導向 URI 不符，請逐字比對登記的回呼網址，尤其是 `/upstream/` 後面的名稱。
 
-如果已經回到 Identity，卻看到「此帳號尚未連結」，就要核對上游的 issuer 和帳號 ID。GitHub 使用數字帳號 ID，OIDC 提供者則使用 `sub`。有些提供者會依回呼網址的網域產生不同的識別碼（pairwise subject identifier），因此同一個人換了網域後，取得的 `sub` 也可能跟著改變。這時請先核對使用者身分，再協助重新連結。
+如果已經回到 Identity，卻看到「這個帳號尚未連結」，就要核對上游的 issuer 和帳號 ID。GitHub 使用數字帳號 ID，OIDC 提供者則使用 `sub`。有些提供者會依回呼網址的網域產生不同的識別碼（pairwise subject identifier），因此同一個人換了網域後，取得的 `sub` 也可能跟著改變。這時請先核對使用者身分，再協助重新連結。
 
 ## 先救援一位管理員
 
@@ -65,10 +65,10 @@ zeabur-identityctl setup-link --namespace "$NS" --issuer "$ZEABUR_IDENTITY_ISSUE
   --username "$RECOVERY_USER" --reset
 ```
 
-設定連結預設一小時後失效，在此之前，任何拿到連結的人都能接管這個帳號。如果你是替別人救援，請核對網址中的主機名稱後，透過事先約好的私人管道把連結交給本人，不要代為開啟，也不要把連結貼到 Issue 或寫入日誌。
+設定連結只能使用一次，預設一小時後失效。只要連結還有效，任何拿到連結的人都能接管這個帳號。在同一個 Namespace 產生新的設定連結，即使是給其他使用者，也會讓前一個連結失效。如果你是替別人救援，請核對網址中的主機名稱後，透過事先約好的私人管道把連結交給本人，不要代為開啟，也不要把連結貼到 Issue 或寫入日誌。
 
 ## 註冊新通行密鑰，確認登入權限
 
-請帳號本人在自己的裝置上開啟連結，確認網址列顯示的是新網域後，選擇**建立通行密鑰**，依照瀏覽器的提示完成註冊。接著，另開無痕視窗前往 `https://login.example.com/account`，試著用新通行密鑰登入。如果平常也用 Zeabur 面板，請一併確認登入後能順利回到面板。
+請帳號本人在自己的裝置上開啟連結，確認網址列顯示的是新網域後，選擇**建立通行密鑰**，依照瀏覽器的提示完成註冊。接著，另開無痕視窗前往 `https://login.example.com/account`，試著用新通行密鑰登入。若要測試 Zeabur 開源版，請另外從管理面板登入，確認瀏覽器會回到面板。
 
 要確認管理員已經能透過 Identity 管理叢集，請切回這位管理員平常使用的 OIDC kubeconfig，重新登入後執行 `kubectl auth whoami`，核對帳號和群組。確認權限無誤後，再逐一替提出救援要求的使用者查核、重設帳號。即使外部帳號在切換網域後還能正常登入，重設時也會解除連結，因此請提醒使用者依照登入政策，在帳號頁重新連結外部帳號，並重新設定其他需要的登入方式。

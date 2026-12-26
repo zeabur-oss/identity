@@ -24,11 +24,9 @@ An agent such as Claude Code or Codex can follow these pages for you. Add the Ze
 npx skills add zeabur-oss/identity
 ```
 
-The skill points the agent to the page for each task and keeps one-time links and client secrets for you alone.
+The skill points the agent to the page for each task and instructs the agent to give one-time links only to you and store client secrets directly in the application's Kubernetes Secret.
 
 ### Get started
-
-Each step ends with a command that checks it worked.
 
 - [Install on k3s on Ubuntu and sign in to kubectl](get-started/quickstart.mdx): Install k3s and Zeabur Identity on a new server, set up the first admin, and sign in from your computer.
 - [Install Zeabur Identity on an existing cluster](get-started/existing-cluster.mdx): Bring a cluster-admin kubeconfig and an HTTPS Issuer URL.

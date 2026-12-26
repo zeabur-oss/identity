@@ -3,7 +3,7 @@ title: 更换 Identity 域名后重新注册通行密钥
 description: 检查新的 issuer，先恢复现有管理员账号，再帮助用户在新域名下注册通行密钥。
 ---
 
-如果只修改了 Zeabur 面板的访问地址，用户登录时仍会跳转到原来的 Zeabur Identity，已有的通行密钥也能照常使用。但如果把 Identity 从 `identity.example.com` 迁移到 `login.example.com`，即使这两个域名指向同一个集群，用户也需要重新注册通行密钥。这是因为 Identity 使用签发者（issuer）的主机名作为 WebAuthn 的依赖方标识符（RP ID），而密码管理器在不同设备之间同步通行密钥时，并不会改变这个标识符。
+如果只修改了 Zeabur 开源版管理面板的访问地址，用户登录时仍会跳转到原来的 Zeabur Identity，已有的通行密钥也能照常使用。但如果把 Identity 从 `identity.example.com` 迁移到 `login.example.com`，即使这两个域名指向同一个集群，用户也需要重新注册通行密钥。这是因为 Identity 使用签发者（issuer）的主机名作为 WebAuthn 的依赖方标识符（RP ID），而密码管理器在不同设备之间同步通行密钥时，并不会改变这个标识符。
 
 迁移后，有些用户仍能用密码登录，但在[账号页面添加通行密钥](../users/manage-users.mdx)时，会发现浏览器要求他们使用一把已经注册的通行密钥来验证身份。由于原来的通行密钥在新域名下无法使用，这些用户和原本只能用通行密钥登录的用户一样，都需要管理员协助恢复账号。如果用户可以正常登录，也没有添加通行密钥的需求，就不必重置账号。
 
@@ -25,7 +25,7 @@ description: 检查新的 issuer，先恢复现有管理员账号，再帮助用
 
 ## 更改 Identity 地址并验证登录
 
-将新域名指向集群的 Ingress，配置好 HTTPS 证书后，根据安装方式设置新的 issuer。如果单独安装了 Identity，请修改 Identity chart 的 `issuer`，如果是随 Zeabur 一起安装的，则修改 Zeabur chart 的 `identity.issuer`。这两项都应填写不含路径的完整 HTTPS 地址。如果最初使用清单安装，请更新 `ZEABUR_IDENTITY_ISSUER`，按照原有选项重新生成并应用清单。
+将新域名指向集群的 Ingress，配置好 HTTPS 证书后，根据安装方式设置新的 issuer。如果单独安装了 Identity，请修改 Identity chart 的 `issuer`。如果是随 Zeabur 开源版一起安装的，则修改 Zeabur 开源版的 Helm chart 的 `identity.issuer`。这两项都应填写不含路径的完整 HTTPS 地址。如果最初使用清单安装，请更新 `ZEABUR_IDENTITY_ISSUER`，按照原有选项重新生成并应用清单。
 
 应用配置后，将下面的 `https://login.example.com` 替换为你的新地址，检查 Identity 对外发布的 OIDC 配置。
 
@@ -65,10 +65,10 @@ zeabur-identityctl setup-link --namespace "$NS" --issuer "$ZEABUR_IDENTITY_ISSUE
   --username "$RECOVERY_USER" --reset
 ```
 
-设置链接默认一小时后失效，在此之前，任何拿到链接的人都可以接管该账号。如果你在帮其他人恢复账号，请核对链接中的主机名后，通过事先约定的私密渠道将链接发给本人，不要代为打开，也不要将链接贴到 Issue 或写入日志。
+设置链接只能使用一次，默认一小时后失效。链接有效期间，任何拿到链接的人都能接管该账号。在同一个命名空间中生成新的设置链接会使上一个链接失效，即使新链接是给其他用户的。如果你在帮其他人恢复账号，请核对链接中的主机名后，通过事先约定的私密渠道将链接发给本人，不要代为打开，也不要将链接贴到 Issue 或写入日志。
 
 ## 注册新通行密钥并验证权限
 
-请用户在自己的设备上打开链接，确认地址栏显示的是新域名后，选择**创建通行密钥**，按浏览器提示完成注册。接下来，另开一个无痕窗口访问 `https://login.example.com/account`，尝试使用新通行密钥登录。如果平时也使用 Zeabur 面板，请一并确认登录后能正常返回面板。
+请用户在自己的设备上打开链接，确认地址栏显示的是新域名后，选择**创建通行密钥**，按浏览器提示完成注册。接下来，另开一个无痕窗口访问 `https://login.example.com/account`，尝试使用新通行密钥登录。如需测试 Zeabur 开源版，请另外从管理面板登录，确认浏览器能返回面板。
 
 要验证管理员能否通过 Identity 管理集群，请切换到这位管理员平时使用的 OIDC kubeconfig，重新登录后运行 `kubectl auth whoami`，核对用户名和用户组。确认权限无误后，再逐一为申请恢复账号的用户核实身份并重置账号。即使更换域名后外部账号仍能正常登录，重置也会解除原有关联，因此请提醒用户根据登录策略，在账号页面重新关联外部账号，并重新设置其他需要的登录方式。

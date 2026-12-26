@@ -53,7 +53,7 @@ You need the GitHub CLI (`gh`), `cosign` 3.0.5 or later, and GNU `sha256sum`. Yo
 Set the release version and architecture, then download the files for that version:
 
 ```sh
-version=v0.1.1
+version=v0.4.0
 arch=arm64 # use amd64 for x86_64
 identity='^https://github\.com/zeabur-oss/identity/\.github/workflows/release\.yml@'
 gh release download "$version" --repo zeabur-oss/identity --dir downloaded
@@ -91,6 +91,8 @@ After both checks pass, extract the archive and try the CLI:
 ```sh
 tar -xzf "downloaded/zeabur-identityctl-$version-linux-$arch.tar.gz"
 ./zeabur-identityctl --help
+install -Dm 0755 zeabur-identityctl "$HOME/.local/bin/zeabur-identityctl"
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
 </Step>
@@ -112,6 +114,12 @@ cosign verify-attestation --type cyclonedx --certificate-identity-regexp "$ident
   --certificate-github-workflow-ref "refs/tags/$version" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image"
 docker pull --platform "linux/$arch" "$image"
+```
+
+After both verification commands and the pull succeed, save the image reference for installation:
+
+```sh
+export ZEABUR_IDENTITY_IMAGE="$image"
 ```
 
 </Step>

@@ -7,7 +7,7 @@ Zeabur Identity lets Kubernetes users sign in with a passkey, a password or an u
 
 Zeabur Identity is not OpenID Certified. The OpenID Foundation `oidcc-basic-certification-test-plan` ran once on v0.3.4, but the result is not a certification. The plan sends no `code_challenge`, and Zeabur Identity always requires PKCE, so the run used a build with PKCE made optional. The other failed cases come from the missing single sign-on (SSO) session: `prompt=none` while signed in, `id_token_hint` and `max_age`.
 
-Every requirement has an automated test. The whole flow is checked on a real k3s cluster and with Keycloak.
+Requirements are checked through automated tests and manual review. The whole flow is checked on a real k3s cluster and with Keycloak.
 
 Specification numbers are in the footnotes. Maintainers keep the row-by-row list of code and tests in `docs/internal/conformance.md` in the repository.
 
@@ -16,31 +16,34 @@ Specification numbers are in the footnotes. Maintainers keep the row-by-row list
 kube-apiserver finds the signing keys in the discovery document, then uses them to verify every access token. The document and the keys must therefore be right.
 
 - The discovery document is served at both the OpenID Connect and the OAuth standard locations. The two documents are identical, and `issuer` matches[^discovery].
-- Tokens use only ES256 and RS256. A key is used for one algorithm. The server accepts no `jku` or `x5u` header, which let an attacker choose the key source, and no `none` algorithm[^jose].
+- Tokens use only ES256 and RS256. A key is used for one algorithm. The server omits `jku` and `x5u` from issued tokens, ignores them when selecting verification keys and rejects the `none` algorithm[^jose].
 - A new key is published for a while before it signs, and a retired key stays published for a while. A key change therefore does not break the kube-apiserver cache[^rotation].
 - Access tokens use the `at+jwt` type, with a separate `aud` for each resource[^jwt-at].
-- CI runs `kubectl auth whoami` on k3s every time. RKE2 v1.36.5+rke2r1 was checked by hand[^kep].
+- The Kubernetes CI job runs `kubectl auth whoami` on k3s. RKE2 v1.36.5+rke2r1 was checked by hand[^kep].
 
 ## The sign-in flow
 
 Browsers use the authorization code flow, with several extra restrictions. A client registered for it can also use the device authorization grant, for devices without a browser.
 
 - PKCE is required, and only S256 is accepted[^pkce].
-- A redirect URI must match exactly. Only the port of a loopback address may differ. When an authorization request is wrong, the server shows an error page and never redirects to an address it cannot trust[^redirect].
-- An authorization code works once. If a code is used again, the tokens it already issued are revoked[^code].
-- A refresh token is replaced at each use. When an old token appears again, it was stolen, and the whole refresh family is revoked[^refresh].
+- A redirect URI must match exactly. Only `http://127.0.0.1` and `http://[::1]` may use a different port. The host, path and query must still match. If the client or redirect URI cannot be trusted, the server shows an error page without redirecting. Other authorization errors can redirect to the validated URI[^redirect].
+- An authorization code works once. When the server detects code reuse, it revokes the associated refresh grant. Previously issued access and ID tokens remain valid until they expire[^code].
+- A refresh token is replaced at each use. Reusing the immediately previous token revokes the whole refresh family. Concurrent refreshes can trigger this too. Older tokens are rejected without revoking an active family[^refresh].
 - Authorization responses carry `iss`, which stops mix-up attacks[^iss].
 - Pushed authorization requests and token revocation are supported[^par].
 - Every authorization request asks for a new sign-in, because there is no SSO session. `max_age` and `prompt=login` are therefore always met[^core].
-- With the device authorization grant, the user enters the code on the sign-in page, signs in, sees the client, the audience and the code, and approves or denies. A device code issues tokens once. Each address can try 10 wrong codes per 10 minutes. Each client can have at most 64 pending device sign-ins. Pending device sign-ins are kept in memory, so a restart ends them[^device].
+- On `/device`, enter or confirm the **Code** and sign in. Check the application, audience and code before selecting **Approve** or **Deny**. A device code can issue tokens only once[^device].
+  - Each IPv4 address or IPv6 `/64` has a ten-minute window starting with its first failed lookup. After 10 failures, the server refuses further entries from that source for the rest of the window. A separate limit of 1,000 failures in ten minutes blocks everyone for the rest of that window. Expired and unavailable codes count as failures.
+  - The server uses the last entry in `X-Forwarded-For` or, if absent or invalid, the connection’s peer address. Unknown sources share one counter. When all 4,096 source counters are in use, new sources must wait for one to expire.
+  - The server retains up to 64 device grants per client and 1,024 overall. These limits include grants retained for up to ten minutes after expiry. Restarting the server clears the grants and counters.
 
 ## Ways to sign in
 
 The sign-in page offers a passkey, a password and an upstream account. A regular account can use any of them.
 
 - Passkeys use WebAuthn. They must be discoverable and need user verification (fingerprint, face or PIN). Browser autofill is supported[^webauthn].
-- A password sign-in gives the same answer for an unknown user, a wrong password and a blocked browser. Wrong attempts are counted for each browser. The sign-in can ask for a code from an authenticator app. Each code and each recovery code works once[^totp].
-- The first admin exists only through a one-time setup link. There is no "first visitor becomes admin". A link works once and expires.
+- An unknown user, a wrong password and a blocked browser without a valid device cookie for that user get the same error. Browsers without a valid cookie share one counter per account. Browsers with a valid cookie have separate counters and receive HTTP 429 with `Retry-After` when blocked. The sign-in can ask for a code from an authenticator app. Each code and each recovery code works once[^totp].
+- The first admin can get a one-time setup link through `setup-link` or, when invitations are enabled, `invite --admin`. There is no "first visitor becomes admin". A link works once and expires.
 - An invitation works once and only for the invited user. The service account cannot create invitations.
 - Setup links and invitations are bound to the user's UID. If a user is deleted and a new user gets the same name, the old links, codes and refresh tokens do not apply to the new user.
 - The sign-in pages have no inline script or style, send headers against clickjacking, and never put tokens in browser storage[^csp].
@@ -54,9 +57,9 @@ Accounts are either admin or regular. The `admin-sign-in` setting limits how adm
 - `passkey`: a passkey only.
 - `device-bound-passkey`: a device-bound passkey only. A synced passkey can neither sign in nor be enrolled.
 - Unless `admin-sign-in` is `any`, admins cannot sign in with or link a provider that is not marked `mfa: Enforced`, such as GitHub or Google. The mark is the operator's statement. Zeabur Identity does not read the `amr` that the provider reports.
-- The server checks this limit at sign-in, at code exchange and at every refresh. A session that no longer qualifies ends at its next refresh.
+- The server checks the provider's MFA declaration at sign-in. At code exchange and every refresh, it checks the recorded sign-in method against the current account policy. A session that no longer qualifies ends at its next refresh.
 - Only admin tokens carry the `admins` group, and they are shorter (5 minutes, against 10 for a regular account). The CRD does not allow `admins` in `spec.groups`.
-- A refresh session ends after 1 hour idle, or 15 minutes for an admin with several teams or with `device-bound-passkey`. Every session ends 12 hours after sign-in. These limits follow NIST SP 800-63B-4 AAL2[^nist].
+- Account-page sessions last up to 1 hour. Refresh sessions have configurable limits. By default, they end after 1 hour of inactivity and no later than 12 hours after sign-in. The default idle limit for admins is 15 minutes when `teams: multiple` or `admin-sign-in: device-bound-passkey` applies. These limits follow NIST SP 800-63B-4 AAL2[^nist].
 - The first admin is bound to `cluster-admin` and needs no second sign-in. A refresh follows the account type, so a regular account keeps no admin rights.
 
 ## The account page
@@ -64,28 +67,30 @@ Accounts are either admin or regular. The `admin-sign-in` setting limits how adm
 Users manage their passkeys, password and linked upstream accounts at `/account`.
 
 - Every read and write is limited to the signed-in user. Names in a request only choose among that user's own items.
-- Before a user adds or removes a passkey, or links or unlinks an upstream account, the user must verify again with a passkey within the last five minutes[^reauth].
-- Changing or removing a password needs the current password. Wrong attempts share the limits of sign-in. After a change or removal, the user's other sessions end.
+- Adding or removing a passkey, starting an upstream account link or unlinking an account requires passkey verification less than five minutes earlier. Signing in with a passkey counts. The linking callback must return to the same active account session within ten minutes[^reauth].
+- Changing or removing a password needs the current password. Wrong attempts share the limits of sign-in. Changing or removing the password invalidates other sessions that still rely on it. The server tries to end all other sessions and reports if any may remain.
 - The last way to sign in can never be removed, even when several removals run at the same time.
-- A session is valid only while the credential of its latest authentication exists, unchanged. Removing a passkey or a linked account, or changing or removing a password, ends the sessions that it signed in.
-- Every change leaves an audit log line and an `Event` on the `User`. They record the actor, the credential, the device model, the IP address and the browser.
+- A session is valid only while the credential of its latest authentication exists, unchanged. Removing a passkey or a linked account, or changing or removing a password, invalidates sessions that still rely on that credential.
+- The server logs changes and tries to create an `Event` on the `User`. Records include the actor and, when available, the credential, authenticator AAGUID, IP address and browser user agent.
 - The account page publishes `/.well-known/passkey-endpoints`, so browsers and password managers can find the enrol and manage pages[^passkey-endpoints].
 
 ## Upstream sign-in (GitHub and OpenID providers)
 
 An upstream account signs in only to an account that is already linked. It never creates a user.
 
-- A link is made only through a setup link, an invitation, or the account page of a signed-in user. Linking from the account page needs a fresh passkey verification.
+- A link is made only through a setup link, an invitation, or the account page of a signed-in user.
 - One upstream account cannot link to two users.
-- At sign-in the server checks `state`, PKCE and `iss`, and in the ID token the signature, `iss`, `aud`, `azp`, `exp` and `nonce`[^upstream].
+- Sign-in uses single-use `state` and S256 PKCE. The callback must match an unexpired request for the same provider and issuer. The optional `iss` parameter may appear only once and must match the original issuer exactly[^upstream].
+  - GitHub sign-in uses the numeric account ID from the user API.
+  - For OpenID, the server verifies the ID token’s ES256 or RS256 signature, `iss` and `nonce`. For Google ID tokens only, `iss` may also be `accounts.google.com`. The client ID must be the sole audience in `aud` and match `azp` if present. The server checks `exp` for expiry and rejects a future `iat` if present. Both checks allow 60 seconds of clock skew. `sub` must contain 1–255 visible ASCII characters.
 - A new, changed or deleted provider, and a rotated client secret, apply at the next request with no restart. Deleting a provider does not delete the accounts linked through it.
 - The whole flow was checked with a real Keycloak. An unlinked account is refused, a linked account signs in, and an unlinked account is refused again.
 
 ## Storage and permissions
 
-All data is in Kubernetes custom resources. There is no other database.
+Persistent data uses Kubernetes resources, including custom resources and Secrets. Some temporary authorization state stays in memory. There is no other database.
 
-- Every "only once" action (authorization code, setup link, refresh rotation) uses a Kubernetes `resourceVersion` compare-and-swap. A cluster test sends 64 requests at once and checks that exactly one succeeds.
+- Setup links use conditional deletion with UID and `resourceVersion` checks. Refresh rotation uses a `resourceVersion` compare-and-swap. Authorization codes use an in-memory set of used IDs and a deterministic `Grant` name. A cluster test sends 64 requests at once and checks that exactly one succeeds.
 - The service account has least privilege. It reads a Secret only by name, cannot create Secrets and has no RBAC verbs.
 - A redirect URI is checked by CRD admission and by `zeabur-identityctl client create`. Only `https://` and a loopback `http://` with a path are accepted.
 - A generated client secret is 256 random bits, and only its hash is stored[^secret].
@@ -96,16 +101,16 @@ All data is in Kubernetes custom resources. There is no other database.
 - **SSO sessions and logout.** There is no SSO session, so there is no RP-Initiated Logout and no Back-Channel Logout[^logout].
 - **DPoP.** kube-apiserver accepts only bearer tokens, so DPoP would add nothing[^dpop].
 - **Rich Authorization Requests and step-up authentication.** kube-apiserver cannot evaluate `authorization_details` and never sends a step-up challenge. Admin rights come from a separate admin account instead, and `admin-sign-in` limits how it signs in.
-- **`ui_locales`.** The sign-in page picks its language from `Accept-Language` and ignores this parameter.
+- **`ui_locales` on the sign-in page.** `/login` uses a supported `?lang=` value, then `Accept-Language`. `/authorize` uses the first supported language in `ui_locales` for local error pages.
 - **Accessibility audit.** The contrast of every color pair is computed and meets WCAG 2.2 AA. There is no automated browser audit and no screen-reader pass yet[^wcag].
 - **Proof of AAL3.** `device-bound-passkey` relies on what the passkey reports about itself. Attestation is `none`.
 
 ## How it is checked
 
-Every guarantee has a test, and the maintainer list names each one. There are three kinds of test:
+The maintainer list records how each guarantee is checked. There are three kinds of test:
 
 - Unit and integration tests run in every CI run.
-- Cluster tests use k3s `v1.37.2` and run in every CI run.
+- Cluster tests default to k3s `v1.37.4-k3s1` and run for merge groups, scheduled runs and manual CI runs.
 - End-to-end tests use the Zeabur Identity container image. The Keycloak test needs its own server. Run it with `scripts/keycloak-e2e.sh`. It does not run in CI.
 
 For the supply-chain and build requirements, such as no `unsafe`, OSI licenses only, a non-root image without a shell, and image signing with an SBOM, see [Security](security.mdx) and [Releases](releases.mdx). For design decisions, see [Architecture](architecture.mdx).

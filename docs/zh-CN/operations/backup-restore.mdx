@@ -41,7 +41,7 @@ Zeabur Identity 用 `User` 对象的 UID 识别每个人。每个令牌的 `sub`
 | 集群的数据存储备份，以及发行版打开备份所需的服务器令牌、加密密钥与集群证书 | 这是保留 UID 与通行密钥的唯一方式。无法解密的快照无法用于恢复。 |
 | `users`、`credentials`、`oauthclients`、`upstreamproviders`（`*.identity.zeabur.com`） | 保存用户与组、通行密钥记录、密码哈希值（连同身份验证器密钥与恢复码）、已关联的外部账号、已注册的客户端，以及登录提供方。 |
 | Secret `zeabur-identity-signing-keys` | 保存所有签名私钥，包括即将启用与已退役的密钥。其他数据无法重建这些密钥。 |
-| Secret `zeabur-identity-password-key` | 保存 Zeabur Identity 哈希密码时加入的密钥。这个密钥还会加密身份验证器密钥，并签名记录每个浏览器输错次数的 Cookie。缺少这个 Secret，所有密码、验证码和恢复码都会失效，用户必须用设置链接重设密码。 |
+| Secret `zeabur-identity-password-key` | 保护密码哈希值、身份验证器密钥、恢复码和设备 Cookie。密钥丢失时，请参阅[密码密钥](#密码密钥)。 |
 | Secret `zeabur-identity-internal-ca` | 保存根 CA 与私钥。cert-manager 用它签发证书，供 kube-apiserver 连接内部地址时验证。这份 Secret 要与每台控制平面机器上的认证文件一起保存。cert-manager 会用它重新签发 `zeabur-identity-internal-tls`。 |
 | Deployment、Service、ServiceAccount、Role 与 RoleBinding `zeabur-identity`，以及 ClusterRoleBinding `zeabur-identity-cluster-admins` | 保存 Zeabur Identity 的运行方式与管理员权限。也要备份你为其他应用创建的 RoleBinding。 |
 | ConfigMap `zeabur-identity-settings`，如果你创建过 | 保存 `teams` 与 `admin-sign-in` 配置。缺少它时，所有配置都会回到默认值。 |
@@ -89,11 +89,13 @@ Zeabur Identity 用 `User` 对象的 UID 识别每个人。每个令牌的 `sub`
 
 ### 停止 Zeabur Identity 并导出资源
 
+如果你使用 `--discovery public`，并且没有内部 CA，请从下面导出 Secret 的命令中移除 `zeabur-identity-internal-ca`。恢复时跳过内部证书相关步骤，运行 `kube-config` 时继续使用 `--discovery public`。
+
 以下脚本会记录原来的副本数、停止 Zeabur Identity，并导出资源与挂载的 Secret。有命令失败时，脚本就会停止。
 
-```sh
+```bash
 umask 077
-NS=zeabur-identity
+NS=${NS:-zeabur-identity}  # 安装时的命名空间
 BACKUP=$(mktemp -d "$HOME/zeabur-identity-backup.XXXXXXXX")
 
 (
@@ -153,7 +155,7 @@ kubectl -n "$NS" scale deploy/zeabur-identity --replicas="$(cat "$BACKUP/replica
 
 如果你使用[在 k3s 上安装并登录](../get-started/quickstart.mdx)的配置，导出以下资源：
 
-```sh
+```bash
 (
   set -euo pipefail
   kubectl -n "$NS" get secret zeabur-identity-tls -o json > "$BACKUP/public-tls.json"
@@ -163,7 +165,7 @@ kubectl -n "$NS" scale deploy/zeabur-identity --replicas="$(cat "$BACKUP/replica
 
 如果你也启用了入门指南的登录速率限制，一并保存相关配置：
 
-```sh
+```bash
 (
   set -euo pipefail
   kubectl -n "$NS" get ingress zeabur-identity-rate-limited -o json > "$BACKUP/rate-limited-ingress.json"
@@ -182,7 +184,7 @@ kubectl -n "$NS" scale deploy/zeabur-identity --replicas="$(cat "$BACKUP/replica
 
 接着重新启动 Zeabur Identity，并加密导出文件：
 
-```sh
+```bash
 (
   set -euo pipefail
   kubectl -n "$NS" scale deploy/zeabur-identity \
@@ -265,7 +267,8 @@ cd "$RESTORE"
 API 开始响应后，立即停止 Zeabur Identity，并保持停止状态：
 
 ```sh
-kubectl -n zeabur-identity scale deploy/zeabur-identity --replicas=0
+NS=${NS:-zeabur-identity}  # 要恢复的命名空间
+kubectl -n "$NS" scale deploy/zeabur-identity --replicas=0
 ```
 
 按前面的创建备份流程获取的快照，副本数已经是 0。
@@ -291,7 +294,6 @@ kubectl -n zeabur-identity scale deploy/zeabur-identity --replicas=0
 保持 Zeabur Identity 停止，删除会话、邀请与设置链接：
 
 ```sh
-NS=zeabur-identity
 kubectl -n "$NS" delete grants.identity.zeabur.com --all
 kubectl -n "$NS" delete invitations.identity.zeabur.com --all
 kubectl -n "$NS" delete secret zeabur-identity-setup --ignore-not-found
@@ -307,7 +309,7 @@ kubectl -n "$NS" delete secret zeabur-identity-setup --ignore-not-found
 
 恢复配置 Secret、应用的客户端密钥、公网 TLS、路由，以及 kube-apiserver 的认证文件。
 
-使用原来的 Issuer 运行 `zeabur-identityctl kube-config`。它会让 cert-manager 使用恢复的 CA，为 `zeabur-identity` Service 的地址签发内部证书。
+运行 `zeabur-identityctl kube-config` 时，请沿用原来的 `--issuer`、`--namespace`、`--distro` 和 `--discovery` 配置，使用公开发现时跳过内部证书配置。
 
 如果输出与认证文件不同，按下方“签名密钥或内部证书丢失”一节处理。
 
@@ -330,7 +332,7 @@ kubectl -n "$NS" delete secret zeabur-identity-setup --ignore-not-found
 只有在没有数据存储备份时，才使用这个方式。恢复后：
 
 - 用户会获得新 UID，各应用收到的 `sub` 值也会改变。
-- 所有人都要注册新的通行密钥或重设密码。
+- 每个人都要选择登录策略允许的方式，注册新的通行密钥、设置新密码或关联外部账号。
 - 所有人都要重新登录。
 
 恢复到空的 Namespace 或集群。不要为了腾出空间，删除仍正常运行的生产环境 Namespace。
@@ -357,8 +359,8 @@ kubectl -n "$NS" delete secret zeabur-identity-setup --ignore-not-found
 
 以下脚本会移除旧集群的元数据，并以停用状态创建每位用户，避免有人意外获得访问权限：
 
-```sh
-NS=zeabur-identity   # the namespace you are restoring into
+```bash
+NS=${NS:-zeabur-identity}  # 要恢复的命名空间
 (
   set -euo pipefail
   for resource in users oauthclients upstreamproviders; do
@@ -371,7 +373,10 @@ NS=zeabur-identity   # the namespace you are restoring into
                        del(."kubectl.kubernetes.io/last-applied-configuration"))}),
          spec:(if .kind == "User" then .spec + {disabled:true} else .spec end)}]}
     ' "$resource.json" > "$resource.restore.json"
-    kubectl create -f "$resource.restore.json"
+    count=$(jq '.items | length' "$resource.restore.json")
+    if [ "$count" -gt 0 ]; then
+      kubectl create -f "$resource.restore.json"
+    fi
   done
 )
 ```
@@ -384,9 +389,9 @@ NS=zeabur-identity   # the namespace you are restoring into
 
 ### 恢复密钥、CA 与 Secret
 
-启动 Zeabur Identity 前，先恢复签名密钥、内部 CA、公网 TLS 与配置 Secret：
+启动 Zeabur Identity 前，先恢复签名密钥、内部 CA（如有）、公网 TLS 与配置 Secret：
 
-```sh
+```bash
 (
   set -euo pipefail
   for file in identity-secrets.json upstream-secret.json mounted-secret-*.json public-tls.json; do
@@ -424,7 +429,7 @@ NS=zeabur-identity   # the namespace you are restoring into
 
 不要从 `credentials.json`、`grants.json` 或 `invitations.json` 创建任何对象。
 
-旧通行密钥和密码都无法搭配新 UID。旧会话按用户名指向账号，因此旧刷新令牌能为当前使用该名称的人获取令牌。
+旧通行密钥和密码都无法搭配新 UID。会话绑定原来的用户名和 UID。即使用相同的用户名重建账号，旧刷新令牌也无法为新账号获取令牌。
 
 用户重新注册时，再自行关联外部账号。
 
@@ -434,7 +439,7 @@ NS=zeabur-identity   # the namespace you are restoring into
 
 ### 恢复一位管理员
 
-按下方内部证书的处理方式，让内部证书与 kube-apiserver 配置一致。恢复路由，并在仍隔离普通用户的状态下启动 Zeabur Identity。
+仅在使用内部发现时，才需要按下方步骤处理内部证书。恢复路由，并在仍隔离普通用户的状态下启动 Zeabur Identity。
 
 从恢复的用户中选一位现有管理员，查看这个账号：
 
@@ -446,7 +451,7 @@ kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
 
 确认这就是你要的账号，也确认对方的身份，再启用账号并生成设置链接。`--reset` 只能用于已经存在的用户：
 
-```sh
+```bash
 (
   set -euo pipefail
   kubectl -n "$NS" patch users.identity.zeabur.com "$RECOVERY_USER" \
@@ -466,7 +471,13 @@ kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
 
 ### 恢复其他用户与应用
 
-逐一启用审核通过的用户，并发送邀请，例如 `zeabur-identityctl invite --username alice`。不要只因为某人出现在备份中，就重新启用账号。
+确认服务器已启用 `--invitations`。逐一核对审核通过的账号和恢复的用户名，确认没有登录凭据后再启用。请将命令输出的链接私下发给本人。
+
+```sh
+USER_NAME=bob  # 已恢复的用户名
+zeabur-identityctl invite --namespace "$NS" \
+  --issuer "$ZEABUR_IDENTITY_ISSUER" --username "$USER_NAME"
+```
 
 请各个使用 Zeabur Identity 登录的应用，将账号映射迁移到新的 `sub` 值，并让所有人退出登录这些应用。
 
@@ -494,9 +505,10 @@ kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
 
 其他数据都无法重建 Secret `zeabur-identity-password-key` 里的密钥。密钥丢失又没有备份时，Zeabur Identity 会用新密钥启动：
 
-- 所有密码、验证码和恢复码都会失效，每个浏览器的输错次数也重新计算。
+- 原来的密码、身份验证器应用的验证码和恢复码都会失效。
 - 通行密钥、已关联的账号和会话不受影响。
-- 对每位用密码登录的用户，删除密码的 `Credential`，再发送新的设置链接。如果用户还有通行密钥或已关联的账号，要加上 `--reset`，这些也会一并删除。
+- 只删除已失效的密码 `Credential`。如果登录策略不允许使用密码，请保留其他登录方式。如果允许使用密码，仍有可用通行密钥的用户可以在账号页面的**密码**下点击**添加**。
+- 需要设置链接时，请先核实用户身份。只有账号仍有登录凭据时才需要加上 `--reset`。运行前，请先告知用户这会删除剩余凭据并结束会话。等用户使用链接后，再在同一个命名空间中生成下一个。
 
 如果 Secret 为空，Zeabur Identity 会在启动时填入密钥。如果 Secret 已不存在，Zeabur Identity 无法自行创建。检查所有备份后，再以集群管理员身份，用当初安装 Zeabur Identity 的方式重建空的 Secret。
 
@@ -627,8 +639,8 @@ sudo k3s kubectl get --raw=/readyz
 | kube-apiserver 无法启动 | 安装损坏的认证文件，再到机器上恢复配置。 | 恢复配置后，管理员 kubeconfig 可用。移除 Zeabur Identity 认证配置期间，kube-apiserver 拒绝 Zeabur Identity 令牌。 |
 | 恢复数据存储 | 备份、删除一位用户，再恢复。 | UID 相同，旧通行密钥仍可使用。备份后撤销的会话会恢复，删除授权后才会失效。已签发的令牌在到期前仍然有效。 |
 | 从导出文件重建 | 删除一位用户，再从导出文件重建。 | 用户获得新 UID。即使修复 `Credential`，旧通行密钥仍无法使用。用户可以重新注册。 |
-| 签名密钥丢失 | 删除签名密钥 Secret，再重建为空的 Secret。 | 旧令牌与会话遭到拒绝。用户与通行密钥仍可使用。 |
-| 密码密钥丢失 | 删除密码密钥 Secret，再重建为空的 Secret。 | 密码和验证码遭到拒绝。通行密钥与会话仍可使用。新的设置链接可以设置新密码。 |
+| 签名密钥丢失 | 删除 `zeabur-identity-signing-keys`，再创建同名的空 Secret，类型设为 `identity.zeabur.com/signing-keys`。重启 Zeabur Identity，等待 JWKS 中出现新的密钥 ID。 | 验证端加载新密钥后，会拒绝用旧密钥签名的令牌。仅更换签名密钥不会撤销现有会话或刷新令牌。用户与通行密钥仍可使用。 |
+| 密码密钥丢失 | 使用已设置密码、身份验证器应用和通行密钥的测试管理员账号。先用密码登录，建立会话。将 `zeabur-identity-password-key` 重建为类型为 `identity.zeabur.com/password-key` 的空 Secret，然后重启 Zeabur Identity。测试登录和刷新令牌。删除密码 `Credential` 后，再测试刷新令牌，最后用通行密钥添加密码。 | 重启后，旧密码、验证码和恢复码失效。通行密钥和现有会话仍可使用。删除凭据后，最近一次用该密码验证身份的会话无法再刷新令牌。 |
 | 内部证书丢失 | 删除 `zeabur-identity-internal-tls`。 | cert-manager 使用相同 CA 重新签发证书。登录持续可用，认证文件不变。 |
 | 更换内部 CA | 按前面的内部证书流程操作。 | 获得新 CA。kube-apiserver 应用新配置后，登录恢复正常。 |
 | 升级失败 | 部署不存在的镜像，再回滚到旧版。 | 用户、通行密钥与会话不变。 |
