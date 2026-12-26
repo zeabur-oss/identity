@@ -10,12 +10,12 @@ k3s 與 RKE2 使用相同設定。CI 測試涵蓋 k3s。
 ## 安全性質
 
 - **通行密鑰優先**。通行密鑰是主要認證資訊，使用 WebAuthn，且必須完成使用者驗證。使用者也可以用至少 15 個字元的密碼登入，或連結 GitHub、Google 或其他 OpenID 服務的帳號登入。
-- **只有管理員帳號能取得管理員權限**。只有 `accountType: Admin` 的 `User` 會取得 `zeabur:admins` 群組，這個群組綁定 `cluster-admin`。管理員帳號的登入方式由 `admin-sign-in` 設定決定，預設是通行密鑰，或密碼加上驗證器的驗證碼；也可以設為只接受通行密鑰，或只接受裝置綁定的通行密鑰。管理員權杖預設有效期限為五分鐘，工作階段也可能因閒置而提早結束。一般帳號只會取得所屬群組綁定的權限。所有工作階段都會在登入 12 小時後結束。
+- **只有管理員帳號能取得管理員權限**。只有 `accountType: Admin` 的 `User` 會取得 `zeabur:admins` 群組，這個群組綁定 `cluster-admin`。管理員帳號的登入方式由 `admin-sign-in` 設定決定，預設可用通行密鑰，或用密碼搭配驗證器 App 的驗證碼或備援碼。若已連結的 OpenID 提供者標示了 `mfa: Enforced`，也能用該帳號登入；也可以設為只接受通行密鑰，或只接受裝置綁定的通行密鑰。管理員權杖預設有效期限為五分鐘，工作階段也可能因閒置而提早結束。一般帳號只會取得所屬群組綁定的權限。更新權杖的工作階段預設最長為 12 小時，可以調整。帳號頁的工作階段最長為 1 小時。
 - **權杖有效期限短**。權杖綁定目標對象（audience），簽章金鑰會定期輪替。
-- **使用者自行管理登入方式**。不論是新增或移除通行密鑰，還是連結或解除連結外部帳號，使用者都需要再次用通行密鑰完成驗證。變更或移除密碼則需要輸入目前的密碼。使用者無法移除最後一把通行密鑰，也無法解除連結最後一種登入方式。
+- **使用者自行管理登入方式**。新增或移除通行密鑰、開始連結外部帳號或解除連結時，距離上次用通行密鑰驗證身分必須未滿五分鐘。用通行密鑰登入也算。開始連結後，必須在十分鐘內回到原本且仍有效的帳號工作階段。變更或移除密碼則需要輸入目前的密碼。使用者無法移除最後一把通行密鑰，也無法解除連結最後一種登入方式。
 - **狀態儲存在 Kubernetes**。自訂資源儲存使用者、認證資訊、用戶端、工作階段與邀請，不需要資料庫。撤銷存取權與刪除資料的順序，請見[登出、救援與移除使用者](../users/offboarding.mdx)。
 
-[規格符合度](./conformance.mdx)列出 Zeabur Identity 實作的各項規格要求，以及對應的程式碼和驗證測試。
+[規格符合度](./conformance.mdx)列出 Zeabur Identity 實作的各項規格要求。對應的程式碼和驗證測試列在儲存庫的 `docs/internal/conformance.md`。
 
 ## 元件如何協作
 
@@ -93,7 +93,7 @@ kube-apiserver 使用 Zeabur Identity 公開的金鑰驗證權杖簽章。金鑰
 | [`zeabur-identity-keys`](../../../crates/zeabur-identity-keys) | 簽署金鑰、JWK 發布、JWS 簽署與驗證、金鑰輪替 | api, core |
 | [`zeabur-identity-store`](../../../crates/zeabur-identity-store) | 儲存介面（trait、紀錄）與記憶體配接器 | api, core, keys |
 | [`zeabur-identity-tls`](../../../crates/zeabur-identity-tls) | 信任根、憑證簽發、可重新載入的 TLS 監聽器 | — |
-| [`zeabur-identity-ui`](../../../crates/zeabur-identity-ui) | 伺服器算繪的頁面、內嵌資源、翻譯、安全標頭 | core |
+| [`zeabur-identity-ui`](../../../crates/zeabur-identity-ui) | 伺服器算繪的頁面、內嵌資源、翻譯、安全標頭 | api, core |
 | [`zeabur-identity-oauth`](../../../crates/zeabur-identity-oauth) | OAuth 2.0 / OpenID Connect 授權伺服器 | api, core, keys, store, ui |
 | [`zeabur-identity-signin`](../../../crates/zeabur-identity-signin) | 通行密鑰註冊與登入、密碼與驗證碼登入、外部登入提供者、頁面路由 | api, core, keys, store, oauth, ui |
 | [`zeabur-identity-k8s`](../../../crates/zeabur-identity-k8s) | Kubernetes 配接器、GC、清單、kube-apiserver 設定 | api, core, keys, store, tls |
@@ -101,7 +101,7 @@ kube-apiserver 使用 Zeabur Identity 公開的金鑰驗證權杖簽章。金鑰
 | [`zeabur-identityctl`](../../../crates/zeabur-identityctl) | **執行檔**：管理員 CLI | api, core, keys, k8s |
 | [`zeabur-identity-test-support`](../../../crates/zeabur-identity-test-support), [`zeabur-identity-e2e`](../../../crates/zeabur-identity-e2e) | 測試輔助工具；叢集上的端對端測試 | — |
 
-登入頁面的 TypeScript 與 Tailwind 原始程式碼放在 [`ui/`](../../../ui)，並以套件形式使用 Zeabur Design System。建置產物與設計系統的樣式類別都會提交到 `crates/zeabur-identity-ui`，並嵌入執行檔。樣式類別以 askama 巨集儲存在 `templates/ds.html`。
+登入頁面的 TypeScript 與 Tailwind 原始程式碼放在 [`ui/`](../../../ui)，並以套件形式使用 Zeabur Design System。建置產物放在 `ui/dist`，不納入版本控制。建置發行版時，會將 `ZEABUR_IDENTITY_UI_DIST` 指定目錄中的資源嵌入執行檔。設計系統的 CSS 類別以 Askama 巨集的形式存放在 `crates/zeabur-identity-ui/templates/ds.html`，並納入版本控制。
 
 ## 開發
 

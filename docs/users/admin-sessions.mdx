@@ -3,7 +3,7 @@ title: Admin accounts and sessions
 description: Create and switch admin accounts, choose how admins sign in, adjust session durations, and set team mode.
 ---
 
-By default, admin accounts sign in with a passkey, or with a password and a code from an authenticator app. Their access tokens expire after 5 minutes. Access tokens for regular accounts expire after 10 minutes. You can choose how admins sign in and adjust session durations. By default, every session ends no later than 12 hours after sign-in.
+By default, admin accounts sign in with a passkey, or with a password plus an authenticator or recovery code. You can also allow linked OpenID accounts by setting `mfa: Enforced` for the provider. Their access tokens expire after 5 minutes. Access tokens for regular accounts expire after 10 minutes. You can choose how admins sign in and adjust session durations. By default, every session ends no later than 12 hours after sign-in.
 
 ## Create and switch admins
 
@@ -24,6 +24,7 @@ Each admin should also have a regular account for daily work. Use admin accounts
 Run the following command to create the first user. This user is an admin account with no groups. The command prints a one-time passkey setup link.
 
 ```sh
+export ZEABUR_IDENTITY_ISSUER=https://identity.example.test  # Replace with your issuer
 zeabur-identityctl setup-link --username admin
 ```
 
@@ -31,7 +32,7 @@ If an admin can no longer sign in, use the same command with `--reset` to recove
 
 ### Invite an admin or switch account types
 
-Invite a new user as an admin:
+Invite a new user as an admin. The server must have `--invitations` enabled for the link to work:
 
 ```sh
 zeabur-identityctl invite --username alice --admin
@@ -50,7 +51,7 @@ kubectl -n zeabur-identity patch zbuser alice --type merge -p '{"spec":{"account
 kubectl -n zeabur-identity get zbuser            # the Type column shows the account type
 ```
 
-Changes take effect the next time the user signs in or refreshes their token. Previously issued access tokens remain valid until they expire, for up to 5 minutes or 10 minutes. After an account becomes an admin account, its existing sessions that the `admin-sign-in` setting doesn't allow, such as upstream sign-ins, end at the next token refresh.
+Changes take effect the next time the user signs in or refreshes their token. Previously issued access tokens remain valid until they expire, for up to 5 minutes for admins or 10 minutes for regular accounts by default. Either lifetime can be set to 1 hour. After promotion, the next refresh ends sessions whose recorded sign-in method fails the admin policy. By default, this includes upstream sign-ins without recorded MFA.
 
 Directory sync doesn't change an account's admin status. See [Sync users from a directory](./provisioning.mdx).
 
@@ -68,7 +69,7 @@ A session ends when it reaches its idle timeout or maximum duration. The default
 
 The 12-hour limit starts at sign-in. Refreshing tokens doesn't reset this limit.
 
-Zeabur Identity doesn't retain a single sign-on session, so every authorization request displays the sign-in page. The `refresh_expires_in` field in the token response indicates how many seconds remain before the refresh token reaches its idle timeout.
+Zeabur Identity doesn't retain a single sign-on session, so valid interactive authorization requests display the sign-in page. An otherwise valid request with `prompt=none` returns `login_required`. `refresh_expires_in` gives the seconds remaining until the idle timeout or the maximum session duration, whichever comes first.
 
 Pass the following options to `zeabur-identity` to adjust the limits. When generating installation manifests, pass them with `--serve-arg`.
 
@@ -133,11 +134,11 @@ The `admin-sign-in` setting decides which sign-in methods admin accounts can use
 | Value | Admin accounts sign in with |
 |---|---|
 | `any` | Every method regular accounts use: a passkey, a password, or an upstream account |
-| `two-factor` (default) | A passkey, a password and a code from an authenticator app, or an upstream account from an OpenID provider [marked `mfa: Enforced`](./upstream-sign-in.mdx#let-admins-sign-in-through-a-provider) |
+| `two-factor` (default) | A passkey, a password plus an authenticator or recovery code, or a linked OpenID account from a provider you [mark `mfa: Enforced`](./upstream-sign-in.mdx#let-admins-sign-in-through-a-provider) |
 | `passkey` | A passkey only |
 | `device-bound-passkey` | A device-bound passkey only, such as a security key |
 
-To change the setting, update the ConfigMap:
+Before running either `admin-sign-in` patch below, create the ConfigMap if it doesn't exist with `kubectl -n zeabur-identity create configmap zeabur-identity-settings`. Then update the setting:
 
 ```sh
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"admin-sign-in":"passkey"}}'
@@ -151,7 +152,7 @@ With `two-factor`, an admin who sets a password on the setup page also scans a Q
 
 When the admin signs in with the password, the sign-in page then asks for a code. Each code works once. Wrong codes count toward the same limit as wrong passwords. See [Passwords](./manage-users.mdx#passwords).
 
-On the account page, an admin can replace the authenticator app, for example after moving to a new phone, and get new recovery codes. They verify with a passkey, or enter the password and a code from the current app or a recovery code. A wrong password or code counts the same as at sign-in. The old app and the old recovery codes stop working, and all other sessions of the admin end. New recovery codes keep the app.
+On the account page, an admin can replace the authenticator app, for example after moving to a new phone, and get new recovery codes. They verify with a passkey, or enter the password and a code from the current app or a recovery code. A wrong password or code counts the same as at sign-in. The old app and the old recovery codes stop working. Zeabur Identity tries to end all other sessions and warns the admin if any may remain active. Generating new recovery codes alone keeps the current app.
 
 An admin password set with `any` has no authenticator app, so it stops working when you change the setting to `two-factor`. To reset such a password, or a forgotten one, delete the password's `Credential`. An admin with a passkey then adds a new password with a new authenticator app on the account page. Otherwise, send a new setup link. If the admin has a linked account but no passkey, the setup link needs `--reset`, which deletes the linked account too.
 
@@ -183,7 +184,8 @@ Each admin must have at least one passkey with `BE` set to `false`.
 Admins without such a passkey won't be able to sign in until you run the following command and they use the new setup link to register a security key:
 
 ```sh
-zeabur-identityctl setup-link --username <admin> --reset
+ADMIN_USER=alice-admin  # Admin username
+zeabur-identityctl setup-link --username "${ADMIN_USER:?}" --reset
 ```
 
 </Step>

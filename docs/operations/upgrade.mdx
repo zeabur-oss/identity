@@ -13,12 +13,18 @@ Resource versions are still `v1alpha1`, and there's no conversion mechanism betw
 
 Zeabur Identity runs a single replica. Updates replace that replica rather than perform a rolling update. An upgrade briefly interrupts service, and users who are signing in at that time must sign in again. Don't add replicas to hide the interruption.
 
+In Bash, set `NS` to the installation namespace. Keep it throughout backup, upgrade and rollback.
+
+```sh
+NS=zeabur-identity  # Installation namespace
+```
+
 ### CRDs when you use the Helm chart
 
 The chart of Zeabur OSS includes the Helm chart of Zeabur Identity, which updates the CRDs for you. Before `helm upgrade` changes any other resource, the Job `zeabur-identity-crds` applies the CRDs of the new version. If the Job fails, the upgrade stops and the old version keeps running. The Job's log shows the reason and the command that updates the CRDs by hand:
 
 ```sh
-kubectl -n zeabur-identity logs job/zeabur-identity-crds
+kubectl -n "$NS" logs job/zeabur-identity-crds
 ```
 
 `helm rollback` keeps the newer CRDs.
@@ -36,30 +42,33 @@ Helm wrote these fields when it installed the CRDs, so kubectl needs `--force-co
 
 ## Upgrade notes
 
-Each version below lists what you must do before you upgrade to it. If you skip versions, read every section from the version you run now to the version you're moving to. The newest version is at the top.
+Read the notes for every version you cross, newest first. Back up and record the current deployment first. Run the commands when prompted under **Upgrade**.
 
 ### v0.3.0 → v0.4.0
 
-v0.4.0 adds passwords for regular accounts and admin accounts, and replaces the `admin-aal3` setting with `admin-sign-in`.
+v0.3.1 added password sign-in and replaced `admin-aal3` with `admin-sign-in`. Complete steps 1 and 2 if you’re upgrading from any earlier release. Step 3 applies to every upgrade to v0.4.0.
 
 #### 1. Choose how admins sign in
 
-v0.4.0 no longer reads `admin-aal3`. Its default, `two-factor`, lets admins sign in with any passkey, or with a password and a code from an authenticator app. If the first command below prints `true`, keep the device-bound restriction with the second command. To keep admins on any passkey but no password, use `admin-sign-in=passkey` instead. The second command replaces the ConfigMap's data, so add `--from-literal=teams=multiple` if you set `teams`:
+v0.4.0 ignores `admin-aal3`. The default `two-factor` policy allows a passkey or a password plus an authenticator or recovery code. Admins can also use a linked OpenID account if you set `mfa: Enforced` for the provider. Check the old settings first:
 
 ```sh
-kubectl -n "$NS" get configmap zeabur-identity-settings -o jsonpath='{.data.admin-aal3}{"\n"}' --ignore-not-found
+kubectl -n "$NS" get configmap zeabur-identity-settings \
+  -o jsonpath='{.data}{"\n"}' --ignore-not-found
 ```
 
+If `admin-aal3` is `true`, empty or invalid, run this patch to keep the device-bound restriction. Skip it if the key is absent or set to `false`. To allow any passkey and no other method, use `passkey` instead. The patch preserves `teams`.
+
 ```sh
-kubectl -n "$NS" create configmap zeabur-identity-settings --from-literal=admin-sign-in=device-bound-passkey \
-  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n "$NS" patch configmap zeabur-identity-settings \
+  --type=merge -p '{"data":{"admin-sign-in":"device-bound-passkey"}}'
 ```
 
 See [Choose how admins sign in](../users/admin-sessions.mdx#choose-how-admins-sign-in).
 
 #### 2. Create the password key before the new Deployment
 
-v0.4.0 keeps the key it mixes into password hashes in the Secret `zeabur-identity-password-key`. Installing Zeabur Identity creates it empty and Zeabur Identity fills it at startup, but Zeabur Identity can't create the Secret itself and doesn't start without it. The upgrade files below leave out Secrets, so create this one in the **Review and apply the manifests** step, before the new Deployment. The command does nothing when the Secret already exists:
+Zeabur Identity cannot start without the `zeabur-identity-password-key` Secret. During **Review and apply the manifests**, create it from the generated file if it’s missing. Zeabur Identity fills it at startup.
 
 ```sh
 kubectl -n "$NS" get secret zeabur-identity-password-key ||
@@ -105,14 +114,17 @@ kubectl -n "$NS" get upstreamproviders.identity.zeabur.com -o json \
 jq '.items |= map(.spec |= ({clientId} + if .type == "GitHub" then {github: {}}
       else {openid: ({issuer, displayName} + if .scopes then {scopes} else {} end)} end))' \
   upgrade-record/upstreamproviders.before.json > upgrade-record/upstreamproviders.next.json
-/path/to/old/zeabur-identityctl crds > upgrade-record/crds.before.json
+OLD_CTL="$HOME/bin/zeabur-identityctl-v0.2.0"  # Previous CLI
+"$OLD_CTL" crds > upgrade-record/crds.before.json
 ```
 
 Read `upstreamproviders.next.json`, then apply it right after the new CRDs in the **Review and apply the manifests** step, before the new Deployment:
 
 ```sh
-kubectl apply --server-side -f upgrade-record/crds.next.json
-kubectl apply -f upgrade-record/upstreamproviders.next.json
+count=$(jq '.items | length' upgrade-record/upstreamproviders.next.json) &&
+if [ "$count" -gt 0 ]; then
+  kubectl apply -f upgrade-record/upstreamproviders.next.json
+fi
 ```
 
 #### Credentials
@@ -164,28 +176,34 @@ Leave these options and their `ZEABUR_IDENTITY_*` variables out of every `--serv
 
 #### 2. Allow Google's discovery address
 
-If you use Google sign-in and your cluster limits outgoing traffic, also allow HTTPS to `accounts.google.com`. Zeabur Identity now reads Google's endpoints from `https://accounts.google.com/.well-known/openid-configuration` before each sign-in.
+If you use Google sign-in and your cluster limits outgoing traffic, also allow HTTPS to `accounts.google.com`. Zeabur Identity now reads Google's endpoints from `https://accounts.google.com/.well-known/openid-configuration` and caches the discovery document for up to one hour.
 
 #### 3. Create the sign-in providers before the new Deployment
 
 If you use GitHub or Google sign-in, do this after you apply the new CRDs and before you apply the new manifests in the **Review and apply the manifests** step. Otherwise the **Continue with GitHub** and **Continue with Google** buttons disappear until you do.
 
-Store each client secret in the Secret `zeabur-identity-upstream`, under the provider's name, `github` or `google`. Use the same client secrets as v0.1. Leave out a provider you don't use:
+Reuse the v0.1 client secrets. If you use only one provider, [store its client secret](../users/upstream-sign-in.mdx#store-the-client-secret) in your installation namespace. For both providers, run these commands in Bash.
 
-```sh
-read -rs GITHUB_SECRET     # paste the GitHub client secret, then Enter
-read -rs GOOGLE_SECRET     # paste the Google client secret, then Enter
-kubectl -n "$NS" create secret generic zeabur-identity-upstream \
-  --from-file=github=<(printf %s "$GITHUB_SECRET") \
-  --from-file=google=<(printf %s "$GOOGLE_SECRET")
-unset GITHUB_SECRET GOOGLE_SECRET
+```bash
+{
+  IFS= read -rs -p 'GitHub client secret: ' GITHUB_SECRET
+  printf '\n'
+  IFS= read -rs -p 'Google client secret: ' GOOGLE_SECRET
+  printf '\n'
+  if [[ -n "$GITHUB_SECRET" && -n "$GOOGLE_SECRET" ]]; then
+    kubectl -n "$NS" create secret generic zeabur-identity-upstream \
+      --from-file=github=<(printf %s "$GITHUB_SECRET") \
+      --from-file=google=<(printf %s "$GOOGLE_SECRET")
+  fi
+  unset GITHUB_SECRET GOOGLE_SECRET
+}
 ```
 
-Then create one `UpstreamProvider` for each, with the client IDs you passed to `--github-client-id` and `--google-client-id`. Keep the names `github` and `google`: they are part of the callback URLs registered at GitHub and Google, so those stay the same.
+Create an `UpstreamProvider` for each provider you use. Omit the other entry. Reuse the client IDs and keep the provider names `github` and `google` so the callback URLs stay the same.
 
 ```sh
-GITHUB_CLIENT_ID=Ov23li...                         # not a secret
-GOOGLE_CLIENT_ID=1234-abc.apps.googleusercontent.com
+GITHUB_CLIENT_ID=Ov23liD8qF0oYnXmB7a9  # GitHub client ID
+GOOGLE_CLIENT_ID=123456789012-abc.apps.googleusercontent.com  # Google client ID
 kubectl apply -f - <<EOF
 apiVersion: identity.zeabur.com/v1alpha1
 kind: UpstreamProvider
@@ -206,7 +224,8 @@ EOF
 Save v0.1's CRDs with the old `zeabur-identityctl` next to your upgrade record. A rollback needs them, see below.
 
 ```sh
-/path/to/old/zeabur-identityctl crds > upgrade-record/crds.before.json
+OLD_CTL="$HOME/bin/zeabur-identityctl-v0.1.0"  # Previous CLI
+"$OLD_CTL" crds > upgrade-record/crds.before.json
 ```
 
 #### Linked accounts
@@ -243,7 +262,7 @@ kubectl create -f upgrade-record/credentials.v0.1.json
 
 ### Verify emergency access and create a backup
 
-Confirm that [access without Zeabur Identity](./emergency-access.mdx) works, then follow [Backup and restore](./backup-restore.mdx) to create a full backup.
+Confirm that [access without Zeabur Identity](./emergency-access.mdx) works, then follow [Backup and restore](./backup-restore.mdx) to create a full backup. For versions before v0.3.1, omit `zeabur-identity-password-key` from the Secret export. For v0.1, also omit `upstreamproviders` from the resource loop and `upstreamproviders.identity.zeabur.com` from the CRD export.
 
 Record the backup time. If you restore this backup, you'll lose all data created after that time.
 
@@ -259,7 +278,6 @@ Run the following commands to save the current deployment information. Keep thes
 
 ```sh
 umask 077
-NS=zeabur-identity
 mkdir -m 0700 upgrade-record
 kubectl -n "$NS" get deployment zeabur-identity -o yaml > upgrade-record/deployment.before.yaml
 kubectl -n "$NS" get pods -l app.kubernetes.io/name=zeabur-identity \
@@ -284,7 +302,7 @@ Use a digest or a non-reusable tag that points to a known commit. Load the image
 
 ### Prepare the new manifests
 
-Use the new version of `zeabur-identityctl` with your original installation options to generate the new manifests into a file, then compare them with the current deployment. Don't pipe manifests generated with the new defaults directly into the cluster.
+Before installing the new CLI, save the old `zeabur-identityctl` if you need it to export the old CRDs. Use the new version of `zeabur-identityctl` with your original installation options to generate the new manifests into a file, then compare them with the current deployment. Don't pipe manifests generated with the new defaults directly into the cluster.
 
 </Step>
 
@@ -292,7 +310,7 @@ Use the new version of `zeabur-identityctl` with your original installation opti
 
 ### Review version differences and test the upgrade
 
-Do what **Upgrade notes** above lists for each version you pass. Then read the release notes between the two versions, including the CRD schema, storage format, options, and token claims.
+Review the **Upgrade notes** and release notes for each version you cross. Check the CRD schema, storage format, options and token claims.
 
 Test the exact upgrade procedure on a restored copy first. Also test signing in with an existing passkey.
 
@@ -318,13 +336,12 @@ If the data requires migration and no migration method exists, don't upgrade.
 
 ### Generate the upgrade files
 
-Replace the first four lines with your settings. The following `manifests` command matches the one in [Install and sign in on k3s](../get-started/quickstart.mdx) and enables invitations. Add every option you used during installation. If you didn't enable invitations in the original installation, remove `--serve-arg=--invitations`.
+Follow [Releases and verification](../reference/releases.mdx) in the same shell to set `ZEABUR_IDENTITY_IMAGE`. Set the CLI path and Issuer below. The following `manifests` command matches the one in [Install and sign in on k3s](../get-started/quickstart.mdx) and enables invitations. Add every option you used during installation. If you didn't enable invitations in the original installation, remove `--serve-arg=--invitations`.
 
 ```sh
-NS=zeabur-identity
-NEXT_ZEABUR_IDENTITYCTL=/path/to/new/zeabur-identityctl
-NEXT_IMAGE=registry.example.test/zeabur-identity@sha256:...   # the new image, by digest
-ZEABUR_IDENTITY_ISSUER=https://identity.example.test
+NEXT_ZEABUR_IDENTITYCTL="$HOME/.local/bin/zeabur-identityctl"  # New CLI
+NEXT_IMAGE="${ZEABUR_IDENTITY_IMAGE:?}"  # Verified image
+ZEABUR_IDENTITY_ISSUER=https://login.example.com  # Original issuer
 "$NEXT_ZEABUR_IDENTITYCTL" crds > upgrade-record/crds.next.json
 "$NEXT_ZEABUR_IDENTITYCTL" manifests --issuer "$ZEABUR_IDENTITY_ISSUER" --namespace "$NS" --image "$NEXT_IMAGE" \
   --serve-arg=--invitations > upgrade-record/manifests.next.json
@@ -341,16 +358,23 @@ jq '.items |= map(select(.kind != "Secret"))' upgrade-record/manifests.next.json
 
 Read `upgrade-record/crds.next.json` and `upgrade-record/manifests.upgrade.json` before applying them.
 
+Before changing the CRDs, follow the notes for your starting version. For v0.1, save the old CRDs. For v0.2.0, check the Secret keys and export the providers and old CRDs.
+
 If a conflict occurs when you apply the manifests, find the cause first. Don't add `--force-conflicts`. Don't delete and recreate a CRD to resolve an error. That deletes every object of that type.
 
 ```sh
 kubectl apply --server-side -f upgrade-record/crds.next.json
+```
+
+Stop here before applying the Deployment. For v0.1, create the providers you used. For v0.2.0, apply the converted providers. For any release before v0.3.1, complete steps 1 and 2 of the v0.4.0 notes now. Continue only after the migrations succeed.
+
+```sh
 kubectl apply --server-side -f upgrade-record/manifests.upgrade.json
 kubectl -n "$NS" rollout status deployment/zeabur-identity --timeout=5m
 kubectl -n "$NS" logs deployment/zeabur-identity --tail=200
 ```
 
-Keep the `zeabur-identity` Service, `zeabur-identity-internal-ca`, `zeabur-identity-signing-keys`, and `zeabur-identity-password-key`. Don't replace them. A new password key makes every password and authenticator app stop working. A new Service isn't guaranteed to retain the original IP, and every kube-apiserver's authentication file uses the old IP as a fixed value.
+Keep the `zeabur-identity` Service, `zeabur-identity-internal-ca`, `zeabur-identity-signing-keys`, and `zeabur-identity-password-key`. Don't replace them. A new password key makes every password and authenticator app stop working. A new Service might get a different IP. With internal discovery, each kube-apiserver's authentication file still points to the old IP.
 
 Don't replace the root CA, change the Issuer, or delete sessions during an upgrade. If the new version requires different kube-apiserver settings, treat that as a separate change and handle one machine at a time.
 
@@ -383,7 +407,7 @@ Sign-in can still fail after the Pod is ready, so complete every check above.
 If you can't confirm what data the new version has written, stop Zeabur Identity first to prevent further writes:
 
 ```sh
-kubectl -n zeabur-identity scale deployment/zeabur-identity --replicas=0
+kubectl -n "$NS" scale deployment/zeabur-identity --replicas=0
 ```
 
 </Step>
@@ -396,22 +420,34 @@ kubectl -n zeabur-identity scale deployment/zeabur-identity --replicas=0
 
 Switch to the old image only after you confirm that the old version can read the current data.
 
-If only the image changed, run:
+If only the image changed, set `PREVIOUS_IMAGE` to the image of the `zeabur-identity` container recorded in `upgrade-record/deployment.before.yaml`, then run:
 
 ```sh
-kubectl -n zeabur-identity set image deployment/zeabur-identity zeabur-identity="$PREVIOUS_IMAGE"
+PREVIOUS_IMAGE=ghcr.io/zeabur-oss/identity:0.3.16  # Image from deployment.before.yaml
+kubectl -n "$NS" set image deployment/zeabur-identity \
+  zeabur-identity="${PREVIOUS_IMAGE:?}"
 ```
 
 If the Pod template has other changes, inspect the revision history first:
 
 ```sh
-kubectl rollout history deployment/zeabur-identity --revision=N
+kubectl -n "$NS" rollout history deployment/zeabur-identity
+cat upgrade-record/rollout-history.before.txt
+```
+
+Set `REVISION` to the pre-upgrade revision number and check its Pod template.
+
+```sh
+REVISION=3  # Pre-upgrade revision
+kubectl -n "$NS" rollout history deployment/zeabur-identity \
+  --revision="${REVISION:?}"
 ```
 
 Then roll back to the specified revision:
 
 ```sh
-kubectl rollout undo deployment/zeabur-identity --to-revision=N
+kubectl -n "$NS" rollout undo deployment/zeabur-identity \
+  --to-revision="${REVISION:?}"
 ```
 
 Manually revert the other changes, then restore the replica count.

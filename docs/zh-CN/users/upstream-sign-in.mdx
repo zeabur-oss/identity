@@ -20,7 +20,7 @@ description: 将 GitHub、Google 或自建 OpenID 提供方（如 Keycloak）的
 
 ## 添加登录提供方
 
-每个提供方都需要一个名称，例如 `github`、`google` 或 `keycloak`。名称只能包含小写字母、数字和 `-`，最多 63 个字符。名称会出现在回调地址中，所以要先确定名称，再到提供方注册 Zeabur Identity，之后也要保留这个名称。
+每个提供方都需要一个名称，例如 `github`、`google` 或 `keycloak`。名称长度为 1 到 63 个字符，只能使用小写英文字母、数字和 `-`，首尾必须是字母或数字。名称会出现在回调地址中，所以要先确定名称，再到提供方注册 Zeabur Identity，之后也要保留这个名称。
 
 <Steps>
 
@@ -81,13 +81,21 @@ https://identity.example.com/upstream/NAME/callback
 
 ### 存储客户端密钥
 
-Zeabur Identity 从 Secret `zeabur-identity-upstream` 读取所有提供方的客户端密钥，每个提供方各用一个键，键名使用提供方名称。以下命令可以避免密钥出现在 Shell 历史记录和进程列表中：
+请在 Bash 中运行以下命令。将 `PROVIDER` 设为接下来要创建的 `UpstreamProvider` 名称。Zeabur Identity 会用这个名称从 `zeabur-identity-upstream` 读取客户端密钥。
 
-```sh
-read -rs CLIENT_SECRET     # paste the client secret, then Enter
-printf %s "$CLIENT_SECRET" | kubectl -n zeabur-identity create secret generic zeabur-identity-upstream \
-  --from-file=NAME=/dev/stdin
-unset CLIENT_SECRET
+```bash
+NS=${NS:-zeabur-identity}  # 安装时的命名空间
+PROVIDER=keycloak  # 提供方名称
+{
+  IFS= read -rs -p 'Client secret: ' CLIENT_SECRET
+  printf '\n'
+  if [ -n "$CLIENT_SECRET" ]; then
+    printf %s "$CLIENT_SECRET" |
+      kubectl -n "$NS" create secret generic zeabur-identity-upstream \
+        --from-file="$PROVIDER=/dev/stdin"
+  fi
+  unset CLIENT_SECRET
+}
 ```
 
 如果 Secret 已存有其他提供方的键，用密钥管理工具或 `kubectl -n zeabur-identity edit secret zeabur-identity-upstream` 添加新键，并保留其他键。Secret 中的值使用 base64 编码。
@@ -173,7 +181,7 @@ EOF
 
 根据用户当前的情况选择关联方式：
 
-- 已能登录的普通账号：用户打开账号页面，在**关联的账号**中选择提供方旁边的**关联**，再用通行密钥确认身份。
+- 普通账号已有可用的通行密钥时，请打开账号页面，在**关联的账号**中点击提供方旁的**关联**。如果页面提示验证身份，请使用通行密钥。
 - 新用户：按照[管理用户](./manage-users.mdx)中的步骤发送邀请。邀请功能需要[在 k3s 上安装并登录](../get-started/quickstart.mdx)中的 `--invitations` 选项。用户打开链接后，选择 **GitHub** 这类提供方的名称即可，不必创建通行密钥。
 - 已有账号但无法登录的用户：用相同用户名再次发送邀请。如果账号已有通行密钥、密码或已关联的账号，邀请需要加上 `--reset`。详见[退出登录、找回账号与移除用户](./offboarding.mdx)。
 
@@ -243,23 +251,37 @@ Zeabur Identity 不会检查这项配置，也不会读取提供方的 `amr` 或
 - **移除提供方**。删除对象，再到提供方删除客户端：
 
   ```sh
-  kubectl -n zeabur-identity delete upstreamprovider NAME
+  PROVIDER=keycloak  # 要移除的提供方
+  kubectl -n zeabur-identity delete upstreamprovider "${PROVIDER:?}"
   ```
 
-  已关联的账号和现有会话仍会保留。用户仍能在账号页面看到并移除已关联的账号。如果再次添加 issuer 相同的提供方，无论使用什么名称，这些账号都能再次登录。
+  已关联的账号和现有会话仍会保留。账号页面仍会列出已关联的账号。用户用通行密钥验证身份后可以解除关联，但必须保留至少一个其他凭据。如果再次添加 issuer 相同的提供方，无论使用什么名称，这些账号都能再次登录。
 
-要阻止某个人用已关联的账号登录，按照[管理用户](./manage-users.mdx)中的步骤移除对应凭据，用它登录的会话也会一并结束。要撤销所有访问权限，停用或移除用户。详见[退出登录、找回账号与移除用户](./offboarding.mdx)。
+要阻止某个人用已关联的账号登录，按照[管理用户](./manage-users.mdx)中的步骤移除对应凭据。最近一次使用它验证身份的会话会失效。要撤销所有访问权限，停用或移除用户。详见[退出登录、找回账号与移除用户](./offboarding.mdx)。
 
 ## 无需用户操作，直接关联账号
 
 如果你知道账号在提供方的 ID，也可以自行创建 `Credential`。凭据名称根据 issuer 和 ID 生成，Zeabur Identity 会按这个名称查找账号。GitHub 的 issuer 是 `https://github.com`，ID 是数字账号 ID。OpenID 提供方则使用 `UpstreamProvider` 中的 issuer 和账号的 `sub`。
 
 ```sh
-USER_NAME=alice                                # an existing User
+USER_NAME=alice  # 现有用户名
+GITHUB_LOGIN=alice-chen  # 该用户的 GitHub 用户名
 ISSUER=https://github.com
-SUBJECT=$(curl -fsS https://api.github.com/users/octocat | jq -r .id)
+SUBJECT=$(curl -fsS "https://api.github.com/users/$GITHUB_LOGIN" | jq -er '.id | numbers')
 USER_UID=$(kubectl -n zeabur-identity get users.identity.zeabur.com "$USER_NAME" -o jsonpath='{.metadata.uid}')
-NAME=c-$(printf 'zeabur-identity/external/v1/%s\0%s' "$ISSUER" "$SUBJECT" | sha256sum | cut -d' ' -f1)
+printf 'User: %s\nUID: %s\nGitHub ID: %s\n' "$USER_NAME" "$USER_UID" "$SUBJECT"
+```
+
+<Callout type="warn">
+
+请确认 `$SUBJECT` 是 `$USER_NAME` 本人的 GitHub 账号 ID。如果查询失败或身份不符，请勿继续。`ownerReferences` 必须包含该 `User` 对象的 UID。
+
+</Callout>
+
+```sh
+: "${SUBJECT:?}" "${USER_UID:?}"
+HASH=$(printf 'zeabur-identity/external/v1/%s\0%s' "$ISSUER" "$SUBJECT" | sha256sum) &&
+NAME=c-${HASH%% *} &&
 kubectl apply -f - <<EOF
 apiVersion: identity.zeabur.com/v1alpha1
 kind: Credential
@@ -275,12 +297,6 @@ spec:
 EOF
 ```
 
-<Callout type="warn">
-
-应用前先确认 `$SUBJECT`。填错 ID 会关联到其他人的账号。缺少 `ownerReferences`，或 UID 指向其他 `User`，都会导致账号无法登录。
-
-</Callout>
-
 ## 遇到问题
 
 | 界面或结果 | 处理方法 |
@@ -288,7 +304,7 @@ EOF
 | 登录页面没有对应提供方的按钮 | 执行 `kubectl -n zeabur-identity get upstreamproviders`。如果对象存在，执行 `kubectl -n zeabur-identity logs deploy/zeabur-identity`，查找 `upstream_provider_invalid`，其中会指出无法使用的字段。 |
 | 提供方提示重定向 URI 不匹配 | 在提供方注册的地址必须与 `<issuer>/upstream/<name>/callback` 完全相同，其中名称必须是 `UpstreamProvider` 的名称。Google 还会拒绝 `identity.example.test` 这类域名。 |
 | 选择按钮后立即显示**无法完成操作** | 如果页面加载后提供方已移除或改名，重新加载页面。如果日志显示 `provider_unavailable`，说明 Zeabur Identity 无法读取 issuer 的 `/.well-known/openid-configuration`。检查 Pod 能否通过 HTTPS 连接到 issuer；如果使用私有 CA，还要检查是否已完成前面的配置。 |
-| 提供方将用户重定向回来后显示**无法验证外部账号的响应** | 在日志中查找 `provider_unavailable`。Secret `zeabur-identity-upstream` 不存在、缺少与提供方同名的键，或 Pod 无法连接到提供方的 token 地址或密钥地址。 |
-| **此账号尚未关联** | 先关联账号。Zeabur Identity 不会根据电子邮箱或姓名匹配账号。自行创建的 `Credential` 如果名称或 ID 错误，也会出现相同提示。 |
-| **改用其他方式登录此账号** | 外部账号关联到了管理员账号，而当前的 `admin-sign-in` 设置不允许管理员使用这个提供方。详见[让管理员通过提供方登录](#让管理员通过提供方登录)。 |
+| 提供方将用户重定向回来后显示**无法验证外部账号的响应** | 查看日志中的原因。`provider_unavailable` 可能表示找不到提供方，或无法读取 Secret `zeabur-identity-upstream` 或其中与提供方同名的键。`provider_verification_failed` 可能表示 Pod 无法访问令牌或密钥地址，或响应未通过验证。`provider_changed` 表示配置的 issuer 已更改。`issuer_mismatch` 表示回调中的 `iss` 参数未通过验证。 |
+| **这个账号尚未关联** | 先关联账号。Zeabur Identity 不会根据电子邮箱或姓名匹配账号。自行创建的 `Credential` 如果名称或 ID 错误，也会出现相同提示。 |
+| **改用其他方式登录这个账号** | 外部账号关联到了管理员账号，而当前的 `admin-sign-in` 设置不允许管理员使用这个提供方。详见[让管理员通过提供方登录](#让管理员通过提供方登录)。 |
 | `org_internal` 或其他 Google 访问错误 | 检查应用的 **Audience** 和账号所属组织的政策。 |

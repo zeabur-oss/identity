@@ -29,18 +29,19 @@ To move from Zeabur to your own server, or for anything else about Zeabur OSS, s
 ## What it does for you
 
 - **An account for each person.** Nobody copies one admin file to every laptop. When someone
-  leaves, disable their account, then end their sessions, and their access stops within ten
-  minutes.
+  leaves, disable their account and end their Identity sessions. Existing Kubernetes access
+  tokens expire within 10 minutes by default.
 - **Sign in the way you already do.** A passkey (Touch ID, Windows Hello, or a security key),
   GitHub, Google, your company's sign-in, or a password.
-- **Two factors for admins.** By default, an admin signs in with a passkey, or with a password and
-  a code from an authenticator app.
+- **Admin sign-in.** By default, admins can use a passkey or a password plus an authenticator
+  or recovery code. You can also allow linked OpenID accounts by setting `spec.openid.mfa` to
+  `Enforced` for the provider.
 - **Runs on your server.** One small program in your cluster, with no database and no outside
   service. Accounts are stored in the cluster itself.
 
 ## Use it on its own
 
-Zeabur Identity also works without Zeabur OSS, on any self-managed Kubernetes cluster. It replaces the
+Zeabur Identity also works without Zeabur OSS, on a self-managed Kubernetes cluster that supports `apiserver.config.k8s.io/v1` authentication configuration. It replaces the
 one admin kubeconfig that never expires and gets copied to every laptop: `kubectl` opens your
 browser, each person signs in with their own account, and the token they get lasts minutes, not
 years.
@@ -53,7 +54,7 @@ admin signs in with a password and an authenticator code, and the restart goes t
 ### How it works
 
 1. You run `kubectl get pods`. Your browser opens Zeabur Identity's sign-in page.
-2. You sign in. `kubectl` gets a token and renews it quietly while you work. Every session ends 12
+2. You sign in. `kubectl` gets a token and renews it quietly while you work. By default, refresh sessions end no later than 12
    hours after sign-in.
 3. kube-apiserver checks the token itself. Zeabur Identity never sits in the path of your requests.
 
@@ -76,13 +77,14 @@ admin signs in with a password and an authenticator code, and the restart goes t
 
 - **Rights come from your RBAC.** Each person is `zeabur:<username>` with groups
   `zeabur:<group>`, so bind roles to groups as usual. Their tokens last 10 minutes.
-- **Admin accounts are separate.** They are in `zeabur:admins` with `cluster-admin`. By default
-  they sign in with a passkey, or a password and an authenticator code, and their tokens last 5
-  minutes. To require
-  security keys only, see [Admin accounts and sessions](docs/users/admin-sessions.mdx).
-- **Access ends when you say so.** Disable a person's account, then end their sessions, and their
-  access stops when the token in hand expires, within ten minutes. See
-  [how to do it](docs/users/offboarding.mdx).
+- **Admin accounts are separate.** They are in `zeabur:admins` with `cluster-admin`. By
+  default, admins can use a passkey or a password plus an authenticator or recovery code. You
+  can also allow linked OpenID accounts by setting `spec.openid.mfa` to `Enforced` for the
+  provider. Their tokens last 5 minutes by default. To require device-bound passkeys only, see
+  [Admin accounts and sessions](docs/users/admin-sessions.mdx).
+- **Revoke access.** [Disable the account and end its Identity sessions](docs/users/offboarding.mdx).
+  Existing Kubernetes access tokens expire within 10 minutes by default. End separate
+  application sessions in those applications.
 - **Runs inside the cluster it protects.** One small pod, no database, no extra servers. Users,
   credentials and clients are Kubernetes objects. Tested in CI on k3s; RKE2 uses the same
   configuration. OpenID Connect apps such as Argo CD or Grafana can use the same issuer.
@@ -93,21 +95,23 @@ Follow the [step-by-step guide](docs/get-started/quickstart.mdx) to install k3s 
 download and verify Zeabur Identity, and sign in from your computer (macOS, Linux or Windows).
 
 For an existing cluster, first [download and verify Zeabur Identity](docs/reference/releases.mdx).
-Then install it with your cluster-admin kubeconfig:
+Use your cluster-admin kubeconfig for the steps below. The default discovery mode requires cert-manager. Before opening the setup link, follow the existing-cluster guide to route the issuer's HTTPS traffic to Zeabur Identity.
 
 ```sh
-export ZEABUR_IDENTITY_ISSUER=https://login.example.com
+export ZEABUR_IDENTITY_ISSUER=https://login.example.com  # Issuer URL
 zeabur-identityctl crds | kubectl apply --server-side -f -
-zeabur-identityctl manifests --image "$ZEABUR_IDENTITY_IMAGE" --serve-arg=--invitations | kubectl apply --server-side -f -
+# Use the verified release image.
+zeabur-identityctl manifests --image "${ZEABUR_IDENTITY_IMAGE:?}" --serve-arg=--invitations | kubectl apply --server-side -f -
 kubectl -n zeabur-identity rollout status deploy/zeabur-identity --timeout=180s
 # Prints kube-apiserver's configuration and how to install it for your distribution:
-zeabur-identityctl kube-config --distro k3s > authn.yaml
+DISTRO=k3s  # k3s for k3s and RKE2, generic for other distributions
+zeabur-identityctl kube-config --distro "$DISTRO" > authn.yaml
 # A one-time link: open it and set up the first admin's sign-in.
 zeabur-identityctl setup-link --username admin
 ```
 
-[Install on an existing cluster](docs/get-started/existing-cluster.mdx) has each step with a
-command that checks it. For development builds, see
+Follow [Install on an existing cluster](docs/get-started/existing-cluster.mdx) to configure HTTPS,
+register `kubectl` and verify admin access. For development builds, see
 [Building from source](CONTRIBUTING.md#building-from-source).
 
 Then:
@@ -117,7 +121,7 @@ Then:
   `zeabur-identityctl client create`.
 - [Manage users](docs/users/manage-users.mdx): groups, admin rights, lost passkeys, removing people;
   [provision them from a directory](docs/users/provisioning.mdx) with a small sync script.
-- `zeabur-identityctl invite --username alice` to send someone a one-time link. It needs the server
+- `zeabur-identityctl invite --username alice` to generate a one-time link for you to send. It needs the server
   started with `--invitations`, as above; without it the link cannot be redeemed.
 
 ### Let an agent do it
@@ -143,7 +147,7 @@ Using Zeabur Identity on its own:
 - [Manage users](docs/users/manage-users.mdx), [admin accounts and sessions](docs/users/admin-sessions.mdx), [sign out and remove users](docs/users/offboarding.mdx), [sign in with GitHub, Google or an OpenID provider](docs/users/upstream-sign-in.mdx), [sync users from a directory](docs/users/provisioning.mdx) and [register clients](docs/users/clients.mdx)
 - [Emergency access](docs/operations/emergency-access.mdx), [backup and restore](docs/operations/backup-restore.mdx) and [upgrade](docs/operations/upgrade.mdx)
 - [Architecture](docs/reference/architecture.mdx): how the pieces fit, security properties, the crates.
-- [Conformance](docs/reference/conformance.mdx): every specification requirement, mapped to code and tests.
+- [Conformance](docs/reference/conformance.mdx): implemented requirements and limitations. See the [code and test mapping](docs/internal/conformance.md).
 - [Releases](docs/reference/releases.mdx): supported platforms, tag workflow, signatures, checksums and SBOMs.
 
 ## Contributing

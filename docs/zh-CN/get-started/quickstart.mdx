@@ -188,10 +188,7 @@ kubectl -n cert-manager wait deployment --all --for=condition=Available --timeou
 ```sh
 export ZEABUR_IDENTITY_ISSUER=https://identity.example.test
 zeabur-identityctl crds | kubectl apply --server-side -f -
-kubectl wait --for=condition=Established --timeout=90s \
-  crd/users.identity.zeabur.com crd/credentials.identity.zeabur.com \
-  crd/oauthclients.identity.zeabur.com crd/grants.identity.zeabur.com \
-  crd/invitations.identity.zeabur.com
+zeabur-identityctl crds | kubectl wait --for=condition=Established --timeout=90s -f -
 zeabur-identityctl manifests --image "$ZEABUR_IDENTITY_IMAGE" \
   --serve-arg=--invitations | kubectl apply --server-side -f -
 kubectl -n zeabur-identity rollout status deploy/zeabur-identity --timeout=180s
@@ -339,6 +336,8 @@ EOF
 
 ```sh
 ca="$(mkcert -CAROOT)/rootCA.pem"
+# 如果在 WSL 中使用 Windows 版 mkcert，请改用下面的命令。
+# ca="$(wslpath "$(mkcert.exe -CAROOT | tr -d '\r')")/rootCA.pem"
 for i in $(seq 1 60); do
   curl -s -o /dev/null -w '%{http_code}\n' --cacert "$ca" https://identity.example.test/login &
 done | sort | uniq -c
@@ -437,6 +436,8 @@ kubectl -n zeabur-identity get credentials
 在你的电脑上从服务器复制集群的 CA 证书。
 
 ```sh
+API_SERVER=https://identity.example.test:6443  # 集群 API 服务器地址
+ZEABUR_IDENTITY_ISSUER=https://identity.example.test  # Issuer 地址
 CA=$(ssh "$SERVER" "grep certificate-authority-data ~/.kube/config | awk '{print \$2}'")
 ```
 
@@ -450,7 +451,7 @@ kind: Config
 clusters:
 - name: zeabur-identity-k3s
   cluster:
-    server: https://identity.example.test:6443
+    server: $API_SERVER
     certificate-authority-data: $CA
 users:
 - name: passkey
@@ -460,7 +461,7 @@ users:
       interactiveMode: IfAvailable
       command: kubectl
       args: [oidc-login, get-token,
-        --oidc-issuer-url=https://identity.example.test,
+        --oidc-issuer-url=$ZEABUR_IDENTITY_ISSUER,
         --oidc-client-id=kubectl,
         --oidc-use-access-token,
         --listen-address=127.0.0.1:8000,
@@ -511,7 +512,7 @@ kubectl -n default delete configmap zeabur-identity-permission-check
 
 ## 确认结果
 
-- **管理员令牌会自动更新**：有效期为 5 分钟，更新时无需操作。首次登录 12 小时后，或停止使用 `kubectl` 达 1 小时后，需要重新登录；多团队共用集群时，空闲期限为 15 分钟。普通账号的令牌有效期为 10 分钟。详见[管理员账号与会话](../users/admin-sessions.mdx)。
+- **管理员令牌会自动刷新**。管理员的访问令牌默认有效 5 分钟，普通用户为 10 分钟。登录满 12 小时或连续 1 小时未刷新令牌，会话就会结束。详见[管理员账号与会话](../users/admin-sessions.mdx)。
 - **管理员账号只用于管理工作**：日常操作请邀请自己创建普通账号，再按需为组绑定权限。详见[管理用户](../users/manage-users.mdx)。
 - **用户、登录方式和会话都是 Kubernetes 对象**：都放在 `zeabur-identity` Namespace。通行密钥或密码是 `Credential`，登录后的会话是 `Grant`。在服务器运行 `kubectl -n zeabur-identity get users,credentials,grants` 可以列出这些对象，操作方式见[管理用户](../users/manage-users.mdx)。
 
@@ -521,7 +522,7 @@ kubectl -n default delete configmap zeabur-identity-permission-check
 
 在没有浏览器的机器上（例如通过 SSH 连接的服务器），kubelogin 无法在 127.0.0.1 接收登录结果。这时请改用设备授权：kubelogin 会显示一个网址和一组代码，你在任意设备的浏览器中打开网址、登录并允许后，kubelogin 就会获取令牌。
 
-在服务器上让 `kubectl` 客户端可以使用设备授权。`client create` 会替换现有的客户端，所以要列出所有选项：
+在服务器上让 `kubectl` 客户端可以使用设备授权。`client create` 会生成客户端资源清单。请写明所有要保留的选项，再用 `kubectl apply` 更新客户端：
 
 ```sh
 zeabur-identityctl client create kubectl --type public \
@@ -546,7 +547,7 @@ zeabur-identityctl client create kubectl --type public \
 运行 `kubectl` 时，kubelogin 会显示网址 `https://identity.example.test/device` 和一组代码，例如 `WDJB-MJHT`。在电脑或手机上打开这个网址，输入代码并登录。确认页面显示 `kubectl`、`kubernetes` 和相同的代码后，选择“允许”。如果这次登录不是你发起的，请选择“拒绝”。几秒后 `kubectl` 就会继续运行。
 
 - 代码 10 分钟后失效。再运行一次 `kubectl` 即可获取新的代码。
-- 同一个地址输错代码 10 次后，页面会在 10 分钟内拒绝这个地址输入的代码。
+- 同一个地址在 10 分钟内输错 10 次代码后，页面会拒绝该地址提交的代码，直到这 10 分钟结束。
 - 管理员账号的登录方式与在浏览器中登录时相同，令牌也会以相同方式更新。
 
 ## 遇到问题

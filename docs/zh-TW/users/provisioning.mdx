@@ -17,7 +17,7 @@ Zeabur Identity 沒有內建目錄串接功能，也不支援 SCIM。你需要�
 同步工具不負責下列操作：
 
 - **建立 `Credential`**。使用者必須開啟一次性連結，才能建立通行密鑰、設定密碼或連結外部帳號。同步工具不能決定誰能用哪個帳號登入。
-- **建立 `Invitation`**。邀請連結能替既有使用者註冊通行密鑰，因此有權建立邀請的人能接管任何帳號。這項權限應留給管理員，由管理員執行 `zeabur-identityctl invite --username <name>`，或交給另一個具備管理員同等權限的工作。
+- **建立 `Invitation`**。邀請連結能替既有使用者註冊通行密鑰，因此有權建立邀請的人能接管任何帳號。這項權限應留給管理員，由管理員執行 `zeabur-identityctl invite`，或交給另一個具備管理員同等權限的工作。
 - **設定管理員帳號**。管理員可以手動將同步的使用者設為管理員帳號。同步工具後續更新時會保留帳號類型。
 - **刪除使用者**。刪除 `User` 後，他的認證資訊、工作階段和邀請都會失效；一併刪除這些物件就能立即清理，詳見[登出、救援與移除使用者](./offboarding.mdx)。停用帳號就能阻止登入，之後也能重新啟用。
 
@@ -156,27 +156,30 @@ Kubernetes 用 `zeabur:<username>` 識別每個 `User`。如果兩個物件的�
 ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
 ```
 
-`zeabur-identityctl invite` 和 `zeabur-identityctl setup-link` 也會檢查相同規則。
+`invite` 和 `setup-link` 會用使用者名稱作為物件名稱。Kubernetes 會檢查使用者名稱的長度和格式。上方的准入政策要求同步工具讓兩個名稱保持一致。
 
 如果目錄用電子郵件地址識別人員，請從地址產生符合規則的短名稱，例如將 `alice.chen@example.com` 轉成 `alice.chen`。不同人員可能產生相同的短名稱，因此同步程式更新使用者前，仍須檢查目錄 ID。
 
 #### 測試政策
 
-使用政策前，先確認政策會拒絕不允許的寫入。下列兩個指令都必須失敗：
+請在 Bash 中執行兩項測試。第一項選用未加上目錄標籤的現有使用者，第二項選用尚未使用的名稱。兩次試執行都必須遭到准入政策拒絕，並顯示下方註解中的對應訊息。找不到使用者或 RBAC 權限不足，都無法證明政策已生效。
 
-```sh
+```bash
 as=(--as=system:serviceaccount:zeabur-identity:user-sync)
-# Refused: touches a user the tool did not create.
-kubectl -n zeabur-identity patch zbuser admin "${as[@]}" --type=merge -p '{"spec":{"disabled":true}}'
-# Refused: admin account.
-kubectl -n zeabur-identity apply "${as[@]}" -f - <<'EOF'
+USER_NAME=alice  # 沒有目錄標籤的現有使用者
+NEW_USER=mallory  # 尚未使用的名稱
+# user-sync may only change users it created
+kubectl -n zeabur-identity patch zbuser "$USER_NAME" "${as[@]}" \
+  --dry-run=server --type=merge -p '{"spec":{"disabled":true}}'
+# user-sync never makes or unmakes admin accounts
+kubectl -n zeabur-identity apply "${as[@]}" --dry-run=server -f - <<EOF
 apiVersion: identity.zeabur.com/v1alpha1
 kind: User
 metadata:
-  name: mallory
+  name: "$NEW_USER"
   namespace: zeabur-identity
   labels: {identity.zeabur.com/source: directory}
-spec: {username: mallory, accountType: Admin}
+spec: {username: "$NEW_USER", accountType: Admin}
 EOF
 ```
 
@@ -188,9 +191,9 @@ EOF
 
 選用有 Kubernetes 用戶端的語言撰寫程式，並以 `user-sync` ServiceAccount 執行。你可以將程式放在叢集內的 `CronJob`，也可以在叢集外執行，使用 `kubectl -n zeabur-identity create token user-sync` 取得的權杖。
 
-下方是 shell 範例。`directory-export` 代表你自己的目錄匯出指令。
+下方是 Bash 範例。`directory-export` 代表你自己的目錄匯出指令。
 
-```sh
+```bash
 #!/usr/bin/env bash
 set -euo pipefail
 ns=zeabur-identity
@@ -244,7 +247,7 @@ exit "$failed"
 寫入前，同步工具還需要：
 
 - 檢查既有使用者的目錄 ID annotation，若有變更就拒絕寫入。這樣能避免目錄帳號更名或重新使用後，誤用他人的 `User`。
-- 停用由同步工具管理、但已不在匯出清單中的使用者。使用 `kubectl get zbuser -l identity.zeabur.com/source=directory` 取得同步工具管理的使用者。
+- 停用由同步工具管理、但已不在匯出清單中的使用者。使用 `kubectl -n zeabur-identity get zbuser -l identity.zeabur.com/source=directory` 取得同步工具管理的使用者。
 - 將使用者名稱轉成小寫，並依前述規則檢查。
 
 </Step>
@@ -259,7 +262,8 @@ Zeabur Identity 伺服器必須啟用 `--invitations`，連結才有效。
 
 ```sh
 export ZEABUR_IDENTITY_ISSUER=https://identity.example.test     # your issuer
-zeabur-identityctl invite --username <name>
+USER_NAME=alice  # 新同步的使用者名稱
+zeabur-identityctl invite --username "${USER_NAME:?}"
 ```
 
 </Step>

@@ -35,7 +35,7 @@ npx skills add zeabur-oss/identity
 
 ### 下載並驗證發行檔
 
-依照[發行檔與驗證](../reference/releases.mdx)下載並驗證 Zeabur Identity，準備好 `zeabur-identityctl`，並設定該頁使用的 `ZEABUR_IDENTITY_IMAGE`。
+請依照[發行檔與驗證](../reference/releases.mdx)操作，將版本設為 `version=v0.4.0`。接下來請繼續使用同一個 shell。
 
 </Step>
 
@@ -43,10 +43,10 @@ npx skills add zeabur-oss/identity
 
 ### 安裝 CRD 與清單
 
-用有 `cluster-admin` 權限的 kubeconfig 執行下面的指令，並把 `https://login.example.com` 換成你的 HTTPS Issuer 網址：
+請在 Bash 中使用具備 `cluster-admin` 權限的 kubeconfig 執行以下指令。將 `ZEABUR_IDENTITY_ISSUER` 設為你的 HTTPS Issuer 網址。
 
-```sh
-export ZEABUR_IDENTITY_ISSUER=https://login.example.com
+```bash
+export ZEABUR_IDENTITY_ISSUER=https://login.example.com  # Issuer 網址
 (
   set -euo pipefail
   zeabur-identityctl crds | kubectl apply --server-side -f -
@@ -134,7 +134,7 @@ zeabur-identityctl kube-config --distro k3s > authn.yaml
 zeabur-identityctl kube-config --distro generic > authn.yaml
 ```
 
-`generic` 只會輸出驗證設定檔。你需要依叢集啟動 kube-apiserver 的方式，用 `--authentication-config` 指定設定檔。受管 Kubernetes 叢集則要用供應商支援的方式設定驗證。
+`generic` 會將驗證設定輸出到 stdout，並將安裝步驟輸出到 stderr。你需要依叢集啟動 kube-apiserver 的方式，用 `--authentication-config` 指定設定檔。受管 Kubernetes 叢集則要用供應商支援的方式設定驗證。
 
 #### 套用前檢查
 
@@ -166,7 +166,7 @@ kubectl -n zeabur-identity get credentials
 
 <Callout type="warn">
 
-`--reset` 會刪除使用者的通行密鑰、密碼、已連結的帳號與工作階段。不要用它處理 Pod、Ingress 或 kube-apiserver 的故障。
+`--reset` 會刪除使用者的通行密鑰、密碼、驗證器 App 設定、備援碼、已連結的帳號、工作階段及尚未接受的邀請。不要用它處理 Pod、Ingress 或 kube-apiserver 的故障。
 
 </Callout>
 
@@ -176,7 +176,16 @@ kubectl -n zeabur-identity get credentials
 
 ### 註冊 kubectl 用戶端並設定 kubeconfig
 
-接著依照[在 k3s 上安裝並登入](./quickstart.mdx)的步驟 6 到 8，註冊 `kubectl` 用戶端、設定電腦上的 kubeconfig，並用剛建立的管理員帳號登入。
+請依照[在 k3s 上安裝並登入](./quickstart.mdx)的說明安裝 kubelogin。步驟 6 只執行註冊 `kubectl` 用戶端的指令。步驟 7 請略過包含 SSH 的整段指令，改用下列指令從目前的 kubeconfig 取得 API 伺服器網址和經 Base64 編碼的 CA 憑證。
+
+```sh
+API_SERVER=$(kubectl config view --minify \
+  -o jsonpath='{.clusters[0].cluster.server}')
+CA=$(kubectl config view --raw --minify --flatten \
+  -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
+```
+
+接著執行步驟 7 寫入 kubeconfig 的指令。這段指令會沿用先前設定的 Issuer 網址。最後依照步驟 8 登入。
 
 </Step>
 

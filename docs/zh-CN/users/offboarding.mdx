@@ -14,15 +14,16 @@ kubectl -n zeabur-identity delete zbgrant -l identity.zeabur.com/user=alice
 
 每个已登录的会话都是一个 `Grant`。上面的命令会列出并删除 `alice` 的所有会话。
 
-删除后，这些会话无法再刷新令牌。用户持有的令牌在过期前仍可使用，最长 10 分钟。
+删除后，这些会话无法再刷新令牌。已签发的访问令牌和 ID 令牌在过期前仍然有效，默认最长 10 分钟，最多可设为 1 小时。
 
 ## 通行密钥丢失时找回账号
 
 ```sh
+export ZEABUR_IDENTITY_ISSUER=https://identity.example.test  # 请替换为你的 Issuer 地址
 zeabur-identityctl setup-link --username alice --reset
 ```
 
-这个命令会删除 `alice` 的所有凭据、会话、待接受的邀请，以及还没用过的设置链接。凭据包含通行密钥、密码（连同身份验证器应用和恢复码），以及已关联的外部账号。
+这个命令会删除 `alice` 的凭据、会话和待接受的邀请。同一个命名空间只能有一个有效的设置链接。生成新链接后，之前的设置链接就会失效，即使是给其他用户的也一样。如果已启用邀请功能，需要同时恢复多个账号时请改用邀请。如果重置时有人正在注册，可能会留下新的凭据。重置后请运行 `kubectl -n zeabur-identity get zbcred -l identity.zeabur.com/user=alice` 检查。凭据包含通行密钥、密码（连同身份验证器应用和恢复码），以及已关联的外部账号。
 
 命令会输出新的一次性设置链接，有效期为 1 小时。如果命令报错，请再执行一次，完成重置。
 
@@ -34,7 +35,7 @@ zeabur-identityctl setup-link --username alice --reset
 
 发出链接时，`User` 会新增 `SetupLinkIssued` 事件。链接使用后，会新增 `SetupLinkRedeemed` 事件。
 
-普通账号也可以改用邀请：
+服务器启用 `--invitations` 后，普通账号也可以改用邀请：
 
 ```sh
 zeabur-identityctl invite --username alice --reset
@@ -50,7 +51,7 @@ kubectl -n zeabur-identity patch zbuser alice --type=merge -p '{"spec":{"disable
 
 移除用户前，先停用账号。停用后，用户无法登录，会话无法再刷新令牌，设置链接与邀请也会失效。
 
-停用不会删除任何数据。把 `disabled` 改回 `false` 即可恢复账号。
+停用账号本身不会删除任何数据。停用期间，如果应用使用当前或上一个刷新令牌请求刷新，对应的会话就会结束。把 `disabled` 改回 `false` 即可恢复账号。
 
 执行以下命令确认状态：
 
@@ -70,7 +71,7 @@ kubectl -n zeabur-identity delete zbuser alice
 
 这些对象都绑定原有 `User` 的 UID。即使创建同名的 `User`，新对象也会获得新的 UID。
 
-用户持有的令牌在过期前仍可使用，最长 10 分钟。
+已签发的访问令牌和 ID 令牌在过期前仍然有效，默认最长 10 分钟，最多可设为 1 小时。
 
 Kubernetes 垃圾回收机制会在稍后删除相关对象。若要立即删除，可以在删除 `User` 前或后执行：
 

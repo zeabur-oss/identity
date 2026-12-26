@@ -45,14 +45,18 @@ By default, tokens for regular accounts expire after 10 minutes, and tokens for 
 ### Create the user and setup link
 
 ```sh
-zeabur-identityctl invite --username alice --display-name "Alice Chen" --group dev
+USER_NAME=alice  # Username
+DISPLAY_NAME='Alice Chen'  # Display name
+GROUP_NAME=dev  # Group
+link=$(zeabur-identityctl invite --username "$USER_NAME" --display-name "$DISPLAY_NAME" --group "$GROUP_NAME") &&
+  printf '%s\n' "$link"
 ```
 
 This command creates the user `alice`, adds her to the `dev` group, and outputs a one-time setup link. To add multiple groups, repeat `--group`.
 
 The link expires after 7 days. You can't extend its lifetime. To shorten it, specify `--valid-for 24h`.
 
-`--group`, `--admin`, and `--display-name` only configure new users. Inviting an existing user only adds a passkey or links an upstream account; it doesn't change their groups or display name.
+`--group`, `--admin`, and `--display-name` only configure new users. An existing user can use the invitation to add a passkey, set a password or link an upstream account, subject to the sign-in policy. The invitation doesn't change their groups or display name.
 
 If the user already has a passkey, a password, or a linked account, `invite` reports an error and stops. `--reset` deletes these sign-in credentials first. For account recovery, see [Sign out, recover, and remove users](./offboarding.mdx).
 
@@ -70,11 +74,11 @@ Until someone uses the link or it expires, anyone who has it can become Alice. G
 
 </Callout>
 
-Zeabur Identity doesn't send email. The command outputs the link to stdout and other messages to stderr. You can send the link with a script:
+Zeabur Identity doesn't send email. The command outputs the link to stdout and other messages to stderr. To email the invitation, reuse the link you just created in the same shell.
 
 ```sh
-link=$(zeabur-identityctl invite --username alice --group dev)
-mail -s "Set up your passkey" alice@example.com <<EOF
+EMAIL=alice@example.com  # Verified recipient address
+[ -n "${link:-}" ] && mail -s "Set up your passkey" "$EMAIL" <<EOF
 Open this link on the device that will keep your passkey:
 
 $link
@@ -141,7 +145,7 @@ Edit the user's `User` object. The following command changes `alice`'s groups to
 kubectl -n zeabur-identity patch zbuser alice --type=merge -p '{"spec":{"groups":["dev","oncall"]}}'
 ```
 
-Group changes appear in the next token Zeabur Identity issues. Existing tokens retain the old groups until they expire; tokens that `kubectl` uses expire within 10 minutes.
+Group changes appear in the next token Zeabur Identity issues. Existing tokens retain the old groups until they expire; tokens that `kubectl` uses expire within 10 minutes by default, or within 1 hour at the longest supported setting.
 
 Read back the groups first. Then ask the user to sign in again and use their own kubeconfig to check the identity that kube-apiserver sees:
 
@@ -160,15 +164,15 @@ You can't change a username because RBAC bindings and audit records reference it
 
 On the setup page, users can set a password instead of a passkey. They sign in with their username and that password. By default, an admin who sets a password also sets up an authenticator app. See [Choose how admins sign in](./admin-sessions.mdx#choose-how-admins-sign-in).
 
-A password must have at least 15 characters. Zeabur Identity refuses common passwords and passwords that contain the username or the site name.
+Use 15–256 characters, with at least five different characters. Zeabur Identity rejects common passwords and passwords containing the username, display name, `zeabur` or any dot-separated part of the Issuer hostname. It ignores ASCII letter case and skips names and hostname parts shorter than four characters.
 
-Each browser where the user has signed in before keeps its own count of wrong passwords. All other browsers share one count. After 10 wrong passwords in 1 hour on a count, Zeabur Identity refuses passwords on that count for 1 hour. Wrong guesses from other places can't lock the user out of their own browsers.
+Wrong passwords, authenticator codes and recovery codes count together. Each browser with a valid device cookie for the user has its own count. All others share one count for that user. The 11th failure within an hour blocks password sign-in for one hour on the affected browsers.
 
-To change a password, users enter the current password and a new one on the account page. To remove it, they enter the current password. A user who has no passkey and no linked account can't remove the password. After a change or a removal, all other sessions of the user end. A removal also ends the current session if it signed in with the password. A change keeps the authenticator app and the recovery codes that the user hasn't used. A removal also removes the authenticator app. A wrong current password counts the same as a wrong password at sign-in.
+To change a password, users enter the current password and a new one on the account page. To remove it, they enter the current password. A user who has no passkey and no linked account can't remove the password. Changing or removing a password invalidates other sessions that still depend on it. Zeabur Identity tries to end the rest and warns the user if any may remain active. A removal also ends the current session if its latest verification used the password. A change keeps the authenticator app and the recovery codes that the user hasn't used. A removal also removes the authenticator app. A wrong current password counts the same as a wrong password at sign-in.
 
-A user who has a passkey and no password can add a password on the account page. They confirm with the passkey first. An admin who needs an authenticator app sets one up in the same step and gets new recovery codes. After the password is added, all other sessions of the user end.
+If the sign-in policy allows passwords, a user with a passkey and no password can add one on the account page. They confirm with the passkey first. An admin who needs an authenticator app sets one up in the same step and gets new recovery codes. After adding a password, Zeabur Identity tries to end all other sessions and warns the user if any may remain active.
 
-To reset a forgotten password, delete its `Credential`. If the user has a passkey, they then add a new password on the account page. If the password was their only way to sign in, send a new setup link. If the user has a linked account but no passkey, the setup link needs `--reset`, which deletes the linked account too. See [Sign out, recover, and remove users](./offboarding.mdx).
+To reset a forgotten password, delete its `Credential`. If the user has a passkey and the sign-in policy allows passwords, they can then add a new password on the account page. If the password was their only way to sign in, send a new setup link. If the user has a linked account but no passkey, the setup link needs `--reset`, which deletes the linked account too. See [Sign out, recover, and remove users](./offboarding.mdx).
 
 ## Let users manage their accounts
 
@@ -176,13 +180,13 @@ Users can open `https://<issuer>/account` and sign in with a passkey, or with th
 
 - Add, rename, or remove passkeys.
 - Add, change, or remove a password.
-- Replace the authenticator app or get new recovery codes, for admins with a password.
+- Replace the authenticator app or get new recovery codes if an authenticator is already set up for the password.
 - View and end sessions.
 - Link or unlink upstream accounts for regular accounts, after you [add an upstream sign-in](./upstream-sign-in.mdx).
 
 Users must verify their identity with a passkey before adding a passkey or a password, linking an account, or removing a passkey or linked account. To change or remove a password, users enter the current password instead. To replace the authenticator app or get new recovery codes, users verify with a passkey, or enter the current password and a code from the app or a recovery code. A user who has no passkey can't do the actions that need a passkey on the account page. Users can't remove their last passkey or unlink their last account available for sign-in on the account page.
 
-When a user removes a passkey or unlinks an account on the account page, Zeabur Identity also ends all sessions that used that credential to sign in. Each change produces a log entry and an event on the `User`:
+Removing a passkey or unlinking an account invalidates sessions last verified with it. Zeabur Identity also tries to end sessions that originally signed in with it. Changes are logged. Run this command to check for an event on the `User`.
 
 ```sh
 kubectl -n zeabur-identity get events --field-selector involvedObject.name=alice
@@ -194,7 +198,7 @@ Account page sessions expire after 1 hour. Password managers find the account pa
 
 Most passkeys sync through platform accounts, such as iCloud Keychain or Google Password Manager, so switching to a new phone usually doesn't require extra setup. To use a separate security key, users can add it on the account page.
 
-Regular accounts can also link upstream accounts, such as GitHub, on the account page. The same external account can't link to different users at the same time. To link it to another user, unlink it on the original user's account page first. The account page links one account for each provider. To link a different account from the same provider, unlink the current one first. By default, admin accounts can't link external accounts.
+Regular accounts can also link upstream accounts, such as GitHub, on the account page. The same external account can't link to different users at the same time. To link it to another user, unlink it on the original user's account page first. The account page links one account for each provider. To link a different account from the same provider, unlink the current one first. By default, admin accounts can link external accounts only through OpenID providers marked `mfa: Enforced`.
 
 Don't use `invite` to add passkeys or link accounts for users who can already sign in. If the link reaches the wrong person, that person can sign in as the user. If the user can no longer sign in, follow the recovery process in [Sign out, recover, and remove users](./offboarding.mdx).
 
@@ -203,8 +207,15 @@ Don't use `invite` to add passkeys or link accounts for users who can already si
 Admins can also list and delete `Credential` objects directly:
 
 ```sh
-kubectl -n zeabur-identity get zbcred -l identity.zeabur.com/user=alice
-kubectl -n zeabur-identity delete zbcred <name>
+USER_NAME=alice  # Account to check
+kubectl -n zeabur-identity get zbcred -l "identity.zeabur.com/user=$USER_NAME"
 ```
 
-After deletion, the credential can no longer sign in. The sessions that signed in with it end at once, whether you delete the `Credential` or the user removes it on the account page. Access tokens the user already has remain valid until they expire, for up to 10 minutes.
+Check the user and credential before deleting it.
+
+```sh
+CREDENTIAL_NAME=c-09d64c362ea6fdf0947287ef83c7fac759849e0ea6f86a03c8efb8dbcd805c25  # Name from the list
+kubectl -n zeabur-identity delete zbcred "${CREDENTIAL_NAME:?}"
+```
+
+After deletion, the credential can no longer sign in. Deleting the `Credential` invalidates sessions whose latest verification used it. Removing it on the account page also attempts to end sessions that originally signed in with it. Access tokens the user already has remain valid until they expire, for up to 10 minutes by default or up to 1 hour if configured.

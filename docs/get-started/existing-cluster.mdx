@@ -35,7 +35,7 @@ Keep the admin kubeconfig and store an encrypted copy outside the cluster. Even 
 
 ### Download and verify the release
 
-Follow [Releases and verification](../reference/releases.mdx) to download and verify Zeabur Identity, prepare `zeabur-identityctl`, and set `ZEABUR_IDENTITY_IMAGE` as described on that page.
+Follow [Releases and verification](../reference/releases.mdx) with `version=v0.4.0`. Continue in the same shell.
 
 </Step>
 
@@ -43,10 +43,10 @@ Follow [Releases and verification](../reference/releases.mdx) to download and ve
 
 ### Install the CRDs and manifests
 
-Run these commands with a kubeconfig that has `cluster-admin` permissions. Replace `https://login.example.com` with your HTTPS Issuer URL:
+Run these commands in Bash with a `cluster-admin` kubeconfig. Set `ZEABUR_IDENTITY_ISSUER` to your HTTPS Issuer URL.
 
-```sh
-export ZEABUR_IDENTITY_ISSUER=https://login.example.com
+```bash
+export ZEABUR_IDENTITY_ISSUER=https://login.example.com  # Issuer URL
 (
   set -euo pipefail
   zeabur-identityctl crds | kubectl apply --server-side -f -
@@ -134,7 +134,7 @@ Generate the configuration file:
 zeabur-identityctl kube-config --distro generic > authn.yaml
 ```
 
-`generic` outputs only the authentication configuration file. Pass the file to `--authentication-config` according to how your cluster starts kube-apiserver. For managed Kubernetes clusters, use an authentication configuration method that your provider supports.
+`generic` writes the authentication configuration to stdout and installation instructions to stderr. Pass the file to `--authentication-config` according to how your cluster starts kube-apiserver. For managed Kubernetes clusters, use an authentication configuration method that your provider supports.
 
 #### Checks before applying
 
@@ -166,7 +166,7 @@ kubectl -n zeabur-identity get credentials
 
 <Callout type="warn">
 
-`--reset` deletes the user's passkeys, password, linked accounts and sessions. Don't use it to troubleshoot Pod, Ingress, or kube-apiserver failures.
+`--reset` deletes the user's passkeys, password, authenticator app settings, recovery codes, linked accounts, sessions and pending invitations. Don't use it to troubleshoot Pod, Ingress, or kube-apiserver failures.
 
 </Callout>
 
@@ -176,7 +176,16 @@ kubectl -n zeabur-identity get credentials
 
 ### Register the kubectl client and configure kubeconfig
 
-Follow steps 6 through 8 in [Install and sign in on k3s](./quickstart.mdx) to register the `kubectl` client, configure kubeconfig on your computer, and sign in with the admin account you created.
+Install kubelogin as described in [Install and sign in on k3s](./quickstart.mdx). In step 6, run only the command that registers `kubectl`. Replace the SSH block in step 7 with these commands to get the API server URL and Base64-encoded CA certificate from your current kubeconfig.
+
+```sh
+API_SERVER=$(kubectl config view --minify \
+  -o jsonpath='{.clusters[0].cluster.server}')
+CA=$(kubectl config view --raw --minify --flatten \
+  -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
+```
+
+Continue with the block that writes the kubeconfig in step 7. It uses the Issuer URL you set earlier. Follow step 8 to sign in.
 
 </Step>
 

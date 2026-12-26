@@ -20,7 +20,7 @@ By default, [admin accounts](./admin-sessions.mdx) can't sign in with or link an
 
 ## Add a provider
 
-Each provider gets a name of your choice, such as `github`, `google` or `keycloak`: lowercase letters, digits and `-`, up to 63 characters. The name appears in the callback address, so pick it before you register Zeabur Identity at the provider and keep it afterward.
+Each provider gets a name of your choice, such as `github`, `google` or `keycloak`: 1–63 lowercase ASCII letters, digits or `-`, starting and ending with a letter or digit. The name appears in the callback address, so pick it before you register Zeabur Identity at the provider and keep it afterward.
 
 <Steps>
 
@@ -81,13 +81,21 @@ In Google Cloud Console, following Google's [OpenID Connect guide](https://devel
 
 ### Store the client secret
 
-Zeabur Identity reads every provider's client secret from the Secret `zeabur-identity-upstream`, one key for each provider. Use the provider's name as the key. These commands keep the secret out of your shell history and process list:
+Run these commands in Bash. Set `PROVIDER` to the name of the `UpstreamProvider` you will create. Zeabur Identity looks up the client secret under that name in `zeabur-identity-upstream`.
 
-```sh
-read -rs CLIENT_SECRET     # paste the client secret, then Enter
-printf %s "$CLIENT_SECRET" | kubectl -n zeabur-identity create secret generic zeabur-identity-upstream \
-  --from-file=NAME=/dev/stdin
-unset CLIENT_SECRET
+```bash
+NS=${NS:-zeabur-identity}  # Installation namespace
+PROVIDER=keycloak  # Provider name
+{
+  IFS= read -rs -p 'Client secret: ' CLIENT_SECRET
+  printf '\n'
+  if [ -n "$CLIENT_SECRET" ]; then
+    printf %s "$CLIENT_SECRET" |
+      kubectl -n "$NS" create secret generic zeabur-identity-upstream \
+        --from-file="$PROVIDER=/dev/stdin"
+  fi
+  unset CLIENT_SECRET
+}
 ```
 
 If the Secret already holds another provider's key, add yours without removing the others, with your secret management tool or with `kubectl -n zeabur-identity edit secret zeabur-identity-upstream` (values are base64).
@@ -173,7 +181,7 @@ The sign-in page shows the new button at the next page load. You don't need to r
 
 Choose by the user's situation:
 
-- A regular account that can already sign in: the user opens the account page, selects **Link** next to the provider under **Linked accounts**, and confirms with a passkey.
+- For a regular account with a working passkey, open the account page and select **Link** next to the provider under **Linked accounts**. Confirm with a passkey if prompted.
 - A new user: send an invitation as described in [Manage users](./manage-users.mdx). Invitations need the `--invitations` option from [Install and sign in on k3s](../get-started/quickstart.mdx). After opening the link, the user selects the provider's name instead of creating a passkey.
 - A user who has an account but can't sign in: send another invitation for the same username. If the account already has a passkey, a password or a linked account, the invitation needs `--reset`. See [Sign out, recover, and remove users](./offboarding.mdx).
 
@@ -243,23 +251,37 @@ A sign-in through a marked provider carries `amr: ["mfa"]` in its tokens. If you
 - **Remove it.** Delete the object, then delete the client at the provider:
 
   ```sh
-  kubectl -n zeabur-identity delete upstreamprovider NAME
+  PROVIDER=keycloak  # Provider to remove
+  kubectl -n zeabur-identity delete upstreamprovider "${PROVIDER:?}"
   ```
 
-  Linked accounts and existing sessions stay. Users still see and can remove the linked accounts on their account page. If you add a provider with the same issuer again, under any name, those accounts sign in again.
+  Linked accounts and existing sessions stay. The account page still lists the linked accounts. Users can remove one after confirming with a passkey, as long as another credential remains. If you add a provider with the same issuer again, under any name, those accounts sign in again.
 
-To stop one person from using a linked account, remove that credential as described in [Manage users](./manage-users.mdx). This also ends the sessions that signed in with it. To revoke everything, disable or remove the user. See [Sign out, recover, and remove users](./offboarding.mdx).
+To stop one person from using a linked account, remove that credential as described in [Manage users](./manage-users.mdx). Sessions last verified with it become invalid. To revoke everything, disable or remove the user. See [Sign out, recover, and remove users](./offboarding.mdx).
 
 ## Link an account without the user
 
 If you know the account's ID at the provider, you can create its `Credential` yourself. Its name is derived from the issuer and the ID, and Zeabur Identity looks accounts up by that name. For GitHub, the issuer is `https://github.com` and the ID is the numeric account ID. For an OpenID provider, they are the issuer from the `UpstreamProvider` and the account's `sub`.
 
 ```sh
-USER_NAME=alice                                # an existing User
+USER_NAME=alice  # Existing user
+GITHUB_LOGIN=alice-chen  # That user’s GitHub login
 ISSUER=https://github.com
-SUBJECT=$(curl -fsS https://api.github.com/users/octocat | jq -r .id)
+SUBJECT=$(curl -fsS "https://api.github.com/users/$GITHUB_LOGIN" | jq -er '.id | numbers')
 USER_UID=$(kubectl -n zeabur-identity get users.identity.zeabur.com "$USER_NAME" -o jsonpath='{.metadata.uid}')
-NAME=c-$(printf 'zeabur-identity/external/v1/%s\0%s' "$ISSUER" "$SUBJECT" | sha256sum | cut -d' ' -f1)
+printf 'User: %s\nUID: %s\nGitHub ID: %s\n' "$USER_NAME" "$USER_UID" "$SUBJECT"
+```
+
+<Callout type="warn">
+
+Verify that `$SUBJECT` is the GitHub ID of the person who owns `$USER_NAME`. Stop if either lookup failed or the identities do not match. The owner reference must use that `User` object’s UID.
+
+</Callout>
+
+```sh
+: "${SUBJECT:?}" "${USER_UID:?}"
+HASH=$(printf 'zeabur-identity/external/v1/%s\0%s' "$ISSUER" "$SUBJECT" | sha256sum) &&
+NAME=c-${HASH%% *} &&
 kubectl apply -f - <<EOF
 apiVersion: identity.zeabur.com/v1alpha1
 kind: Credential
@@ -275,12 +297,6 @@ spec:
 EOF
 ```
 
-<Callout type="warn">
-
-Check `$SUBJECT` before you apply. A wrong ID links someone else's account. Without the owner reference, or with the UID of another `User`, the account can't sign in.
-
-</Callout>
-
 ## Troubleshooting
 
 | Screen or result | What to do next |
@@ -288,7 +304,7 @@ Check `$SUBJECT` before you apply. A wrong ID links someone else's account. With
 | No button for the provider on the sign-in page | Run `kubectl -n zeabur-identity get upstreamproviders`. If the object exists, run `kubectl -n zeabur-identity logs deploy/zeabur-identity` and look for `upstream_provider_invalid`, which names the field it can't use. |
 | The provider says the redirect URI doesn't match | The address registered at the provider must be exactly `<issuer>/upstream/<name>/callback`, with the `UpstreamProvider`'s name. Google also rejects names such as `identity.example.test`. |
 | **Unable to complete the request** right after choosing the button | If the provider was removed or renamed after the page loaded, reload the page. If the logs show `provider_unavailable`, Zeabur Identity can't read the issuer's `/.well-known/openid-configuration`: check that the Pod can reach the issuer over HTTPS and, for a private CA, the steps above. |
-| **Unable to verify the provider's answer** after the provider sends the user back | Look for `provider_unavailable` in the logs. The Secret `zeabur-identity-upstream` doesn't exist or lacks a key with the provider's name, or the Pod can't reach the provider's token or key addresses. |
-| **This account isn't linked** | Link the account first. Zeabur Identity doesn't match accounts by email address or name. A `Credential` you created with a wrong name or ID gives the same message. |
+| **Unable to verify the provider’s answer** after the provider sends the user back | Check the log reason. `provider_unavailable` can mean the provider is missing or the Secret `zeabur-identity-upstream` or its provider key can't be read. `provider_verification_failed` can mean the Pod can't reach the token or key endpoints or the response failed verification. `provider_changed` means the configured issuer changed. `issuer_mismatch` means the callback's `iss` parameter failed validation. |
+| **This account isn’t linked** | Link the account first. Zeabur Identity doesn't match accounts by email address or name. A `Credential` you created with a wrong name or ID gives the same message. |
 | **Sign in to this account another way** | The account is linked to an admin account, and the `admin-sign-in` setting doesn't let admins use this provider. See [Let admins sign in through a provider](#let-admins-sign-in-through-a-provider). |
 | `org_internal` or another Google access error | Check the application's **Audience** and the account's organization policies. |

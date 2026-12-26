@@ -5,14 +5,14 @@ description: zeabur-identityctl 如何区分结果与消息、以 JSON 报告错
 
 `zeabur-identityctl` 把结果输出到 stdout，把消息与进度输出到 stderr。它不会交互式询问；缺少必要的值时，命令会失败，并在错误信息中指出对应的参数。
 
-`crds`、`rbac`、`manifests`、`resources` 和 `client create` 输出的 JSON，可以直接交给 `kubectl apply -f -`。`kube-config` 在 stdout 输出 `AuthenticationConfiguration`，在 stderr 输出安装步骤。`setup-link` 和 `invite` 在 stdout 输出一次性链接。
+`crds`、`rbac` 和 `manifests` 输出的 JSON 可以直接交给 `kubectl apply -f -`。文本模式下的 `client create` 也可以。`resources` 则以 JSON 格式输出内存需求。`kube-config` 在 stdout 输出 `AuthenticationConfiguration`，在 stderr 输出安装步骤。`setup-link` 和 `invite` 在 stdout 输出一次性链接。
 
 ## 输出格式
 
-`--output text|json` 适用于所有命令，默认是 `text`。文本模式下，错误是 stderr 上的一行：`error: <detail>`。JSON 模式下，错误是 stderr 上的一个 JSON 对象，stdout 不输出内容：
+`--output text|json` 适用于所有命令，默认是 `text`。文本模式下，运行时错误会以 `error: <detail>` 输出到 stderr。命令行参数错误可能有多行。JSON 模式下，错误是 stderr 上的一个 JSON 对象，stdout 不输出内容：
 
 ```json
-{"kind": "needs_input", "detail": "the following required arguments were not provided: --image <IMAGE>", "next": ["https://oss.zeabur.com/docs/identity/get-started/existing-cluster.md"]}
+{"kind": "needs_input", "detail": "the following required arguments were not provided: --image <IMAGE>", "next": ["https://oss.zeabur.com/docs/identity/reference/cli.md"]}
 ```
 
 | `kind` | 含义 | 该怎么做 |
@@ -20,7 +20,7 @@ description: zeabur-identityctl 如何区分结果与消息、以 JSON 报告错
 | `failed` | 命令运行了，但失败。 | 阅读 `detail`。 |
 | `invalid_command_line` | 参数或值不正确。 | 阅读 `detail`，修正命令。 |
 | `unreachable` | 连不上集群。 | 检查 `kubectl cluster-info`。 |
-| `cannot_check` | 读不到 kubeconfig、没有可用的 context，或集群不允许这次读取。 | 修正 kubeconfig 或权限。 |
+| `cannot_check` | Kubernetes 客户端无法加载配置或通过身份验证，或 API 返回 HTTP 403。 | 检查 kubeconfig、凭据和权限。 |
 | `needs_input` | 缺少必要的值。 | 向用户询问。 |
 
 `next` 列出接下来该读或该运行的内容：Markdown 文档的网址，以及 `kubectl cluster-info` 这类命令。它不会包含密钥、令牌或一次性链接。

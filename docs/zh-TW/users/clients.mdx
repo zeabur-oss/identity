@@ -50,7 +50,7 @@ Zeabur Identity 會逐字比對 Redirect URI。`zeabur-identityctl` 只接受瀏
 | `--home-url` | 指定使用者開啟應用程式的位址，例如 `https://zeabur.example.com/`。只接受 `https://`，格式規則與 Redirect URI 相同。 |
 | `--id-token-signing-alg RS256` | 這個用戶端的 ID 權杖改用 RS256 簽署，不用 ES256。只有應用程式無法驗證 ES256 時才加入。 |
 
-設定 `--home-url` 後，登入頁會在以下情況提供開啟應用程式的入口，並顯示應用程式名稱：使用者直接開啟登入頁，沒有要登入的應用程式，或剛完成通行密鑰設定。只要能開啟登入頁，就能看到這些名稱與位址。
+設定 `--home-url` 後，沒有進行中的登入請求時，頁面就會顯示應用程式名稱和連結。登入請求過期，或使用者完成通行密鑰或密碼設定後，也可能看到這些連結。任何能開啟頁面的人都能看到名稱和網址。
 
 </Step>
 
@@ -69,7 +69,7 @@ zeabur-identityctl client create kubectl --type public \
 
 <Callout type="warn">
 
-如果名稱已存在，執行 `client create` 就會取代原有用戶端，所以每次都要帶上完整選項。例如，省略這裡的 `--audience kubernetes` 後，`kubectl` 就無法取得 kube-apiserver 接受的權杖。
+如果名稱已存在，套用 `client create` 產生的設定就會更新原有用戶端，所以每次都要帶上完整選項。省略 `--audience kubernetes` 後，重新登入就無法取得供 Kubernetes 使用的存取權杖。既有工作階段會沿用原本的存取對象，直到到期或遭撤銷。
 
 </Callout>
 
@@ -110,14 +110,19 @@ zeabur-identityctl client create grafana --type confidential --display-name Graf
 
 可以將密鑰存入應用程式所在 Namespace 的 Secret。以下範例使用 Grafana 所在的 `monitoring` Namespace。
 
-執行後貼上密鑰，再按 Enter。不要將密鑰直接當作指令參數，因為同一台機器上的其他使用者能從程式清單看到參數。
+在 Bash 中執行以下指令後，貼上密鑰，再按 Enter。不要將密鑰直接當作指令參數，因為同一台機器上的其他使用者能從程式清單看到參數。
 
-```sh
-read -rs CLIENT_SECRET     # paste the secret, then Enter
-# monitoring: the namespace Grafana runs in.
-printf %s "$CLIENT_SECRET" | kubectl -n monitoring create secret generic grafana-oidc \
-  --from-file=client-secret=/dev/stdin
-unset CLIENT_SECRET
+```bash
+{
+  IFS= read -rs -p 'Client secret: ' CLIENT_SECRET
+  printf '\n'
+  if [ -n "$CLIENT_SECRET" ]; then
+    printf %s "$CLIENT_SECRET" |
+      kubectl -n monitoring create secret generic grafana-oidc \
+        --from-file=client-secret=/dev/stdin
+  fi
+  unset CLIENT_SECRET
+}
 ```
 
 </Step>
@@ -194,7 +199,7 @@ zeabur-identityctl client create grafana --type confidential --display-name Graf
 
 每次執行指令都會產生新密鑰。套用檔案前，先將該次輸出的密鑰交給應用程式。
 
-若手動編輯物件，叢集會在套用時檢查內容。如果物件含有純 `http` Redirect URI、含片段識別碼的 Redirect URI，或格式錯誤的 `secretHash`，執行 `kubectl apply` 時就會失敗，不會等到登入時才出錯。
+若手動編輯物件，叢集會在套用時檢查內容。如果物件含有沒有路徑或主機不是 `127.0.0.1` 或 `[::1]` 的 `http` Redirect URI、含片段識別碼的 Redirect URI，或格式錯誤的 `secretHash`，執行 `kubectl apply` 時就會失敗，不會等到登入時才出錯。
 
 叢集檢查 URL 的規則比 `zeabur-identityctl` 寬鬆。新增 Redirect URI 時，先用 `zeabur-identityctl client create` 檢查，才能找出其餘格式問題。
 

@@ -5,14 +5,14 @@ description: How zeabur-identityctl separates results from messages, reports err
 
 `zeabur-identityctl` prints results to stdout and messages and progress to stderr. It never prompts. When a required value is missing, the command fails with an error that names the flag.
 
-`crds`, `rbac`, `manifests`, `resources` and `client create` print JSON that `kubectl apply -f -` reads. `kube-config` prints the `AuthenticationConfiguration` on stdout and the steps to install it on stderr. `setup-link` and `invite` print a one-time link on stdout.
+`crds`, `rbac` and `manifests` print JSON for `kubectl apply -f -`. So does `client create` in text mode. `resources` prints the memory request as JSON. `kube-config` prints the `AuthenticationConfiguration` on stdout and the steps to install it on stderr. `setup-link` and `invite` print a one-time link on stdout.
 
 ## Output format
 
-`--output text|json` applies to every command and defaults to `text`. In text mode, an error is one line on stderr: `error: <detail>`. In JSON mode, an error is one JSON object on stderr and stdout stays empty:
+`--output text|json` applies to every command and defaults to `text`. In text mode, runtime errors use `error: <detail>` on stderr. Command-line errors can span several lines. In JSON mode, an error is one JSON object on stderr and stdout stays empty:
 
 ```json
-{"kind": "needs_input", "detail": "the following required arguments were not provided: --image <IMAGE>", "next": ["https://oss.zeabur.com/docs/identity/get-started/existing-cluster.md"]}
+{"kind": "needs_input", "detail": "the following required arguments were not provided: --image <IMAGE>", "next": ["https://oss.zeabur.com/docs/identity/reference/cli.md"]}
 ```
 
 | `kind` | Meaning | What to do |
@@ -20,7 +20,7 @@ description: How zeabur-identityctl separates results from messages, reports err
 | `failed` | The command ran and failed. | Read `detail`. |
 | `invalid_command_line` | A flag or value is wrong. | Read `detail` and fix the command line. |
 | `unreachable` | The cluster can't be reached. | Check `kubectl cluster-info`. |
-| `cannot_check` | The kubeconfig can't be read, names no usable context, or the cluster forbids a read. | Fix the kubeconfig or the rights. |
+| `cannot_check` | The Kubernetes client cannot load its configuration or authenticate, or the API returns HTTP 403. | Check the kubeconfig, credentials and permissions. |
 | `needs_input` | A required value is missing. | Ask the person for it. |
 
 `next` lists what to read or run next: documentation pages as Markdown URLs, and commands such as `kubectl cluster-info`. It never holds a secret, a token or a one-time link.

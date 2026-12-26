@@ -35,7 +35,7 @@ npx skills add zeabur-oss/identity
 
 ### 下载并验证发行文件
 
-按照[发行文件与验证](../reference/releases.mdx)下载并验证 Zeabur Identity，准备 `zeabur-identityctl`，并设置该页使用的 `ZEABUR_IDENTITY_IMAGE`。
+请按照[发行文件与验证](../reference/releases.mdx)操作，将版本设为 `version=v0.4.0`。后续命令请在同一个 shell 中运行。
 
 </Step>
 
@@ -43,10 +43,10 @@ npx skills add zeabur-oss/identity
 
 ### 安装 CRD 和清单
 
-使用具有 `cluster-admin` 权限的 kubeconfig 执行以下命令，并将 `https://login.example.com` 换成你的 HTTPS Issuer 地址：
+请在 Bash 中使用具有 `cluster-admin` 权限的 kubeconfig 运行以下命令。将 `ZEABUR_IDENTITY_ISSUER` 设为你的 HTTPS Issuer 地址。
 
-```sh
-export ZEABUR_IDENTITY_ISSUER=https://login.example.com
+```bash
+export ZEABUR_IDENTITY_ISSUER=https://login.example.com  # Issuer 地址
 (
   set -euo pipefail
   zeabur-identityctl crds | kubectl apply --server-side -f -
@@ -134,7 +134,7 @@ zeabur-identityctl kube-config --distro k3s > authn.yaml
 zeabur-identityctl kube-config --distro generic > authn.yaml
 ```
 
-`generic` 只输出认证配置文件。你需要根据集群启动 kube-apiserver 的方式，将配置文件交给 `--authentication-config`。托管 Kubernetes 集群则要用供应商支持的方式配置认证。
+`generic` 会将认证配置输出到 stdout，将安装说明输出到 stderr。你需要根据集群启动 kube-apiserver 的方式，将配置文件交给 `--authentication-config`。托管 Kubernetes 集群则要用供应商支持的方式配置认证。
 
 #### 应用前检查
 
@@ -166,7 +166,7 @@ kubectl -n zeabur-identity get credentials
 
 <Callout type="warn">
 
-`--reset` 会删除用户的通行密钥、密码、已关联的账号和会话。不要用它处理 Pod、Ingress 或 kube-apiserver 的故障。
+`--reset` 会删除用户的通行密钥、密码、身份验证器设置、恢复码、已关联的账号、会话和尚未接受的邀请。不要用它处理 Pod、Ingress 或 kube-apiserver 的故障。
 
 </Callout>
 
@@ -176,7 +176,16 @@ kubectl -n zeabur-identity get credentials
 
 ### 注册 kubectl 客户端并配置 kubeconfig
 
-接着按照[在 k3s 上安装并登录](./quickstart.mdx)的步骤 6 到 8，注册 `kubectl` 客户端、配置电脑上的 kubeconfig，并用刚创建的管理员账号登录。
+请按照[在 k3s 上安装并登录](./quickstart.mdx)的说明安装 kubelogin。步骤 6 只运行注册 `kubectl` 客户端的命令。步骤 7 请跳过包含 SSH 的整段命令，改用以下命令从当前 kubeconfig 获取 API 服务器地址和经过 Base64 编码的 CA 证书。
+
+```sh
+API_SERVER=$(kubectl config view --minify \
+  -o jsonpath='{.clusters[0].cluster.server}')
+CA=$(kubectl config view --raw --minify --flatten \
+  -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
+```
+
+接着运行步骤 7 中写入 kubeconfig 的命令。这段命令会沿用之前设置的 Issuer 地址。最后按步骤 8 登录。
 
 </Step>
 
