@@ -12,8 +12,8 @@
 //!
 //! A losing concurrent rotation is a replay too. There is no grace window: kubelogin serialises
 //! refreshes of one token cache with a file lock ([kubelogin]). Every refresh also checks that the
-//! presenting client owns the family, that the user still exists and is enabled, and that the scope
-//! only narrows ([RFC 6749 §6]).
+//! presenting client owns the family and still has its audience, that the user still exists and is
+//! enabled, and that the scope only narrows ([RFC 6749 §6]).
 //!
 //! Revocation and wrong-client refresh compare the presented secret hash in constant time against
 //! both retained hashes before they delete a family. The grant name is a lookup key, not a

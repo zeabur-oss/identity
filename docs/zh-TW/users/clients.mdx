@@ -159,6 +159,8 @@ printf 'sha256:%s\n' "$(printf %s "$CLIENT_SECRET" | sha256sum | cut -d' ' -f1)"
 
 使用 `kubectl -n zeabur-identity edit oauthclient grafana` 編輯物件，或用新的選項執行 `zeabur-identityctl client create` 後套用輸出。對機密用戶端重新執行 `client create`，也會更換密鑰。
 
+移除使用者登入時所用的 audience 後，這位使用者在該用戶端的工作階段會在下次更新權杖時結束，需要重新登入。為原本沒有 audience 的用戶端加入第一個 audience，也會有相同結果。變更前簽發的存取權杖在到期前仍然有效，預設最長 10 分鐘。
+
 列出用戶端或移除 Grafana 用戶端：
 
 ```sh
