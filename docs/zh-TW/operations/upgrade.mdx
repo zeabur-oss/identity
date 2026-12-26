@@ -13,12 +13,18 @@ description: 備份並記錄目前的部署，檢查版本差異後升級 Zeabur
 
 Zeabur Identity 只執行一個副本，更新時會替換這個副本，不採滾動更新。升級會短暫中斷服務，當時正在登入的使用者必須重新登入。不要增加副本來掩蓋中斷。
 
+在 Bash 中，將 `NS` 設為安裝 Zeabur Identity 的命名空間。備份、升級和回復時都沿用這個值。
+
+```sh
+NS=zeabur-identity  # 安裝時的命名空間
+```
+
 ### 使用 Helm chart 時的 CRD
 
 Zeabur 開源版的 chart 內含 Zeabur Identity 的 Helm chart，它會自動更新 CRD。`helm upgrade` 變更其他資源之前，Job `zeabur-identity-crds` 會先套用新版的 CRD。如果 Job 失敗，升級就會停下來，舊版繼續執行。Job 的日誌會列出原因，以及手動更新 CRD 的指令：
 
 ```sh
-kubectl -n zeabur-identity logs job/zeabur-identity-crds
+kubectl -n "$NS" logs job/zeabur-identity-crds
 ```
 
 `helm rollback` 會保留新版的 CRD。
@@ -36,30 +42,33 @@ zeabur-identityctl crds | kubectl apply --server-side --force-conflicts -f -
 
 ## 各版升級須知
 
-下面每個版本列出升級到該版本前要做的事。如果跳過版本升級，從目前執行的版本讀到目標版本，每一段都要看。最新的版本在最上面。
+請由新到舊閱讀這次升級會跨過的各版須知。完成備份並記錄目前的部署後，再依照下方「升級」的指示執行指令。
 
 ### v0.3.0 → v0.4.0
 
-v0.4.0 讓一般帳號和管理員帳號都能用密碼登入，並用 `admin-sign-in` 取代 `admin-aal3` 設定。
+v0.3.1 新增密碼登入功能，並以 `admin-sign-in` 取代 `admin-aal3`。從更早的版本升級時，請完成步驟 1 和 2。升級到 v0.4.0 都要完成步驟 3。
 
 #### 1. 選擇管理員的登入方式
 
-v0.4.0 不再讀取 `admin-aal3`。預設的 `two-factor` 讓管理員用任何通行密鑰登入，或用密碼加上驗證器 App 的驗證碼登入。如果下面第一個指令印出 `true`，用第二個指令保留裝置綁定的限制。要讓管理員只能用通行密鑰、不能用密碼，改用 `admin-sign-in=passkey`。第二個指令會取代 ConfigMap 的資料，如果你設定過 `teams`，請加上 `--from-literal=teams=multiple`：
+v0.4.0 不再讀取 `admin-aal3`。預設的 `two-factor` 允許管理員用通行密鑰登入，或用密碼搭配驗證器 App 的驗證碼或備援碼。你將 OpenID 提供者設為 `mfa: Enforced` 後，管理員也能用已連結的帳號登入。請先查看原本的設定：
 
 ```sh
-kubectl -n "$NS" get configmap zeabur-identity-settings -o jsonpath='{.data.admin-aal3}{"\n"}' --ignore-not-found
+kubectl -n "$NS" get configmap zeabur-identity-settings \
+  -o jsonpath='{.data}{"\n"}' --ignore-not-found
 ```
 
+若 `admin-aal3` 為 `true`、空字串或無效值，請執行下列指令保留裝置綁定限制。未設定或設為 `false` 時可略過。若只允許使用通行密鑰，但不限種類，請改用 `passkey`。指令會保留 `teams` 的設定。
+
 ```sh
-kubectl -n "$NS" create configmap zeabur-identity-settings --from-literal=admin-sign-in=device-bound-passkey \
-  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n "$NS" patch configmap zeabur-identity-settings \
+  --type=merge -p '{"data":{"admin-sign-in":"device-bound-passkey"}}'
 ```
 
 詳見[選擇管理員的登入方式](../users/admin-sessions.mdx#選擇管理員的登入方式)。
 
 #### 2. 在新的 Deployment 之前建立密碼金鑰
 
-v0.4.0 把雜湊密碼時加入的金鑰存在 Secret `zeabur-identity-password-key`。安裝 Zeabur Identity 時會建立空的 Secret，Zeabur Identity 啟動時再填入金鑰；但 Zeabur Identity 不能自己建立這個 Secret，沒有它就不會啟動。下面的升級檔案會略過 Secret，所以請在**檢查並套用資源清單**步驟、套用新的 Deployment 之前建立它。Secret 已經存在時，這個指令不會做任何事：
+Zeabur Identity 缺少 `zeabur-identity-password-key` 這個 Secret 就無法啟動。請在「檢查並套用資源清單」時執行下列指令，從產生的檔案建立缺少的 Secret。Zeabur Identity 會在啟動時填入金鑰。
 
 ```sh
 kubectl -n "$NS" get secret zeabur-identity-password-key ||
@@ -105,14 +114,17 @@ kubectl -n "$NS" get upstreamproviders.identity.zeabur.com -o json \
 jq '.items |= map(.spec |= ({clientId} + if .type == "GitHub" then {github: {}}
       else {openid: ({issuer, displayName} + if .scopes then {scopes} else {} end)} end))' \
   upgrade-record/upstreamproviders.before.json > upgrade-record/upstreamproviders.next.json
-/path/to/old/zeabur-identityctl crds > upgrade-record/crds.before.json
+OLD_CTL="$HOME/bin/zeabur-identityctl-v0.2.0"  # 舊版 CLI 路徑
+"$OLD_CTL" crds > upgrade-record/crds.before.json
 ```
 
 看過 `upstreamproviders.next.json` 之後，在**檢查並套用資源清單**這一步，套用新的 CRD 後立刻套用它，再套用新的 Deployment：
 
 ```sh
-kubectl apply --server-side -f upgrade-record/crds.next.json
-kubectl apply -f upgrade-record/upstreamproviders.next.json
+count=$(jq '.items | length' upgrade-record/upstreamproviders.next.json) &&
+if [ "$count" -gt 0 ]; then
+  kubectl apply -f upgrade-record/upstreamproviders.next.json
+fi
 ```
 
 #### Credential
@@ -164,28 +176,34 @@ kubectl create -f upgrade-record/upstreamproviders.before.json
 
 #### 2. 允許連到 Google 的探索網址
 
-如果你使用 Google 登入，而叢集有限制對外連線，還要允許以 HTTPS 連到 `accounts.google.com`。Zeabur Identity 現在每次登入前，都會從 `https://accounts.google.com/.well-known/openid-configuration` 讀取 Google 的端點。
+如果你使用 Google 登入，而叢集有限制對外連線，還要允許以 HTTPS 連到 `accounts.google.com`。Zeabur Identity 會從 `https://accounts.google.com/.well-known/openid-configuration` 讀取 Google 的端點，並將探索文件快取最多一小時。
 
 #### 3. 在新的 Deployment 之前建立登入提供者
 
-如果你使用 GitHub 或 Google 登入，請在**檢查並套用資源清單**這一步，套用新的 CRD 之後、套用新的資源清單之前做這件事。補上之前，登入頁不會出現 **Continue with GitHub** 和 **Continue with Google** 按鈕。
+如果你使用 GitHub 或 Google 登入，請在**檢查並套用資源清單**這一步，套用新的 CRD 之後、套用新的資源清單之前做這件事。補上之前，登入頁不會出現**使用 GitHub 繼續**和**使用 Google 繼續**按鈕。
 
-把每個用戶端機密存進 Secret `zeabur-identity-upstream`，索引鍵用提供者的名稱 `github` 或 `google`。沿用 v0.1 的用戶端機密即可。沒用到的提供者不用加：
+請沿用 v0.1 的用戶端密鑰。只用一個提供者時，請在安裝時的命名空間[儲存用戶端密鑰](../users/upstream-sign-in.mdx#儲存用戶端密鑰)。兩者都用時，請在 Bash 中執行以下指令。
 
-```sh
-read -rs GITHUB_SECRET     # paste the GitHub client secret, then Enter
-read -rs GOOGLE_SECRET     # paste the Google client secret, then Enter
-kubectl -n "$NS" create secret generic zeabur-identity-upstream \
-  --from-file=github=<(printf %s "$GITHUB_SECRET") \
-  --from-file=google=<(printf %s "$GOOGLE_SECRET")
-unset GITHUB_SECRET GOOGLE_SECRET
+```bash
+{
+  IFS= read -rs -p 'GitHub client secret: ' GITHUB_SECRET
+  printf '\n'
+  IFS= read -rs -p 'Google client secret: ' GOOGLE_SECRET
+  printf '\n'
+  if [[ -n "$GITHUB_SECRET" && -n "$GOOGLE_SECRET" ]]; then
+    kubectl -n "$NS" create secret generic zeabur-identity-upstream \
+      --from-file=github=<(printf %s "$GITHUB_SECRET") \
+      --from-file=google=<(printf %s "$GOOGLE_SECRET")
+  fi
+  unset GITHUB_SECRET GOOGLE_SECRET
+}
 ```
 
-接著用原本傳給 `--github-client-id` 和 `--google-client-id` 的用戶端 ID，為每個提供者各建立一個 `UpstreamProvider`。名稱要維持 `github` 和 `google`：它們是在 GitHub 和 Google 註冊的回呼網址的一部分，這樣回呼網址就不用改。
+只為你使用的提供者建立 `UpstreamProvider`。請沿用原本的用戶端 ID 和提供者名稱 `github`、`google`，以免回呼網址改變。
 
 ```sh
-GITHUB_CLIENT_ID=Ov23li...                         # not a secret
-GOOGLE_CLIENT_ID=1234-abc.apps.googleusercontent.com
+GITHUB_CLIENT_ID=Ov23liD8qF0oYnXmB7a9  # GitHub 用戶端 ID
+GOOGLE_CLIENT_ID=123456789012-abc.apps.googleusercontent.com  # Google 用戶端 ID
 kubectl apply -f - <<EOF
 apiVersion: identity.zeabur.com/v1alpha1
 kind: UpstreamProvider
@@ -206,7 +224,8 @@ EOF
 用舊版 `zeabur-identityctl` 把 v0.1 的 CRD 存到升級紀錄裡。回復時會用到，見下文。
 
 ```sh
-/path/to/old/zeabur-identityctl crds > upgrade-record/crds.before.json
+OLD_CTL="$HOME/bin/zeabur-identityctl-v0.1.0"  # 舊版 CLI 路徑
+"$OLD_CTL" crds > upgrade-record/crds.before.json
 ```
 
 #### 已連結帳號
@@ -243,7 +262,7 @@ kubectl create -f upgrade-record/credentials.v0.1.json
 
 ### 確認緊急入口並備份
 
-確認[不經過 Zeabur Identity 的入口](./emergency-access.mdx)能正常使用，再依[備份與還原](./backup-restore.mdx)建立完整備份。
+確認[不經過 Zeabur Identity 的入口](./emergency-access.mdx)能正常使用，再依[備份與還原](./backup-restore.mdx)建立完整備份。如果目前的版本早於 v0.3.1，匯出 Secret 時請略過 `zeabur-identity-password-key`。如果使用 v0.1，還要從匯出資源的迴圈中移除 `upstreamproviders`，並從匯出 CRD 的指令中移除 `upstreamproviders.identity.zeabur.com`。
 
 記錄備份時間。還原這份備份時，你會失去備份之後的資料。
 
@@ -259,7 +278,6 @@ kubectl create -f upgrade-record/credentials.v0.1.json
 
 ```sh
 umask 077
-NS=zeabur-identity
 mkdir -m 0700 upgrade-record
 kubectl -n "$NS" get deployment zeabur-identity -o yaml > upgrade-record/deployment.before.yaml
 kubectl -n "$NS" get pods -l app.kubernetes.io/name=zeabur-identity \
@@ -284,7 +302,7 @@ kubectl -n "$NS" rollout history deployment/zeabur-identity > upgrade-record/rol
 
 ### 準備新版資源清單
 
-使用新版 `zeabur-identityctl`，搭配原本的安裝選項，產生新版資源清單並存成檔案，再與目前的部署比較。不要用新版預設值產生資源清單後，就直接用管線送進叢集。
+如果需要用舊版 `zeabur-identityctl` 匯出 CRD，請在安裝新版前保留舊版執行檔。使用新版 `zeabur-identityctl`，搭配原本的安裝選項，產生新版資源清單並存成檔案，再與目前的部署比較。不要用新版預設值產生資源清單後，就直接用管線送進叢集。
 
 </Step>
 
@@ -292,7 +310,7 @@ kubectl -n "$NS" rollout history deployment/zeabur-identity > upgrade-record/rol
 
 ### 檢查版本差異並試升級
 
-先完成上方**各版升級須知**中每個經過的版本要做的事，再閱讀兩個版本之間的發行說明，包括 CRD schema、儲存格式、選項與權杖宣告。
+請閱讀這次升級會跨過的**各版升級須知**和發行說明。確認 CRD schema、儲存格式、選項和權杖宣告有哪些變更。
 
 先用備份還原出一份複本，在複本上完整試跑同一套升級流程，也要用既有通行密鑰登入。
 
@@ -318,13 +336,12 @@ kubectl -n "$NS" rollout history deployment/zeabur-identity > upgrade-record/rol
 
 ### 產生升級檔案
 
-將前四行換成你的設定值。以下 `manifests` 指令與[在 k3s 上安裝並登入](../get-started/quickstart.mdx)相同，會啟用邀請功能。補上安裝時使用的所有選項。如果原本沒有啟用邀請功能，移除 `--serve-arg=--invitations`。
+請在同一個 shell 依照[發行檔與驗證](../reference/releases.mdx)設定 `ZEABUR_IDENTITY_IMAGE`。填入 CLI 路徑和 Issuer。以下 `manifests` 指令與[在 k3s 上安裝並登入](../get-started/quickstart.mdx)相同，會啟用邀請功能。補上安裝時使用的所有選項。如果原本沒有啟用邀請功能，移除 `--serve-arg=--invitations`。
 
 ```sh
-NS=zeabur-identity
-NEXT_ZEABUR_IDENTITYCTL=/path/to/new/zeabur-identityctl
-NEXT_IMAGE=registry.example.test/zeabur-identity@sha256:...   # the new image, by digest
-ZEABUR_IDENTITY_ISSUER=https://identity.example.test
+NEXT_ZEABUR_IDENTITYCTL="$HOME/.local/bin/zeabur-identityctl"  # 新版 CLI 路徑
+NEXT_IMAGE="${ZEABUR_IDENTITY_IMAGE:?}"  # 已驗證的映像檔
+ZEABUR_IDENTITY_ISSUER=https://login.example.com  # 原本的 Issuer
 "$NEXT_ZEABUR_IDENTITYCTL" crds > upgrade-record/crds.next.json
 "$NEXT_ZEABUR_IDENTITYCTL" manifests --issuer "$ZEABUR_IDENTITY_ISSUER" --namespace "$NS" --image "$NEXT_IMAGE" \
   --serve-arg=--invitations > upgrade-record/manifests.next.json
@@ -341,16 +358,23 @@ jq '.items |= map(select(.kind != "Secret"))' upgrade-record/manifests.next.json
 
 套用前，先閱讀 `upgrade-record/crds.next.json` 與 `upgrade-record/manifests.upgrade.json`。
 
+變更 CRD 前，請依照原版本的升級須知操作。從 v0.1 升級時，先保存舊版 CRD。從 v0.2.0 升級時，先檢查 Secret 的索引鍵，再匯出提供者和舊版 CRD。
+
 如果套用時出現衝突，先找出原因，不要加上 `--force-conflicts`。不要為了排除錯誤而刪除並重建 CRD，這會刪除該類型的所有物件。
 
 ```sh
 kubectl apply --server-side -f upgrade-record/crds.next.json
+```
+
+先別套用 Deployment。依升級須知建立 v0.1 使用的登入提供者，或套用從 v0.2.0 轉換的提供者。從 v0.3.1 之前的版本升級時，請在此完成 v0.4.0 升級須知的步驟 1 和 2。確認遷移成功後再繼續。
+
+```sh
 kubectl apply --server-side -f upgrade-record/manifests.upgrade.json
 kubectl -n "$NS" rollout status deployment/zeabur-identity --timeout=5m
 kubectl -n "$NS" logs deployment/zeabur-identity --tail=200
 ```
 
-保留 `zeabur-identity` Service、`zeabur-identity-internal-ca`、`zeabur-identity-signing-keys` 與 `zeabur-identity-password-key`，不要替換。換掉密碼金鑰後，所有密碼和驗證器 App 都會失效。新 Service 不保證沿用原本的 IP，但每個 kube-apiserver 的驗證檔案都固定使用舊 IP。
+保留 `zeabur-identity` Service、`zeabur-identity-internal-ca`、`zeabur-identity-signing-keys` 與 `zeabur-identity-password-key`，不要替換。換掉密碼金鑰後，所有密碼和驗證器 App 都會失效。新 Service 不一定會沿用原本的 IP。如果使用內部探索，每個 kube-apiserver 的驗證檔案仍會指向舊 IP。
 
 不要在升級時替換根 CA、變更 Issuer 或刪除工作階段。如果新版確實需要不同的 kube-apiserver 設定，請另外處理這項變更，一次處理一台機器。
 
@@ -383,7 +407,7 @@ Pod 就緒後，登入仍可能失敗，所以上面的驗證都要做完。
 如果無法確認新版寫入了哪些資料，先停止 Zeabur Identity，不讓新版繼續寫入：
 
 ```sh
-kubectl -n zeabur-identity scale deployment/zeabur-identity --replicas=0
+kubectl -n "$NS" scale deployment/zeabur-identity --replicas=0
 ```
 
 </Step>
@@ -396,22 +420,34 @@ kubectl -n zeabur-identity scale deployment/zeabur-identity --replicas=0
 
 只有在確認舊版能讀取目前資料時，才能切回舊映像檔。
 
-如果只變更映像檔，執行：
+如果只變更映像檔，請先在 `upgrade-record/deployment.before.yaml` 找到 `zeabur-identity` 容器原本的映像檔，將 `PREVIOUS_IMAGE` 設為該值，再執行：
 
 ```sh
-kubectl -n zeabur-identity set image deployment/zeabur-identity zeabur-identity="$PREVIOUS_IMAGE"
+PREVIOUS_IMAGE=ghcr.io/zeabur-oss/identity:0.3.16  # deployment.before.yaml 中的映像檔
+kubectl -n "$NS" set image deployment/zeabur-identity \
+  zeabur-identity="${PREVIOUS_IMAGE:?}"
 ```
 
 如果還有其他 Pod 範本變更，先檢查修訂紀錄：
 
 ```sh
-kubectl rollout history deployment/zeabur-identity --revision=N
+kubectl -n "$NS" rollout history deployment/zeabur-identity
+cat upgrade-record/rollout-history.before.txt
+```
+
+將 `REVISION` 設為升級前的修訂版號，並確認該版本的 Pod 範本。
+
+```sh
+REVISION=3  # 升級前的修訂版號
+kubectl -n "$NS" rollout history deployment/zeabur-identity \
+  --revision="${REVISION:?}"
 ```
 
 再回復到指定修訂版本：
 
 ```sh
-kubectl rollout undo deployment/zeabur-identity --to-revision=N
+kubectl -n "$NS" rollout undo deployment/zeabur-identity \
+  --to-revision="${REVISION:?}"
 ```
 
 手動回復其他變更，再還原副本數。

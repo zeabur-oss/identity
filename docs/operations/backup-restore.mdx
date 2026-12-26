@@ -41,7 +41,7 @@ Keep the following data together. Record the backup date, Zeabur Identity image 
 | The cluster's datastore backup, plus the server token, encryption keys, and cluster certificates that your distribution needs to open it | This is the only way to preserve UIDs and passkeys. You can't restore a snapshot that you can't decrypt. |
 | `users`, `credentials`, `oauthclients`, and `upstreamproviders` (`*.identity.zeabur.com`) | Preserve users and groups, passkey records, password hashes with their authenticator secrets and recovery codes, linked upstream accounts, registered clients, and sign-in providers. |
 | Secret `zeabur-identity-signing-keys` | Preserves all private signing keys, including keys scheduled for activation and retired keys. Other data can't reconstruct these keys. |
-| Secret `zeabur-identity-password-key` | Preserves the key that Zeabur Identity mixes into every password hash. It also seals authenticator secrets and signs the cookies that count wrong guesses per browser. Without it, no password, authenticator code or recovery code works, and users must set a new password with a setup link. |
+| Secret `zeabur-identity-password-key` | Protects password hashes, authenticator secrets, recovery codes and device cookies. For recovery, see [Password key](#password-key). |
 | Secret `zeabur-identity-internal-ca` | Preserves the root CA and private key. cert-manager uses it to issue the certificate that kube-apiserver verifies when it connects to the internal address. Keep this Secret with the authentication files on every control plane machine. cert-manager uses it to reissue `zeabur-identity-internal-tls`. |
 | Deployment, Service, ServiceAccount, Role, and RoleBinding `zeabur-identity`, plus ClusterRoleBinding `zeabur-identity-cluster-admins` | Preserve how Zeabur Identity runs and its admin permissions. Also back up any RoleBindings you created for other applications. |
 | ConfigMap `zeabur-identity-settings`, if you created it | Preserves the `teams` and `admin-sign-in` settings. Without it, all settings return to their defaults. |
@@ -89,11 +89,13 @@ Before you start:
 
 ### Stop Zeabur Identity and export resources
 
+If you use `--discovery public` without an internal CA, remove `zeabur-identity-internal-ca` from the Secret export below. Skip the internal certificate steps during restore and keep `--discovery public` when running `kube-config`.
+
 The following script records the original replica count, stops Zeabur Identity, and exports resources and mounted Secrets. It stops at the first command that fails.
 
-```sh
+```bash
 umask 077
-NS=zeabur-identity
+NS=${NS:-zeabur-identity}  # Installation namespace
 BACKUP=$(mktemp -d "$HOME/zeabur-identity-backup.XXXXXXXX")
 
 (
@@ -153,7 +155,7 @@ Fix the cause, then start over. An incomplete directory isn't a backup.
 
 If you use the configuration from [Install and sign in on k3s](../get-started/quickstart.mdx), export these resources:
 
-```sh
+```bash
 (
   set -euo pipefail
   kubectl -n "$NS" get secret zeabur-identity-tls -o json > "$BACKUP/public-tls.json"
@@ -163,7 +165,7 @@ If you use the configuration from [Install and sign in on k3s](../get-started/qu
 
 If you also enabled the quickstart's sign-in rate limiting, save its configuration:
 
-```sh
+```bash
 (
   set -euo pipefail
   kubectl -n "$NS" get ingress zeabur-identity-rate-limited -o json > "$BACKUP/rate-limited-ingress.json"
@@ -182,7 +184,7 @@ To capture a datastore snapshot from the same point in time, create it while Zea
 
 Then restart Zeabur Identity and encrypt the export:
 
-```sh
+```bash
 (
   set -euo pipefail
   kubectl -n "$NS" scale deploy/zeabur-identity \
@@ -265,7 +267,8 @@ Use the same Zeabur Identity version as the backup.
 As soon as the API responds, stop Zeabur Identity and keep it stopped:
 
 ```sh
-kubectl -n zeabur-identity scale deploy/zeabur-identity --replicas=0
+NS=${NS:-zeabur-identity}  # Namespace to restore
+kubectl -n "$NS" scale deploy/zeabur-identity --replicas=0
 ```
 
 Snapshots taken with the backup procedure above already have a replica count of 0.
@@ -291,7 +294,6 @@ If you can't confirm whether someone should still have access, keep their accoun
 Keep Zeabur Identity stopped while you delete sessions, invitations, and setup links:
 
 ```sh
-NS=zeabur-identity
 kubectl -n "$NS" delete grants.identity.zeabur.com --all
 kubectl -n "$NS" delete invitations.identity.zeabur.com --all
 kubectl -n "$NS" delete secret zeabur-identity-setup --ignore-not-found
@@ -307,7 +309,7 @@ This signs everyone out. Issued tokens contain the information needed for indepe
 
 Restore configuration Secrets, application client secrets, public TLS, routing, and the kube-apiserver authentication files.
 
-Run `zeabur-identityctl kube-config` with the original Issuer. It directs cert-manager to use the restored CA to issue an internal certificate for the `zeabur-identity` Service address.
+Run `zeabur-identityctl kube-config` with the original `--issuer`, `--namespace`, `--distro` and `--discovery` values, skipping internal certificate setup for public discovery.
 
 If the output differs from the authentication files, follow the "Lost signing keys or internal certificates" section below.
 
@@ -330,7 +332,7 @@ Have an admin sign in again and verify regular and admin access. Test a passkey 
 Use this method only when you don't have a datastore backup. After the restore:
 
 - Users receive new UIDs, and the `sub` values that applications receive also change.
-- Everyone must register new passkeys or set a new password.
+- Everyone must set up a sign-in method their policy allows by registering a new passkey, setting a new password, or linking an upstream account.
 - Everyone must sign in again.
 
 Restore into an empty Namespace or cluster. Don't delete a working production Namespace to make room.
@@ -357,8 +359,8 @@ Review `users.json`, `oauthclients.json` and `upstreamproviders.json`. Remove us
 
 The following script removes metadata from the old cluster and creates every user in a disabled state to prevent accidental access:
 
-```sh
-NS=zeabur-identity   # the namespace you are restoring into
+```bash
+NS=${NS:-zeabur-identity}  # Namespace to restore
 (
   set -euo pipefail
   for resource in users oauthclients upstreamproviders; do
@@ -371,7 +373,10 @@ NS=zeabur-identity   # the namespace you are restoring into
                        del(."kubectl.kubernetes.io/last-applied-configuration"))}),
          spec:(if .kind == "User" then .spec + {disabled:true} else .spec end)}]}
     ' "$resource.json" > "$resource.restore.json"
-    kubectl create -f "$resource.restore.json"
+    count=$(jq '.items | length' "$resource.restore.json")
+    if [ "$count" -gt 0 ]; then
+      kubectl create -f "$resource.restore.json"
+    fi
   done
 )
 ```
@@ -384,9 +389,9 @@ The script stops when `create` fails. Investigate the cause first. Don't switch 
 
 ### Restore keys, the CA, and Secrets
 
-Before starting Zeabur Identity, restore the signing keys, internal CA, public TLS, and configuration Secrets:
+Before starting Zeabur Identity, restore the signing keys, internal CA (if used), public TLS, and configuration Secrets:
 
-```sh
+```bash
 (
   set -euo pipefail
   for file in identity-secrets.json upstream-secret.json mounted-secret-*.json public-tls.json; do
@@ -424,7 +429,7 @@ This step uses `apply` because installing Zeabur Identity already created empty 
 
 Don't create any objects from `credentials.json`, `grants.json`, or `invitations.json`.
 
-Old passkeys and passwords can't work with new UIDs. Old sessions refer to accounts by username, so an old refresh token can obtain tokens for whoever currently uses that name.
+Old passkeys and passwords can't work with new UIDs. Sessions are bound to the original username and UID. An old refresh token cannot obtain tokens for a recreated user with the same name.
 
 Users can relink their upstream accounts when they register again.
 
@@ -434,7 +439,7 @@ Users can relink their upstream accounts when they register again.
 
 ### Recover one admin account
 
-Follow the internal certificate procedure below to make the internal certificate match the kube-apiserver configuration. Restore routing, and start Zeabur Identity while regular users remain isolated.
+Only follow the internal certificate procedure below if you use internal discovery. Restore routing, and start Zeabur Identity while regular users remain isolated.
 
 Choose an existing admin from the restored users and look up the account:
 
@@ -446,7 +451,7 @@ kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
 
 Check that this is the account you expect and verify the person's identity. Then enable the account and generate a setup link. `--reset` works only for a user who exists:
 
-```sh
+```bash
 (
   set -euo pipefail
   kubectl -n "$NS" patch users.identity.zeabur.com "$RECOVERY_USER" \
@@ -466,7 +471,13 @@ Anyone with the setup link can take over that account. Deliver it in person or s
 
 ### Restore access for other users and applications
 
-Enable approved users one at a time and send invitations, such as `zeabur-identityctl invite --username alice`. Don't reenable an account only because it appears in the backup.
+Enable `--invitations` on the server. Check the restored username and confirm the account has no credentials. Enable approved accounts one at a time. Send the printed link privately to the account owner.
+
+```sh
+USER_NAME=bob  # Restored username
+zeabur-identityctl invite --namespace "$NS" \
+  --issuer "$ZEABUR_IDENTITY_ISSUER" --username "$USER_NAME"
+```
 
 Have each application that uses Zeabur Identity for sign-in migrate its account mappings to the new `sub` values and sign everyone out of those applications.
 
@@ -494,9 +505,10 @@ If you suspect someone stole the keys, restoring old keys doesn't remove the ris
 
 Nothing else can rebuild the key in Secret `zeabur-identity-password-key`. If it is lost and you have no backup, Zeabur Identity starts with a new key:
 
-- Every password, authenticator code and recovery code stops working, and each browser's count of wrong guesses starts again.
+- Existing passwords, authenticator codes and recovery codes stop working.
 - Passkeys, linked accounts and sessions keep working.
-- For each user who signed in with a password, delete the password's `Credential` and send a new setup link. A user who also has a passkey or a linked account needs `--reset`, which deletes those too.
+- Delete only the affected password `Credential`. If policy prohibits passwords, keep the other sign-in methods. Otherwise, users with a working passkey can select **Add** under **Password** on the account page.
+- Verify the user’s identity before sending a setup link. Use `--reset` only if credentials remain. Tell the user first that it deletes those credentials and ends their sessions. Wait until the user redeems the link before issuing another in the same namespace.
 
 If the Secret is empty, Zeabur Identity fills it at startup. If the Secret no longer exists, Zeabur Identity can't create it. Check all backups. Then, as a cluster admin, recreate the empty Secret the same way you installed Zeabur Identity.
 
@@ -627,8 +639,8 @@ Start each scenario with a clean installation and a newly registered passkey. At
 | kube-apiserver can't start | Install a broken authentication file, then restore the configuration on the machine. | The admin kubeconfig works after you restore the configuration. While the Zeabur Identity authentication configuration is removed, kube-apiserver rejects Zeabur Identity tokens. |
 | Datastore restore | Back up, delete a user, then restore. | The UID stays the same, and the old passkey still works. Sessions revoked after the backup return until you delete the grants. Issued tokens remain valid until they expire. |
 | Rebuild from exports | Delete a user, then rebuild from an export. | The user receives a new UID. The old passkey doesn't work even if you fix the `Credential`. The user can register again. |
-| Lost signing keys | Delete the signing key Secret, then recreate it as an empty Secret. | Old tokens and sessions are rejected. Users and passkeys still work. |
-| Lost password key | Delete the password key Secret, then recreate it as an empty Secret. | Passwords and authenticator codes are rejected. Passkeys and sessions still work. A new setup link sets a new password. |
+| Lost signing keys | Delete `zeabur-identity-signing-keys` and recreate it empty with type `identity.zeabur.com/signing-keys`. Restart Zeabur Identity and wait for new key IDs to appear in the JWKS. | Verifiers reject tokens signed with the old keys once they load the new keys. Replacing signing keys alone does not revoke existing sessions or refresh tokens. Users and passkeys still work. |
+| Lost password key | Use a test admin with a password, authenticator app and passkey. Sign in with the password to start a session. Recreate `zeabur-identity-password-key` empty with type `identity.zeabur.com/password-key`. Restart Zeabur Identity. Test sign-in and refresh. Delete the password `Credential` and test refresh again. Add a password using the passkey. | After restart, the old password and codes fail. The passkey and existing sessions still work. After deletion, sessions last verified with that password can no longer refresh. |
 | Lost internal certificate | Delete `zeabur-identity-internal-tls`. | cert-manager reissues the certificate with the same CA. Sign-in continues to work, and the authentication files stay unchanged. |
 | Internal CA replacement | Follow the internal certificate procedure above. | You get a new CA. Sign-in works again after kube-apiserver applies the new configuration. |
 | Failed upgrade | Deploy an image that doesn't exist, then roll back to the old version. | Users, passkeys, and sessions stay unchanged. |

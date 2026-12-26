@@ -50,7 +50,7 @@ Zeabur Identity 会逐字匹配 Redirect URI。`zeabur-identityctl` 只接受浏
 | `--home-url` | 指定用户打开应用的地址，例如 `https://zeabur.example.com/`。只接受 `https://`，格式规则与 Redirect URI 相同。 |
 | `--id-token-signing-alg RS256` | 这个客户端的 ID 令牌改用 RS256 签名，不用 ES256。只有应用无法验证 ES256 时才加入。 |
 
-配置 `--home-url` 后，用户直接打开登录页、没有要登录的应用时，或完成通行密钥配置后，登录页会提供打开应用的入口，并显示应用名称。任何能打开登录页的人都能看到这些名称与地址。
+设置 `--home-url` 后，没有正在进行的登录请求时，页面会显示应用名称和链接。登录请求过期，或用户完成通行密钥或密码设置后，也可能看到这些链接。任何能打开页面的人都能看到名称和网址。
 
 </Step>
 
@@ -69,7 +69,7 @@ zeabur-identityctl client create kubectl --type public \
 
 <Callout type="warn">
 
-对已存在的名称执行 `client create` 会替换原有客户端，每次都要带上完整选项。例如，省略这里的 `--audience kubernetes` 后，`kubectl` 就无法获取 kube-apiserver 接受的令牌。
+如果名称已存在，应用 `client create` 生成的清单会更新原有客户端，每次都要带上完整选项。省略 `--audience kubernetes` 后，重新登录就无法获取用于 Kubernetes 的访问令牌。现有会话会保留原来的受众，直到会话过期或被撤销。
 
 </Callout>
 
@@ -110,14 +110,19 @@ zeabur-identityctl client create grafana --type confidential --display-name Graf
 
 可以将密钥存入应用所在 Namespace 的 Secret。以下示例使用 Grafana 所在的 `monitoring` Namespace。
 
-执行后粘贴密钥，再按 Enter。不要将密钥直接用作命令参数，因为同一台机器上的其他用户能从进程列表看到参数。
+在 Bash 中运行以下命令后，粘贴密钥，再按 Enter。不要将密钥直接用作命令参数，因为同一台机器上的其他用户能从进程列表看到参数。
 
-```sh
-read -rs CLIENT_SECRET     # paste the secret, then Enter
-# monitoring: the namespace Grafana runs in.
-printf %s "$CLIENT_SECRET" | kubectl -n monitoring create secret generic grafana-oidc \
-  --from-file=client-secret=/dev/stdin
-unset CLIENT_SECRET
+```bash
+{
+  IFS= read -rs -p 'Client secret: ' CLIENT_SECRET
+  printf '\n'
+  if [ -n "$CLIENT_SECRET" ]; then
+    printf %s "$CLIENT_SECRET" |
+      kubectl -n monitoring create secret generic grafana-oidc \
+        --from-file=client-secret=/dev/stdin
+  fi
+  unset CLIENT_SECRET
+}
 ```
 
 </Step>
@@ -196,7 +201,7 @@ zeabur-identityctl client create grafana --type confidential --display-name Graf
 
 每次执行命令都会生成新密钥。应用文件前，先将这次输出的密钥交给应用。
 
-如果手动编辑对象，集群会在应用时检查内容。纯 `http` Redirect URI、含片段标识符的 Redirect URI，或格式错误的 `secretHash`，都会在 `kubectl apply` 时失败，不会等到登录时才出错。
+如果手动编辑对象，集群会在应用时检查内容。缺少路径或主机不是 `127.0.0.1` 或 `[::1]` 的 `http` Redirect URI、含片段标识符的 Redirect URI，或格式错误的 `secretHash`，都会在 `kubectl apply` 时失败，不会等到登录时才出错。
 
 集群的 URL 检查比 `zeabur-identityctl` 宽松。新增 Redirect URI 时，先用 `zeabur-identityctl client create` 检查，才能找出其余格式问题。
 

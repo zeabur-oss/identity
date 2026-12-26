@@ -3,7 +3,7 @@ title: 管理員帳號與工作階段
 description: 建立與切換管理員帳號、選擇管理員的登入方式、調整工作階段時長，並設定團隊模式。
 ---
 
-管理員帳號預設用通行密鑰登入，或用密碼加上驗證器 App 的驗證碼登入，存取權杖的有效期是 5 分鐘。一般帳號的存取權杖有效期是 10 分鐘。你可以選擇管理員的登入方式，也可以調整工作階段時長。預設每個工作階段最晚在登入後 12 小時結束。
+管理員帳號預設用通行密鑰登入，或用密碼搭配驗證器 App 的驗證碼或備援碼。你也可以將 OpenID 提供者設為 `mfa: Enforced`，讓管理員用已連結的帳號登入。管理員的存取權杖有效期是 5 分鐘。一般帳號的存取權杖有效期是 10 分鐘。你可以選擇管理員的登入方式，也可以調整工作階段時長。預設每個工作階段最晚在登入後 12 小時結束。
 
 ## 建立與切換管理員
 
@@ -15,7 +15,7 @@ description: 建立與切換管理員帳號、選擇管理員的登入方式、�
 
 <Callout type="warn">
 
-每位管理員都應另外建立一個一般帳號，供日常工作使用。只有變更叢集時才使用管理員帳號。管理員帳號預設只能透過[標示為強制第二因素](./upstream-sign-in.mdx)的 OpenID 提供者，用外部帳號登入或連結外部帳號。透過 GitHub、Google 等其他提供者時，登入頁面會顯示**改用其他方式登入此帳號**。
+每位管理員都應另外建立一個一般帳號，供日常工作使用。只有變更叢集時才使用管理員帳號。管理員預設只能透過你已[標示為 `mfa: Enforced` 的 OpenID 提供者](./upstream-sign-in.mdx#讓管理員透過提供者登入)登入或連結外部帳號。透過 GitHub、Google 等其他提供者時，登入頁面會顯示**改用其他方式登入這個帳號**。
 
 </Callout>
 
@@ -24,6 +24,7 @@ description: 建立與切換管理員帳號、選擇管理員的登入方式、�
 執行下列指令，建立第一位使用者。這位使用者是管理員，不屬於任何群組。指令會印出一次性的通行密鑰設定連結。
 
 ```sh
+export ZEABUR_IDENTITY_ISSUER=https://identity.example.test  # 請換成你的 Issuer 網址
 zeabur-identityctl setup-link --username admin
 ```
 
@@ -31,7 +32,7 @@ zeabur-identityctl setup-link --username admin
 
 ### 邀請管理員或切換帳號類型
 
-邀請新使用者成為管理員：
+邀請新使用者成為管理員前，請確認伺服器已啟用 `--invitations`，邀請連結才能使用：
 
 ```sh
 zeabur-identityctl invite --username alice --admin
@@ -50,7 +51,7 @@ kubectl -n zeabur-identity patch zbuser alice --type merge -p '{"spec":{"account
 kubectl -n zeabur-identity get zbuser            # the Type column shows the account type
 ```
 
-變更會在使用者下次登入或更新權杖時生效。已核發的存取權杖在到期前仍然有效，最長為 5 分鐘或 10 分鐘。帳號改為管理員後，如果原有的工作階段是 `admin-sign-in` 不允許的登入方式（例如外部帳號），下次更新權杖時就會結束。
+變更會在使用者下次登入或更新權杖時生效。已核發的存取權杖在到期前仍然有效，預設有效期依核發時的帳號類型而定，管理員為 5 分鐘，一般帳號為 10 分鐘，兩者都可設定為最長 1 小時。帳號升為管理員後，如果工作階段記錄的登入方式不符合管理員登入政策，下次更新權杖時就會結束。依預設政策，這包括未記錄多因素驗證的外部帳號登入。
 
 目錄同步不會變更帳號的管理員身分，詳見[從目錄同步使用者](./provisioning.mdx)。
 
@@ -68,7 +69,7 @@ kubectl -n zeabur-identity get zbuser            # the Type column shows the acc
 
 這 12 小時從登入時起算，更新權杖不會重設這個時限。
 
-Zeabur Identity 不保留單一登入工作階段，所以每次授權請求都會顯示登入頁面。權杖回應中的 `refresh_expires_in` 是更新權杖距離閒置逾時還剩的秒數。
+Zeabur Identity 不保留單一登入工作階段，所以有效的互動式授權請求會顯示登入頁面。如果請求的其他參數都正確，指定 `prompt=none` 時會回傳 `login_required`。`refresh_expires_in` 表示距離工作階段結束還有幾秒，以閒置期限和工作階段最長期限中較早到期者為準。
 
 將下列選項傳給 `zeabur-identity`，就能調整限制。產生安裝資訊清單時，使用 `--serve-arg` 傳入。
 
@@ -133,11 +134,11 @@ Zeabur 開源版的 **Settings** 頁面也會將設定寫入同一個 ConfigMap�
 | 值 | 管理員帳號的登入方式 |
 |---|---|
 | `any` | 和一般帳號相同：通行密鑰、密碼或外部帳號 |
-| `two-factor`（預設） | 通行密鑰、密碼加上驗證器 App 的驗證碼，或[標示 `mfa: Enforced`](./upstream-sign-in.mdx) 的 OpenID 提供者的外部帳號 |
+| `two-factor`（預設） | 通行密鑰、密碼搭配驗證器 App 的驗證碼或備援碼，或已連結的 OpenID 帳號（限你已[標示為 `mfa: Enforced` 的提供者](./upstream-sign-in.mdx#讓管理員透過提供者登入)） |
 | `passkey` | 只能用通行密鑰 |
 | `device-bound-passkey` | 只能用裝置綁定的通行密鑰，例如安全金鑰 |
 
-要變更設定，請更新 ConfigMap：
+以下兩個修改 `admin-sign-in` 的指令都需要這個 ConfigMap。如果還沒建立，請先執行 `kubectl -n zeabur-identity create configmap zeabur-identity-settings`，再更新設定：
 
 ```sh
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"admin-sign-in":"passkey"}}'
@@ -151,7 +152,7 @@ Zeabur Identity 會在下次登入或更新權杖時套用設定，不需要重�
 
 管理員用密碼登入時，登入頁面接著會要求輸入驗證碼。每個驗證碼只能用一次。輸錯驗證碼和輸錯密碼算在同一個次數限制裡，詳見[密碼](./manage-users.mdx#密碼)。
 
-管理員可以在帳號頁換一個驗證器 App，例如換了新手機之後，也可以重新產生備援碼。確認身分時，可以用通行密鑰，或輸入密碼，加上目前 App 的驗證碼或一組備援碼。輸錯密碼或驗證碼，和登入時一樣會計入次數。換好之後，舊的 App 和舊的備援碼都不能再用，這位管理員的其他工作階段也會結束。重新產生備援碼不會影響 App。
+管理員可以在帳號頁換一個驗證器 App，例如換了新手機之後，也可以重新產生備援碼。確認身分時，可以用通行密鑰，或輸入密碼，加上目前 App 的驗證碼或一組備援碼。輸錯密碼或驗證碼，和登入時一樣會計入次數。換好之後，舊的 App 和舊的備援碼都不能再用。Zeabur Identity 會嘗試結束其他所有工作階段。如果可能還有工作階段未結束，會提醒管理員。重新產生備援碼不會影響 App。
 
 在 `any` 設定下設定的管理員密碼沒有驗證器 App，所以改成 `two-factor` 後就不能再用。要重設這種密碼或忘記的密碼，請刪除密碼的 `Credential`。管理員有通行密鑰的話，接著就能在帳號頁新增密碼，同時設定新的驗證器 App。其他情況請寄出新的設定連結。如果管理員有連結的帳號、但沒有通行密鑰，設定連結要加上 `--reset`，連結的帳號也會一併刪除。
 
@@ -161,7 +162,7 @@ Zeabur Identity 會在下次登入或更新權杖時套用設定，不需要重�
 
 Zeabur Identity 會在登入、新增通行密鑰及更新權杖時，拒絕 iCloud Keychain、Google Password Manager 等同步通行密鑰。如果工作階段是用同步通行密鑰、密碼或外部帳號建立的，就會在下次更新權杖時結束。拒絕訊息如下：
 
-> 此通行密鑰會同步到其他裝置。這裡的管理員帳號必須使用安全金鑰或不會同步的通行密鑰。
+> 這個通行密鑰會同步到其他裝置。這裡的管理員帳號必須使用安全金鑰或不會同步的通行密鑰。
 
 啟用後，不論 `teams` 如何設定，管理員工作階段預設都會在閒置 15 分鐘後結束。一般帳號不受影響。
 
@@ -183,7 +184,8 @@ kubectl -n zeabur-identity get zbcred \
 沒有這類通行密鑰的管理員會無法登入。要恢復登入，先執行下列指令，再請管理員用新的設定連結註冊安全金鑰：
 
 ```sh
-zeabur-identityctl setup-link --username <admin> --reset
+ADMIN_USER=alice-admin  # 管理員的使用者名稱
+zeabur-identityctl setup-link --username "${ADMIN_USER:?}" --reset
 ```
 
 </Step>

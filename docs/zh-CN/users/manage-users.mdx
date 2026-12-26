@@ -45,14 +45,18 @@ Zeabur Identity 将用户、通行密钥和会话存储为 Kubernetes 对象，�
 ### 创建用户和设置链接
 
 ```sh
-zeabur-identityctl invite --username alice --display-name "Alice Chen" --group dev
+USER_NAME=alice  # 用户名
+DISPLAY_NAME='Alice Chen'  # 显示名称
+GROUP_NAME=dev  # 用户组
+link=$(zeabur-identityctl invite --username "$USER_NAME" --display-name "$DISPLAY_NAME" --group "$GROUP_NAME") &&
+  printf '%s\n' "$link"
 ```
 
 这个命令会创建用户 `alice`，将她加入 `dev` 群组，并输出一次性设置链接。要加入多个群组，重复指定 `--group`。
 
 链接有效期为 7 天，不能延长。要缩短有效期，可以指定 `--valid-for 24h`。
 
-`--group`、`--admin` 和 `--display-name` 只会设置新用户。向现有用户发出邀请，只会添加通行密钥或关联外部账号，不会修改群组或显示名称。
+`--group`、`--admin` 和 `--display-name` 只会设置新用户。现有用户可以在登录策略允许的范围内，通过邀请添加通行密钥、设置密码或关联外部账号。邀请不会更改群组或显示名称。
 
 如果用户已有通行密钥、密码或已关联的账号，`invite` 会报错并停止。`--reset` 会先删除这些登录凭据；账号恢复方式请参阅[退出登录、找回账号与移除用户](./offboarding.mdx)。
 
@@ -70,11 +74,11 @@ zeabur-identityctl invite --username alice --display-name "Alice Chen" --group d
 
 </Callout>
 
-Zeabur Identity 不会发送邮件。命令会将链接输出到 stdout，其他信息输出到 stderr。你可以用脚本发送链接：
+Zeabur Identity 不会发送邮件。命令会将链接输出到 stdout，其他信息输出到 stderr。如需通过电子邮件发送邀请，请在同一个 shell 中使用刚才生成的链接。
 
 ```sh
-link=$(zeabur-identityctl invite --username alice --group dev)
-mail -s "Set up your passkey" alice@example.com <<EOF
+EMAIL=alice@example.com  # 已核实的收件地址
+[ -n "${link:-}" ] && mail -s "Set up your passkey" "$EMAIL" <<EOF
 Open this link on the device that will keep your passkey:
 
 $link
@@ -141,7 +145,7 @@ kubectl -n zeabur-identity patch zbuser alice --type=merge -p '{"spec":{"disable
 kubectl -n zeabur-identity patch zbuser alice --type=merge -p '{"spec":{"groups":["dev","oncall"]}}'
 ```
 
-群组变更会出现在 Zeabur Identity 下一次签发的令牌中。已签发的令牌在到期前会保留旧群组，`kubectl` 使用的令牌会在 10 分钟内到期。
+群组变更会出现在 Zeabur Identity 下一次签发的令牌中。已签发的令牌在到期前会保留旧群组，`kubectl` 使用的令牌默认在 10 分钟内过期，有效期最长可设为 1 小时。
 
 先读取群组，再请用户在下次登录后，用自己的 kubeconfig 确认 kube-apiserver 看到的身份：
 
@@ -160,15 +164,15 @@ kubectl auth whoami          # Groups lists zeabur:dev and zeabur:oncall
 
 用户可以在设置页面改为设置密码，之后用用户名和密码登录。管理员设置密码时，默认还要设置身份验证器应用，详见[选择管理员的登录方式](./admin-sessions.mdx#选择管理员的登录方式)。
 
-密码至少要有 15 个字符。Zeabur Identity 会拒绝常见密码，以及含有用户名或网站名称的密码。
+密码长度须为 15 到 256 个字符，至少包含 5 种不同的字符。Zeabur Identity 不接受常见密码，也不接受包含用户名、显示名称、`zeabur` 或 Issuer 主机名中任一部分的密码。主机名按英文句点分隔。检查时不区分英文字母大小写，并忽略不足 4 个字符的名称或主机名片段。
 
-用户登录过的浏览器各自计算输错次数，其他浏览器则共用一组次数。同一组次数在 1 小时内输错 10 次后，Zeabur Identity 会在 1 小时内拒绝这组的密码登录。其他地方的猜测不会让用户在自己的浏览器上被挡住。
+密码、验证码或恢复码输入错误都会计入失败次数。持有该用户有效设备 Cookie 的浏览器单独计数，其他浏览器共用一条记录。同一条记录在 1 小时内累计失败 11 次后，相关浏览器将无法使用密码登录 1 小时。
 
-用户可以在账号页面输入当前密码和新密码来修改密码，或输入当前密码来移除密码。没有通行密钥、也没有关联账号的用户无法移除密码。修改或移除密码后，该用户的其他会话都会结束。如果当前会话是用密码登录的，移除密码时也会一并结束。修改密码后，身份验证器应用和尚未用过的恢复码都能继续使用；移除密码时，身份验证器应用也会一起移除。在账号页面输错当前密码，和登录时输错密码一样会计入次数。
+用户可以在账号页面输入当前密码和新密码来修改密码，或输入当前密码来移除密码。没有通行密钥、也没有关联账号的用户无法移除密码。修改或移除密码后，最近一次使用原密码验证身份的其他会话会失效。Zeabur Identity 会尝试结束其余会话。如果可能仍有会话未结束，会提醒用户。如果当前会话最近一次使用密码验证了身份，移除密码时也会一并结束。修改密码后，身份验证器应用和尚未用过的恢复码都能继续使用。移除密码时，身份验证器应用也会一起移除。在账号页面输错当前密码，和登录时输错密码一样会计入次数。
 
-有通行密钥、但没有密码的用户，可以在账号页面添加密码，添加前要先用通行密钥确认身份。需要身份验证器应用的管理员会在同一步设置应用，并拿到新的恢复码。添加密码后，该用户的其他会话都会结束。
+登录策略允许使用密码时，有通行密钥但没有密码的用户可以在账号页面添加密码，添加前要先用通行密钥确认身份。需要身份验证器应用的管理员会在同一步设置应用，并拿到新的恢复码。添加密码后，Zeabur Identity 会尝试结束其他所有会话。如果可能仍有会话未结束，会提醒用户。
 
-用户忘记密码时，请删除对应的 `Credential`。用户有通行密钥的话，接着就能在账号页面添加密码。如果密码是唯一的登录方式，请发送新的设置链接。如果用户有已关联的账号、但没有通行密钥，设置链接要加上 `--reset`，已关联的账号也会一并删除，详见[退出登录、找回账号与移除用户](./offboarding.mdx)。
+用户忘记密码时，请删除对应的 `Credential`。如果用户有通行密钥，且登录策略允许使用密码，就可以在账号页面添加新密码。如果密码是唯一的登录方式，请发送新的设置链接。如果用户有已关联的账号、但没有通行密钥，设置链接要加上 `--reset`，已关联的账号也会一并删除，详见[退出登录、找回账号与移除用户](./offboarding.mdx)。
 
 ## 用户自行管理账号
 
@@ -176,13 +180,13 @@ kubectl auth whoami          # Groups lists zeabur:dev and zeabur:oncall
 
 - 添加、重命名或移除通行密钥。
 - 添加、修改或移除密码。
-- 有密码的管理员可以更换身份验证器应用，或重新生成恢复码。
+- 如果已为密码绑定身份验证器应用，就可以更换应用或重新生成恢复码。
 - 查看和结束会话。
 - [添加外部账号登录](./upstream-sign-in.mdx)后，普通账号也能关联或取消关联外部账号。
 
 添加通行密钥或密码、关联账号，或移除通行密钥和已关联的账号时，都需要先用通行密钥确认身份。修改或移除密码则是输入当前密码来确认。更换身份验证器应用或重新生成恢复码时，可以用通行密钥确认，也可以输入当前密码，再加上应用的验证码或一个恢复码。没有通行密钥的用户，无法在账号页面执行需要通行密钥确认的操作。用户无法在账号页面移除最后一组通行密钥，也无法取消关联最后一个可用于登录的账号。
 
-在账号页面移除通行密钥或取消关联账号时，Zeabur Identity 也会结束所有使用该凭据登录的会话。每次变更都会留下日志，并在 `User` 上记录事件：
+移除通行密钥或取消外部账号关联后，最近一次使用该方式验证身份的会话会失效。Zeabur Identity 还会尝试结束最初使用该方式登录的会话。系统会将变更写入日志。运行以下命令，检查 `User` 上是否也有事件记录。
 
 ```sh
 kubectl -n zeabur-identity get events --field-selector involvedObject.name=alice
@@ -194,7 +198,7 @@ kubectl -n zeabur-identity get events --field-selector involvedObject.name=alice
 
 大多数通行密钥会随平台账号同步，例如 iCloud Keychain 或 Google Password Manager，因此换新手机通常不需要额外设置。要使用独立的安全密钥，用户可以到账号页面添加。
 
-普通账号也能在账号页面关联 GitHub 等外部账号。同一个外部账号不能同时关联到不同用户；要改为关联到其他用户，先在原来的账号页面取消关联。账号页面每个提供方只关联一个账号；要改为关联同一提供方的其他账号，先取消当前的关联。管理员账号默认不能关联外部账号。
+普通账号也能在账号页面关联 GitHub 等外部账号。同一个外部账号不能同时关联到不同用户；要改为关联到其他用户，先在原来的账号页面取消关联。账号页面每个提供方只关联一个账号；要改为关联同一提供方的其他账号，先取消当前的关联。默认情况下，管理员账号只能通过标记为 `mfa: Enforced` 的 OpenID 提供方关联外部账号。
 
 不要用 `invite` 为已能登录的用户添加通行密钥或关联账号。如果链接交到错误的人手上，持有者就能以该用户的身份登录。用户已无法登录时，请按照[退出登录、找回账号与移除用户](./offboarding.mdx)中的账号恢复流程处理。
 
@@ -203,8 +207,15 @@ kubectl -n zeabur-identity get events --field-selector involvedObject.name=alice
 管理员也可以直接列出并删除 `Credential`：
 
 ```sh
-kubectl -n zeabur-identity get zbcred -l identity.zeabur.com/user=alice
-kubectl -n zeabur-identity delete zbcred <name>
+USER_NAME=alice  # 要检查的账号
+kubectl -n zeabur-identity get zbcred -l "identity.zeabur.com/user=$USER_NAME"
 ```
 
-删除后，该凭据无法再次用于登录。无论是直接删除 `Credential`，还是用户在账号页面移除，用它登录的会话都会立即结束。用户手上的访问令牌在到期前仍然有效，最长 10 分钟。
+删除前，请先核对用户和登录凭据。
+
+```sh
+CREDENTIAL_NAME=c-09d64c362ea6fdf0947287ef83c7fac759849e0ea6f86a03c8efb8dbcd805c25  # 列表中的凭据名称
+kubectl -n zeabur-identity delete zbcred "${CREDENTIAL_NAME:?}"
+```
+
+删除后，该凭据无法再次用于登录。直接删除 `Credential` 后，最近一次使用它验证身份的会话会失效。在账号页面移除时，系统还会尝试结束最初用它登录的会话。用户手上的访问令牌在到期前仍然有效，默认最长 10 分钟，最多可设为 1 小时。

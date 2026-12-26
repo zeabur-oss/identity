@@ -188,10 +188,7 @@ Run these commands in the same server shell:
 ```sh
 export ZEABUR_IDENTITY_ISSUER=https://identity.example.test
 zeabur-identityctl crds | kubectl apply --server-side -f -
-kubectl wait --for=condition=Established --timeout=90s \
-  crd/users.identity.zeabur.com crd/credentials.identity.zeabur.com \
-  crd/oauthclients.identity.zeabur.com crd/grants.identity.zeabur.com \
-  crd/invitations.identity.zeabur.com
+zeabur-identityctl crds | kubectl wait --for=condition=Established --timeout=90s -f -
 zeabur-identityctl manifests --image "$ZEABUR_IDENTITY_IMAGE" \
   --serve-arg=--invitations | kubectl apply --server-side -f -
 kubectl -n zeabur-identity rollout status deploy/zeabur-identity --timeout=180s
@@ -339,6 +336,8 @@ From your computer, send 60 concurrent requests to check the rate limit. Expect 
 
 ```sh
 ca="$(mkcert -CAROOT)/rootCA.pem"
+# On WSL with Windows mkcert, use this instead:
+# ca="$(wslpath "$(mkcert.exe -CAROOT | tr -d '\r')")/rootCA.pem"
 for i in $(seq 1 60); do
   curl -s -o /dev/null -w '%{http_code}\n' --cacert "$ca" https://identity.example.test/login &
 done | sort | uniq -c
@@ -437,6 +436,8 @@ kubectl -n zeabur-identity get credentials
 From your computer, copy the cluster's CA certificate from the server.
 
 ```sh
+API_SERVER=https://identity.example.test:6443  # Cluster API server
+ZEABUR_IDENTITY_ISSUER=https://identity.example.test  # Issuer URL
 CA=$(ssh "$SERVER" "grep certificate-authority-data ~/.kube/config | awk '{print \$2}'")
 ```
 
@@ -450,7 +451,7 @@ kind: Config
 clusters:
 - name: zeabur-identity-k3s
   cluster:
-    server: https://identity.example.test:6443
+    server: $API_SERVER
     certificate-authority-data: $CA
 users:
 - name: passkey
@@ -460,7 +461,7 @@ users:
       interactiveMode: IfAvailable
       command: kubectl
       args: [oidc-login, get-token,
-        --oidc-issuer-url=https://identity.example.test,
+        --oidc-issuer-url=$ZEABUR_IDENTITY_ISSUER,
         --oidc-client-id=kubectl,
         --oidc-use-access-token,
         --listen-address=127.0.0.1:8000,
@@ -511,7 +512,7 @@ kubectl -n default delete configmap zeabur-identity-permission-check
 
 ## Check the results
 
-- **Admin tokens renew automatically**: Tokens expire after 5 minutes and renew without interaction. You must sign in again 12 hours after the initial sign-in or after 1 hour without using `kubectl`; the idle timeout is 15 minutes for clusters shared by multiple teams. Regular account tokens expire after 10 minutes. See [Admin accounts and sessions](../users/admin-sessions.mdx).
+- **Admin tokens renew automatically**. By default, access tokens last 5 minutes for admins and 10 minutes for regular users. The session ends 12 hours after sign-in or after 1 hour without a token renewal. See [Admin accounts and sessions](../users/admin-sessions.mdx).
 - **Use admin accounts only for administrative work**: For daily work, invite yourself to create a regular account, then bind permissions to groups as needed. See [Manage users](../users/manage-users.mdx).
 - **Users, sign-in methods, and sessions are Kubernetes objects**: They reside in the `zeabur-identity` Namespace. A passkey or a password is a `Credential`, and a session after sign-in is a `Grant`. Run `kubectl -n zeabur-identity get users,credentials,grants` on the server to list these objects. See [Manage users](../users/manage-users.mdx) for operations.
 
@@ -521,7 +522,7 @@ Next, configure [Backup and restore](../operations/backup-restore.mdx), [Upgrade
 
 On a machine without a browser, such as a server you reach over SSH, kubelogin can't receive the sign-in result on 127.0.0.1. Use the device authorization grant instead. kubelogin shows an address and a code. You open the address in a browser on any device, sign in, and approve, and kubelogin then gets the tokens.
 
-On the server, let the `kubectl` client use the device authorization grant. `client create` replaces the existing client, so include every option:
+On the server, let the `kubectl` client use the device authorization grant. `client create` prints the client manifest. Include every option you want to keep when you update the client with `kubectl apply`:
 
 ```sh
 zeabur-identityctl client create kubectl --type public \
@@ -546,7 +547,7 @@ If the remote machine doesn't trust mkcert's CA, also add `--certificate-authori
 When you run `kubectl`, kubelogin shows the address `https://identity.example.test/device` and a code such as `WDJB-MJHT`. Open the address on your computer or phone, enter the code, and sign in. Check that the page shows `kubectl`, `kubernetes`, and the same code, then select **Approve**. If you didn't start this sign-in, select **Deny**. `kubectl` continues a few seconds later.
 
 - The code expires after 10 minutes. Run `kubectl` again for a new one.
-- After 10 wrong codes from one address, the page refuses codes from that address for 10 minutes.
+- After 10 wrong codes from one address in 10 minutes, the page refuses codes from that address for the rest of those 10 minutes.
 - Admin accounts sign in with the same methods as in the browser, and tokens renew in the same way.
 
 ## Troubleshooting

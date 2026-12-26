@@ -139,7 +139,7 @@ sudo k3s kubectl -n zeabur-identity rollout status deploy/zeabur-identity --time
 | 界面或结果 | 后续操作 |
 | --- | --- |
 | Zeabur Identity 已启动，但持续报错 | 查看日志，修正镜像、配置或资源问题。反复重启通常无法解决根本原因。 |
-| Zeabur Identity 正常，但公开网址无法访问 | 检查 Ingress 控制器、路由、DNS 和公开证书。Kubernetes 使用内部地址获取 Zeabur Identity 的密钥，浏览器和 `kubectl` 登录则使用公开地址。 |
+| Zeabur Identity 正常，但公开网址无法访问 | 检查 Ingress 控制器、路由、DNS 和公开证书。Kubernetes 默认通过内部地址获取 Zeabur Identity 的密钥。配置 `--discovery public` 后，会改用公开的 Issuer 地址。浏览器和 `kubectl` 登录都使用公开地址。 |
 
 </Step>
 
@@ -219,7 +219,7 @@ sudo $KUBECTL get --raw=/readyz
 
 ### 其他发行版
 
-`--distro generic` 只会写入认证配置文件。使用前，记录集群启动 kube-apiserver 的方式，以及无法使用 API 时撤销更改的方法。
+`--distro generic` 会将认证配置写到标准输出，并提供通用的安装说明。使用默认的内部发现时，还需要访问集群，读取 Service 和内部 CA 的 Secret 并应用 cert-manager 资源。使用前，记录集群启动 kube-apiserver 的方式，以及无法使用 API 时撤销更改的方法。
 
 如果托管 Kubernetes 提供认证配置方式，请使用供应商支持的方法。
 

@@ -139,7 +139,7 @@ For other cases, use the following table:
 | Symptom or result | Next action |
 | --- | --- |
 | Zeabur Identity has started but keeps reporting errors | Check the logs, and fix image, configuration, or resource issues. Repeated restarts usually don't address the cause. |
-| Zeabur Identity is healthy, but its public URL is unreachable | Check the Ingress controller, routing, DNS, and public certificate. Kubernetes uses an internal address to fetch Zeabur Identity's keys. Browser and `kubectl` logins use the public address. |
+| Zeabur Identity is healthy, but its public URL is unreachable | Check the Ingress controller, routing, DNS, and public certificate. Kubernetes fetches Zeabur Identity's keys through an internal address by default. With `--discovery public`, it uses the public Issuer URL. Browser and `kubectl` logins use the public address. |
 
 </Step>
 
@@ -219,7 +219,7 @@ The next time you configure Zeabur Identity, merge its parameters into the exist
 
 ### Other distributions
 
-`--distro generic` only writes the authentication configuration file. Before you use it, record how the cluster starts kube-apiserver and how to revert the changes when the API is unavailable.
+`--distro generic` prints the authentication configuration to standard output and gives general installation instructions. With the default internal discovery, it also needs cluster access to read the Service and internal CA Secret and apply cert-manager resources. Before you use it, record how the cluster starts kube-apiserver and how to revert the changes when the API is unavailable.
 
 If your managed Kubernetes provider offers a way to configure authentication, use the provider's supported method.
 

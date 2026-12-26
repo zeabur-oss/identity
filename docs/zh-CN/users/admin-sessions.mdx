@@ -3,7 +3,7 @@ title: 管理员账号与会话
 description: 创建和切换管理员账号、选择管理员的登录方式、调整会话时长，并配置团队模式。
 ---
 
-管理员账号默认用通行密钥登录，或用密码加上身份验证器应用的验证码登录，访问令牌有效期为 5 分钟；普通账号的访问令牌有效期为 10 分钟。你可以选择管理员的登录方式，并调整会话时长。默认情况下，每个会话最晚在登录后 12 小时结束。
+管理员账号默认用通行密钥登录，或用密码加身份验证器应用的验证码或恢复码登录。你也可以将 OpenID 提供方设为 `mfa: Enforced`，让管理员使用已关联的账号登录。管理员的访问令牌有效期为 5 分钟。普通账号的访问令牌有效期为 10 分钟。你可以选择管理员的登录方式，并调整会话时长。默认情况下，每个会话最晚在登录后 12 小时结束。
 
 ## 创建和切换管理员
 
@@ -15,7 +15,7 @@ description: 创建和切换管理员账号、选择管理员的登录方式、�
 
 <Callout type="warn">
 
-每位管理员都应另有一个普通账号，用于日常工作。管理员账号只用于更改集群。管理员账号默认只能通过[标记为强制第二因素](./upstream-sign-in.mdx)的 OpenID 提供方，用外部账号登录或关联外部账号。通过 GitHub、Google 等其他提供方时，登录页面会显示**改用其他方式登录此账号**。
+每位管理员都应另有一个普通账号，用于日常工作。管理员账号只用于更改集群。默认情况下，管理员只能通过你已[标记为 `mfa: Enforced` 的 OpenID 提供方](./upstream-sign-in.mdx#让管理员通过提供方登录)登录或关联外部账号。通过 GitHub、Google 等其他提供方时，登录页面会显示**改用其他方式登录这个账号**。
 
 </Callout>
 
@@ -24,6 +24,7 @@ description: 创建和切换管理员账号、选择管理员的登录方式、�
 运行以下命令，创建第一个用户。这个用户是管理员账号，不属于任何组。命令会输出一次性的通行密钥设置链接。
 
 ```sh
+export ZEABUR_IDENTITY_ISSUER=https://identity.example.test  # 请替换为你的 Issuer 地址
 zeabur-identityctl setup-link --username admin
 ```
 
@@ -31,7 +32,7 @@ zeabur-identityctl setup-link --username admin
 
 ### 邀请管理员或切换账号类型
 
-邀请新用户成为管理员：
+邀请新用户成为管理员前，请确认服务器已启用 `--invitations`，否则邀请链接无法使用：
 
 ```sh
 zeabur-identityctl invite --username alice --admin
@@ -50,7 +51,7 @@ kubectl -n zeabur-identity patch zbuser alice --type merge -p '{"spec":{"account
 kubectl -n zeabur-identity get zbuser            # the Type column shows the account type
 ```
 
-更改会在用户下次登录或刷新令牌时生效。已签发的访问令牌在到期前仍然有效，最长为 5 分钟或 10 分钟。账号改为管理员后，如果原有会话的登录方式是 `admin-sign-in` 不允许的（例如外部账号），下次刷新令牌时就会结束。
+更改会在用户下次登录或刷新令牌时生效。已签发的访问令牌在到期前仍然有效，默认有效期取决于签发时的账号类型。管理员为 5 分钟，普通账号为 10 分钟，两者最长都可设为 1 小时。账号升级为管理员后，如果会话记录的登录方式不符合管理员登录策略，该会话会在下次刷新令牌时结束。按照默认策略，这包括没有多因素验证记录的外部账号登录。
 
 目录同步不会更改账号的管理员身份，详见[从目录同步用户](./provisioning.mdx)。
 
@@ -68,7 +69,7 @@ kubectl -n zeabur-identity get zbuser            # the Type column shows the acc
 
 12 小时从登录时开始计算，刷新令牌不会重置这个时限。
 
-Zeabur Identity 不保留单点登录会话，所以每次授权请求都会显示登录页面。令牌响应中的 `refresh_expires_in` 表示刷新令牌距离空闲超时还剩多少秒。
+Zeabur Identity 不保留单点登录会话，所以有效的交互式授权请求会显示登录页面。如果请求的其他参数都正确，使用 `prompt=none` 时会返回 `login_required`。`refresh_expires_in` 表示会话还剩多少秒，以空闲超时和会话最长时限中先到期的一项为准。
 
 将以下选项传给 `zeabur-identity`，即可调整限制。生成安装清单时，使用 `--serve-arg` 传入。
 
@@ -133,11 +134,11 @@ ConfigMap 或配置键不存在时，Zeabur Identity 会使用默认值。值不
 | 值 | 管理员账号的登录方式 |
 |---|---|
 | `any` | 与普通账号相同：通行密钥、密码或外部账号 |
-| `two-factor`（默认） | 通行密钥、密码加上身份验证器应用的验证码，或[标记 `mfa: Enforced`](./upstream-sign-in.mdx) 的 OpenID 提供方的外部账号 |
+| `two-factor`（默认） | 通行密钥、密码加身份验证器应用的验证码或恢复码，或已关联的 OpenID 账号（仅限你已[标记为 `mfa: Enforced` 的提供方](./upstream-sign-in.mdx#让管理员通过提供方登录)） |
 | `passkey` | 只能用通行密钥 |
 | `device-bound-passkey` | 只能用设备绑定的通行密钥，例如安全密钥 |
 
-要修改配置，请更新 ConfigMap：
+下面两条修改 `admin-sign-in` 的命令都需要这个 ConfigMap。如果它不存在，请先运行 `kubectl -n zeabur-identity create configmap zeabur-identity-settings`，再修改配置：
 
 ```sh
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"admin-sign-in":"passkey"}}'
@@ -151,7 +152,7 @@ Zeabur Identity 会在下次登录或刷新令牌时应用配置，无需重启�
 
 管理员用密码登录时，登录页面随后会要求输入验证码。每个验证码只能用一次。输错验证码和输错密码计入同一个次数限制，详见[密码](./manage-users.mdx#密码)。
 
-管理员可以在账号页面更换身份验证器应用，比如换了新手机之后，也可以重新生成恢复码。确认身份时，可以用通行密钥，或输入密码，再加上当前应用的验证码或一个恢复码。输错密码或验证码，和登录时一样会计入次数。更换后，旧的应用和旧的恢复码都不能再用，该管理员的其他会话也会结束。重新生成恢复码不会影响应用。
+管理员可以在账号页面更换身份验证器应用，比如换了新手机之后，也可以重新生成恢复码。确认身份时，可以用通行密钥，或输入密码，再加上当前应用的验证码或一个恢复码。输错密码或验证码，和登录时一样会计入次数。更换后，旧的应用和旧的恢复码都不能再用。Zeabur Identity 会尝试结束其他所有会话。如果可能仍有会话未结束，会提醒管理员。重新生成恢复码不会影响应用。
 
 在 `any` 配置下设置的管理员密码没有身份验证器应用，所以改为 `two-factor` 后就不能再用。要重设这种密码或忘记的密码，请删除密码的 `Credential`。管理员有通行密钥的话，接着就能在账号页面添加密码，同时设置新的身份验证器应用。其他情况请发送新的设置链接。如果管理员有已关联的账号、但没有通行密钥，设置链接要加上 `--reset`，已关联的账号也会一并删除。
 
@@ -161,7 +162,7 @@ Zeabur Identity 会在下次登录或刷新令牌时应用配置，无需重启�
 
 Zeabur Identity 会在登录、添加通行密钥及刷新令牌时，拒绝 iCloud Keychain、Google Password Manager 等同步通行密钥。使用同步通行密钥、密码或外部账号创建的会话，会在下次刷新令牌时结束。拒绝消息为：
 
-> 此通行密钥会同步到其他设备。这里的管理员账号必须使用安全密钥或不会同步的通行密钥。
+> 这个通行密钥会同步到其他设备。这里的管理员账号必须使用安全密钥或不会同步的通行密钥。
 
 启用后，无论 `teams` 如何配置，管理员会话默认都会在空闲 15 分钟后结束。普通账号不受影响。
 
@@ -183,7 +184,8 @@ kubectl -n zeabur-identity get zbcred \
 没有这类通行密钥的管理员会无法登录。要恢复登录，先运行以下命令，再请管理员用新的设置链接注册安全密钥：
 
 ```sh
-zeabur-identityctl setup-link --username <admin> --reset
+ADMIN_USER=alice-admin  # 管理员用户名
+zeabur-identityctl setup-link --username "${ADMIN_USER:?}" --reset
 ```
 
 </Step>

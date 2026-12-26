@@ -24,11 +24,9 @@ Claude Code、Codex 這類 Agent 可以照著這些頁面替你操作。把 Zeab
 npx skills add zeabur-oss/identity
 ```
 
-這個 skill 會帶 Agent 找到每項工作該讀的頁面，一次性連結和用戶端密鑰也只會交給你。
+這個 skill 會帶 Agent 找到每項工作該讀的頁面，並要求 Agent 只把一次性連結交給你，將用戶端密鑰直接存入應用程式的 Kubernetes Secret。
 
 ### 開始使用
-
-每個步驟最後都有確認結果的指令。
 
 - [在 Ubuntu 的 k3s 上安裝並登入 kubectl](get-started/quickstart.mdx)：在新伺服器上安裝 k3s 和 Zeabur Identity，設定第一位管理員，再從你的電腦登入。
 - [把 Zeabur Identity 安裝到既有叢集](get-started/existing-cluster.mdx)：準備叢集管理員的 kubeconfig 和 HTTPS Issuer 網址。

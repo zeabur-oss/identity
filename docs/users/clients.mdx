@@ -50,7 +50,7 @@ Add other options as needed:
 | `--home-url` | Specify the address users open to access the application, such as `https://zeabur.example.com/`. Only `https://` is accepted, with the same format rules as redirect URIs. |
 | `--id-token-signing-alg RS256` | Sign this client's ID tokens with RS256 instead of ES256. Add this only when the application can't verify ES256. |
 
-When you set `--home-url`, the sign-in page displays the application’s name and a link to open it when users open the sign-in page directly without an application to sign in to, or after they finish setting up a passkey. Anyone who can open the sign-in page can see these names and addresses.
+Set `--home-url` to show the application’s name and link when no sign-in request is active. This includes expired requests and completed passkey or password setup without a pending sign-in. Anyone who can open the page can see the name and URL.
 
 </Step>
 
@@ -69,7 +69,7 @@ zeabur-identityctl client create kubectl --type public \
 
 <Callout type="warn">
 
-Running `client create` with an existing name replaces the existing client. Include the full set of options every time. For example, if you omit `--audience kubernetes` here, `kubectl` can no longer obtain tokens that kube-apiserver accepts.
+Applying the manifest from `client create` with an existing name updates that client. Include the full set of options every time. If you omit `--audience kubernetes`, new sign-ins no longer issue access tokens for Kubernetes. Existing sessions keep their original audience until they expire or are revoked.
 
 </Callout>
 
@@ -110,14 +110,19 @@ The secret appears only once. The cluster stores only its SHA-256 hash. Give the
 
 You can store the secret in a Secret in the application’s Namespace. The following example uses the `monitoring` Namespace, where Grafana runs.
 
-Run the command, paste the secret, and press Enter. Don’t pass the secret directly as a command argument, because other users on the same machine can see arguments in the process list.
+Run these commands in Bash, paste the secret, and press Enter. Don’t pass the secret directly as a command argument, because other users on the same machine can see arguments in the process list.
 
-```sh
-read -rs CLIENT_SECRET     # paste the secret, then Enter
-# monitoring: the namespace Grafana runs in.
-printf %s "$CLIENT_SECRET" | kubectl -n monitoring create secret generic grafana-oidc \
-  --from-file=client-secret=/dev/stdin
-unset CLIENT_SECRET
+```bash
+{
+  IFS= read -rs -p 'Client secret: ' CLIENT_SECRET
+  printf '\n'
+  if [ -n "$CLIENT_SECRET" ]; then
+    printf %s "$CLIENT_SECRET" |
+      kubectl -n monitoring create secret generic grafana-oidc \
+        --from-file=client-secret=/dev/stdin
+  fi
+  unset CLIENT_SECRET
+}
 ```
 
 </Step>
@@ -196,7 +201,7 @@ Use `kubectl create --dry-run=client`. Don’t replace it with `kubectl apply --
 
 Each run of the command generates a new secret. Before applying the file, give the application the secret from that run.
 
-If you edit the object manually, the cluster validates its contents when you apply it. Plain `http` redirect URIs, redirect URIs with fragments, and malformed `secretHash` values fail during `kubectl apply`, rather than at sign-in.
+If you edit the object manually, the cluster validates its contents when you apply it. `http` redirect URIs without a path or with a host other than `127.0.0.1` or `[::1]`, redirect URIs with fragments, and malformed `secretHash` values fail during `kubectl apply`, rather than at sign-in.
 
 The cluster’s URL validation is less strict than `zeabur-identityctl`’s. When adding a redirect URI, check it with `zeabur-identityctl client create` first to catch the remaining format issues.
 

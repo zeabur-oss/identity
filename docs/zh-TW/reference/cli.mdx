@@ -5,14 +5,14 @@ description: zeabur-identityctl 如何區分結果與訊息、以 JSON 回報錯
 
 `zeabur-identityctl` 把結果輸出到 stdout，把訊息與進度輸出到 stderr。它不會互動式詢問；缺少必要的值時，指令會失敗，並在錯誤訊息中指出對應的旗標。
 
-`crds`、`rbac`、`manifests`、`resources` 和 `client create` 輸出的 JSON，可以直接交給 `kubectl apply -f -`。`kube-config` 在 stdout 輸出 `AuthenticationConfiguration`，在 stderr 輸出安裝步驟。`setup-link` 和 `invite` 在 stdout 輸出一次性連結。
+`crds`、`rbac` 和 `manifests` 輸出的 JSON 可以直接交給 `kubectl apply -f -`。`client create` 在文字模式下也可以。`resources` 則以 JSON 輸出記憶體需求。`kube-config` 在 stdout 輸出 `AuthenticationConfiguration`，在 stderr 輸出安裝步驟。`setup-link` 和 `invite` 在 stdout 輸出一次性連結。
 
 ## 輸出格式
 
-`--output text|json` 適用於所有指令，預設是 `text`。文字模式下，錯誤是 stderr 上的一行：`error: <detail>`。JSON 模式下，錯誤是 stderr 上的一個 JSON 物件，stdout 不輸出內容：
+`--output text|json` 適用於所有指令，預設是 `text`。文字模式下，執行時錯誤會以 `error: <detail>` 輸出到 stderr。命令列參數錯誤可能占好幾行。JSON 模式下，錯誤是 stderr 上的一個 JSON 物件，stdout 不輸出內容：
 
 ```json
-{"kind": "needs_input", "detail": "the following required arguments were not provided: --image <IMAGE>", "next": ["https://oss.zeabur.com/docs/identity/get-started/existing-cluster.md"]}
+{"kind": "needs_input", "detail": "the following required arguments were not provided: --image <IMAGE>", "next": ["https://oss.zeabur.com/docs/identity/reference/cli.md"]}
 ```
 
 | `kind` | 意思 | 該怎麼做 |
@@ -20,7 +20,7 @@ description: zeabur-identityctl 如何區分結果與訊息、以 JSON 回報錯
 | `failed` | 指令執行了，但失敗。 | 閱讀 `detail`。 |
 | `invalid_command_line` | 旗標或值不正確。 | 閱讀 `detail`，修正指令。 |
 | `unreachable` | 連不到叢集。 | 檢查 `kubectl cluster-info`。 |
-| `cannot_check` | 讀不到 kubeconfig、沒有可用的 context，或叢集不允許這次讀取。 | 修正 kubeconfig 或權限。 |
+| `cannot_check` | Kubernetes 用戶端無法載入設定或通過身分驗證，或 API 回傳 HTTP 403。 | 檢查 kubeconfig、認證資訊和權限。 |
 | `needs_input` | 缺少必要的值。 | 向使用者詢問。 |
 
 `next` 列出接下來該讀或該執行的內容：Markdown 文件的網址，以及 `kubectl cluster-info` 這類指令。它不會包含密鑰、權杖或一次性連結。

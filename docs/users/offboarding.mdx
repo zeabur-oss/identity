@@ -14,15 +14,16 @@ kubectl -n zeabur-identity delete zbgrant -l identity.zeabur.com/user=alice
 
 Each signed-in session is a `Grant`. These commands list and delete all sessions for `alice`.
 
-After deletion, these sessions can no longer refresh tokens. Tokens the user already has remain valid until they expire, for up to 10 minutes.
+After deletion, these sessions can no longer refresh tokens. Existing access and ID tokens remain valid until they expire, for up to 10 minutes by default or up to 1 hour if configured.
 
 ## Recover an account with a lost passkey
 
 ```sh
+export ZEABUR_IDENTITY_ISSUER=https://identity.example.test  # Replace with your issuer
 zeabur-identityctl setup-link --username alice --reset
 ```
 
-This command deletes all credentials, sessions, pending invitations, and unused setup links for `alice`. Credentials include passkeys, passwords with their authenticator apps and recovery codes, and linked upstream accounts.
+This command removes `alice`’s credentials, sessions and pending invitations. Only one setup link can be active in a namespace. Issuing this link invalidates the previous one, even for another user. To recover several accounts at once, use invitations if enabled. An enrollment already in progress can leave a new credential behind. After the reset, check for one with `kubectl -n zeabur-identity get zbcred -l identity.zeabur.com/user=alice`. Credentials include passkeys, passwords with their authenticator apps and recovery codes, and linked upstream accounts.
 
 The command outputs a new single-use setup link that expires in 1 hour. If the command reports an error instead, run it again to finish the reset.
 
@@ -34,7 +35,7 @@ Anyone who opens the setup link can assume the identity of `alice`. Verify that 
 
 When the command issues the link, it adds a `SetupLinkIssued` event to the `User`. When someone uses the link, a `SetupLinkRedeemed` event is added.
 
-For regular accounts, you can use an invitation instead:
+For regular accounts, you can use an invitation instead if the server has `--invitations` enabled:
 
 ```sh
 zeabur-identityctl invite --username alice --reset
@@ -50,7 +51,7 @@ kubectl -n zeabur-identity patch zbuser alice --type=merge -p '{"spec":{"disable
 
 Disable the account before you remove the user. Once disabled, the user can't sign in, sessions can no longer refresh tokens, and setup links and invitations become invalid.
 
-Disabling an account doesn't delete any data. Set `disabled` back to `false` to restore the account.
+Disabling an account doesn't delete any data. If an application tries to refresh with the current or previous refresh token while the account is disabled, that session ends. Set `disabled` back to `false` to restore the account.
 
 Run this command to check the status:
 
@@ -70,7 +71,7 @@ After you delete the `User`, the user's passkeys, linked upstream accounts, sess
 
 These objects are all tied to the original `User`'s UID. Even if you create a `User` with the same name, the new object gets a new UID.
 
-Tokens the user already has remain valid until they expire, for up to 10 minutes.
+Existing access and ID tokens remain valid until they expire, for up to 10 minutes by default or up to 1 hour if configured.
 
 Kubernetes garbage collection deletes the related objects later. To delete them immediately, run this command before or after you delete the `User`:
 

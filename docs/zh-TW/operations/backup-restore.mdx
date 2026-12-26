@@ -41,7 +41,7 @@ Zeabur Identity 用 `User` 物件的 UID 識別每個人。每個權杖的 `sub`
 | 叢集的資料存放區備份，以及發行版開啟備份所需的伺服器權杖、加密金鑰與叢集憑證 | 只有這種備份能保留 UID 與通行密鑰。快照如果無法解密，就無法用來還原。 |
 | `users`、`credentials`、`oauthclients`、`upstreamproviders`（`*.identity.zeabur.com`） | 儲存使用者與群組、通行密鑰紀錄、密碼雜湊值（連同驗證器金鑰與備援碼）、已連結的外部帳號、已註冊的用戶端，以及登入提供者。 |
 | Secret `zeabur-identity-signing-keys` | 儲存所有私密簽署金鑰，包含即將啟用與已退役的金鑰。其他資料無法重建這些金鑰。 |
-| Secret `zeabur-identity-password-key` | 儲存 Zeabur Identity 雜湊密碼時加入的金鑰。這把金鑰也會加密驗證器金鑰，並簽署記錄每個瀏覽器輸錯次數的 Cookie。少了這個 Secret，所有密碼、驗證碼和備援碼都會失效，使用者必須用設定連結重設密碼。 |
+| Secret `zeabur-identity-password-key` | 保護密碼雜湊值、驗證器金鑰、備援碼和裝置 Cookie。金鑰遺失時，請參閱[密碼金鑰](#密碼金鑰)。 |
 | Secret `zeabur-identity-internal-ca` | 儲存根 CA 與私密金鑰。cert-manager 用它簽發憑證，供 kube-apiserver 連線到內部位址時驗證。這份 Secret 要與每台控制平面機器上的驗證檔案一起儲存。cert-manager 會用它重新簽發 `zeabur-identity-internal-tls`。 |
 | Deployment、Service、ServiceAccount、Role 與 RoleBinding `zeabur-identity`，以及 ClusterRoleBinding `zeabur-identity-cluster-admins` | 儲存 Zeabur Identity 的執行方式與管理員權限。也要備份你為其他應用程式建立的 RoleBinding。 |
 | ConfigMap `zeabur-identity-settings`，如果你有建立 | 儲存 `teams` 與 `admin-sign-in` 設定。缺少它時，所有設定都會回到預設值。 |
@@ -89,11 +89,13 @@ Zeabur Identity 用 `User` 物件的 UID 識別每個人。每個權杖的 `sub`
 
 ### 停止 Zeabur Identity 並匯出資源
 
+如果你使用 `--discovery public`，而且沒有內部 CA，請從下方匯出 Secret 的指令中移除 `zeabur-identity-internal-ca`。還原時請略過內部憑證相關步驟，執行 `kube-config` 時仍要加上 `--discovery public`。
+
 以下腳本會記錄原本的副本數、停止 Zeabur Identity，並匯出資源與掛載的 Secret。有指令失敗時，腳本就會停下來。
 
-```sh
+```bash
 umask 077
-NS=zeabur-identity
+NS=${NS:-zeabur-identity}  # 安裝時的命名空間
 BACKUP=$(mktemp -d "$HOME/zeabur-identity-backup.XXXXXXXX")
 
 (
@@ -153,7 +155,7 @@ kubectl -n "$NS" scale deploy/zeabur-identity --replicas="$(cat "$BACKUP/replica
 
 如果你使用[在 k3s 上安裝並登入](../get-started/quickstart.mdx)的設定，匯出以下資源：
 
-```sh
+```bash
 (
   set -euo pipefail
   kubectl -n "$NS" get secret zeabur-identity-tls -o json > "$BACKUP/public-tls.json"
@@ -163,7 +165,7 @@ kubectl -n "$NS" scale deploy/zeabur-identity --replicas="$(cat "$BACKUP/replica
 
 如果你也啟用了入門指南的登入速率限制，一併儲存相關設定：
 
-```sh
+```bash
 (
   set -euo pipefail
   kubectl -n "$NS" get ingress zeabur-identity-rate-limited -o json > "$BACKUP/rate-limited-ingress.json"
@@ -182,7 +184,7 @@ kubectl -n "$NS" scale deploy/zeabur-identity --replicas="$(cat "$BACKUP/replica
 
 接著重新啟動 Zeabur Identity，並加密匯出檔：
 
-```sh
+```bash
 (
   set -euo pipefail
   kubectl -n "$NS" scale deploy/zeabur-identity \
@@ -252,7 +254,7 @@ cd "$RESTORE"
 
 ### 還原資料存放區
 
-依照 Kubernetes 發行版的還原程式操作，並備妥解密所需的權杖或金鑰。
+依照 Kubernetes 發行版的還原流程操作，並備妥解密所需的權杖或金鑰。
 
 使用與備份時相同版本的 Zeabur Identity。
 
@@ -265,12 +267,13 @@ cd "$RESTORE"
 API 開始回應後，立即停止 Zeabur Identity，並保持停止狀態：
 
 ```sh
-kubectl -n zeabur-identity scale deploy/zeabur-identity --replicas=0
+NS=${NS:-zeabur-identity}  # 要還原的命名空間
+kubectl -n "$NS" scale deploy/zeabur-identity --replicas=0
 ```
 
 如果你按照前面的備份流程建立快照，快照中的副本數就已經是 0。
 
-將還原後的使用者 UID 與匯出檔 `users.json` 比對。如果不同，代表還原程式重新增立了物件，請改用下方的「重建資源還原」流程。
+比對還原後的使用者 UID 與 `users.json` 中的 UID。如果兩者不同，表示還原時重新建立了使用者物件。請改用下方的「重建資源還原」流程。
 
 </Step>
 
@@ -291,7 +294,6 @@ kubectl -n zeabur-identity scale deploy/zeabur-identity --replicas=0
 讓 Zeabur Identity 保持停止，刪除工作階段、邀請與設定連結：
 
 ```sh
-NS=zeabur-identity
 kubectl -n "$NS" delete grants.identity.zeabur.com --all
 kubectl -n "$NS" delete invitations.identity.zeabur.com --all
 kubectl -n "$NS" delete secret zeabur-identity-setup --ignore-not-found
@@ -307,7 +309,7 @@ kubectl -n "$NS" delete secret zeabur-identity-setup --ignore-not-found
 
 還原設定 Secret、應用程式的用戶端密鑰、公開 TLS、路由，以及 kube-apiserver 的驗證檔案。
 
-使用原本的 Issuer 執行 `zeabur-identityctl kube-config`。它會讓 cert-manager 使用還原的 CA，為 `zeabur-identity` Service 的位址簽發內部憑證。
+執行 `zeabur-identityctl kube-config` 時，請沿用原本的 `--issuer`、`--namespace`、`--distro` 和 `--discovery` 設定，使用公開探索時略過內部憑證設定。
 
 如果輸出與驗證檔案不同，依下方「簽署金鑰或內部憑證遺失」區段處理。
 
@@ -330,7 +332,7 @@ kubectl -n "$NS" delete secret zeabur-identity-setup --ignore-not-found
 只有在沒有資料存放區備份時，才使用這個方式。還原後：
 
 - 使用者會取得新 UID，各應用程式收到的 `sub` 值也會改變。
-- 所有人都要註冊新的通行密鑰或重設密碼。
+- 每個人都要依照登入政策，註冊新的通行密鑰、設定新密碼，或連結外部帳號。
 - 所有人都要重新登入。
 
 還原到空的 Namespace 或叢集。不要為了騰出空間，刪除仍正常運作的正式環境 Namespace。
@@ -357,8 +359,8 @@ kubectl -n "$NS" delete secret zeabur-identity-setup --ignore-not-found
 
 以下腳本會移除舊叢集的中繼資料，並將每位使用者建立為停用狀態，避免有人意外取得存取權限：
 
-```sh
-NS=zeabur-identity   # the namespace you are restoring into
+```bash
+NS=${NS:-zeabur-identity}  # 要還原的命名空間
 (
   set -euo pipefail
   for resource in users oauthclients upstreamproviders; do
@@ -371,7 +373,10 @@ NS=zeabur-identity   # the namespace you are restoring into
                        del(."kubectl.kubernetes.io/last-applied-configuration"))}),
          spec:(if .kind == "User" then .spec + {disabled:true} else .spec end)}]}
     ' "$resource.json" > "$resource.restore.json"
-    kubectl create -f "$resource.restore.json"
+    count=$(jq '.items | length' "$resource.restore.json")
+    if [ "$count" -gt 0 ]; then
+      kubectl create -f "$resource.restore.json"
+    fi
   done
 )
 ```
@@ -384,9 +389,9 @@ NS=zeabur-identity   # the namespace you are restoring into
 
 ### 還原金鑰、CA 與 Secret
 
-啟動 Zeabur Identity 前，先還原簽署金鑰、內部 CA、公開 TLS 與設定 Secret：
+啟動 Zeabur Identity 前，先還原簽署金鑰、內部 CA（如有）、公開 TLS 與設定 Secret：
 
-```sh
+```bash
 (
   set -euo pipefail
   for file in identity-secrets.json upstream-secret.json mounted-secret-*.json public-tls.json; do
@@ -424,7 +429,7 @@ NS=zeabur-identity   # the namespace you are restoring into
 
 不要從 `credentials.json`、`grants.json` 或 `invitations.json` 建立任何物件。
 
-舊通行密鑰和密碼都無法搭配新 UID。舊工作階段依使用者名稱指向帳號，因此舊更新權杖能替目前使用該名稱的人取得權杖。
+舊通行密鑰和密碼都無法搭配新 UID。工作階段綁定原本的使用者名稱和 UID。即使用相同名稱重建帳號，舊更新權杖也無法替新帳號取得權杖。
 
 使用者重新註冊時，再自行連結外部帳號。
 
@@ -434,7 +439,7 @@ NS=zeabur-identity   # the namespace you are restoring into
 
 ### 還原一位管理員
 
-依下方內部憑證的處理方式，讓內部憑證與 kube-apiserver 設定一致。還原路由，並在仍隔離一般使用者的狀態下啟動 Zeabur Identity。
+只有使用內部探索時，才需要依照下方步驟處理內部憑證。還原路由，並在仍隔離一般使用者的狀態下啟動 Zeabur Identity。
 
 從還原的使用者中選一位既有管理員，查看這個帳號：
 
@@ -446,7 +451,7 @@ kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
 
 確認這就是你要的帳號，也確認對方的身分，再啟用帳號並產生設定連結。`--reset` 只能用在已經存在的使用者：
 
-```sh
+```bash
 (
   set -euo pipefail
   kubectl -n "$NS" patch users.identity.zeabur.com "$RECOVERY_USER" \
@@ -466,7 +471,13 @@ kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
 
 ### 還原其他使用者與應用程式
 
-逐一啟用審核通過的使用者，並傳送邀請，例如 `zeabur-identityctl invite --username alice`。不要只因為某人出現在備份中，就重新啟用帳號。
+確認伺服器已啟用 `--invitations`。逐一核對審核通過的帳號和還原的使用者名稱，確認沒有登入憑證後再啟用。請將指令印出的連結私下交給本人。
+
+```sh
+USER_NAME=bob  # 已還原的使用者名稱
+zeabur-identityctl invite --namespace "$NS" \
+  --issuer "$ZEABUR_IDENTITY_ISSUER" --username "$USER_NAME"
+```
 
 請各個使用 Zeabur Identity 登入的應用程式，將帳號對應遷移到新的 `sub` 值，並讓所有人登出那些應用程式。
 
@@ -494,9 +505,10 @@ kubectl -n "$NS" get users.identity.zeabur.com "$RECOVERY_USER" -o yaml
 
 其他資料都無法重建 Secret `zeabur-identity-password-key` 裡的金鑰。金鑰遺失又沒有備份時，Zeabur Identity 會用新金鑰啟動：
 
-- 所有密碼、驗證碼和備援碼都會失效，每個瀏覽器的輸錯次數也重新計算。
+- 原有的密碼、驗證器 App 的驗證碼和備援碼都會失效。
 - 通行密鑰、已連結的帳號和工作階段不受影響。
-- 對每位用密碼登入的使用者，刪除密碼的 `Credential`，再寄出新的設定連結。如果使用者還有通行密鑰或已連結的帳號，要加上 `--reset`，這些也會一併刪除。
+- 只刪除失效的密碼 `Credential`。如果登入政策不允許使用密碼，請保留其他登入方式。若允許使用密碼，仍有可用通行密鑰的使用者可以在帳號頁的**密碼**下按**新增**。
+- 需要設定連結時，請先核對本人身分。只有帳號仍有登入憑證時才需要加上 `--reset`。執行前，請先告知本人這會刪除其餘憑證並結束工作階段。等對方用完連結，再於同一個命名空間產生下一個。
 
 如果 Secret 是空的，Zeabur Identity 會在啟動時填入金鑰。如果 Secret 已不存在，Zeabur Identity 無法自行建立。檢查所有備份後，再以叢集管理員身分，用當初安裝 Zeabur Identity 的方式重建空的 Secret。
 
@@ -627,8 +639,8 @@ sudo k3s kubectl get --raw=/readyz
 | kube-apiserver 無法啟動 | 安裝損壞的驗證檔案，再到機器上還原設定。 | 還原設定後，管理員 kubeconfig 可用。移除 Zeabur Identity 驗證設定期間，kube-apiserver 會拒絕 Zeabur Identity 權杖。 |
 | 還原資料存放區 | 備份、刪除一位使用者，再還原。 | UID 相同，舊通行密鑰仍可使用。備份後撤銷的工作階段會還原，刪除授權後才會失效。已簽發的權杖在到期前仍然有效。 |
 | 從匯出檔重建 | 刪除一位使用者，再從匯出檔重建。 | 使用者取得新 UID。即使修正 `Credential`，舊通行密鑰仍無法使用。使用者可以重新註冊。 |
-| 簽署金鑰遺失 | 刪除簽署金鑰 Secret，再重建為空的 Secret。 | 系統會拒絕舊權杖與工作階段。使用者與通行密鑰仍可使用。 |
-| 密碼金鑰遺失 | 刪除密碼金鑰 Secret，再重建為空的 Secret。 | 系統會拒絕密碼和驗證碼。通行密鑰與工作階段仍可使用。新的設定連結可以設定新密碼。 |
+| 簽署金鑰遺失 | 刪除 `zeabur-identity-signing-keys`，再以 `identity.zeabur.com/signing-keys` 類型重建同名的空白 Secret。重新啟動 Zeabur Identity，等到 JWKS 列出新的金鑰 ID。 | 驗證端載入新金鑰後，就會拒絕用舊金鑰簽署的權杖。單純更換簽署金鑰不會撤銷既有的工作階段或更新權杖。使用者與通行密鑰仍可使用。 |
+| 密碼金鑰遺失 | 使用已設定密碼、驗證器 App 和通行密鑰的測試管理員帳號。先用密碼登入，建立工作階段。以 `identity.zeabur.com/password-key` 類型重建空白的 `zeabur-identity-password-key`，再重新啟動 Zeabur Identity。測試登入和更新權杖。刪除密碼 `Credential` 後，再測試更新權杖，最後用通行密鑰新增密碼。 | 重新啟動後，舊密碼、驗證碼和備援碼失效。通行密鑰和既有工作階段仍可使用。刪除憑證後，最近一次用該密碼驗證身分的工作階段無法再更新權杖。 |
 | 內部憑證遺失 | 刪除 `zeabur-identity-internal-tls`。 | cert-manager 使用相同 CA 重新簽發憑證。登入持續可用，驗證檔案不變。 |
 | 更換內部 CA | 依前面的內部憑證流程操作。 | 取得新 CA。kube-apiserver 套用新設定後，登入還原正常。 |
 | 升級失敗 | 部署不存在的映像檔，再回滾到舊版。 | 使用者、通行密鑰與工作階段不變。 |

@@ -17,7 +17,7 @@ Zeabur Identity has no built-in directory connectors and doesn't support SCIM. Y
 The sync tool doesn't handle the following operations:
 
 - **Creating a `Credential`.** Users must open a one-time link to create a passkey, set a password or link an upstream account. The sync tool can't decide who can sign in with which account.
-- **Creating an `Invitation`.** An invitation link can register a passkey for an existing user, so anyone with permission to create invitations can take over any account. Keep this permission with admins who run `zeabur-identityctl invite --username <name>`, or assign it to a separate job with admin-equivalent privileges.
+- **Creating an `Invitation`.** An invitation link can register a passkey for an existing user, so anyone with permission to create invitations can take over any account. Keep this permission with admins who run `zeabur-identityctl invite`, or assign it to a separate job with admin-equivalent privileges.
 - **Setting up admin accounts.** An admin can manually make a synced user an admin account. The sync tool preserves the account type during subsequent updates.
 - **Deleting users.** Deleting the `User` makes its credentials, sessions and invitations unusable; delete them as well to clean up at once. See [Sign out, recover, and remove users](./offboarding.mdx). Disabling an account blocks sign-in, and you can re-enable it later.
 
@@ -156,27 +156,30 @@ Kubernetes identifies each `User` as `zeabur:<username>`. If two objects have th
 ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
 ```
 
-`zeabur-identityctl invite` and `zeabur-identityctl setup-link` also check the same rule.
+`invite` and `setup-link` use the username as the object name. Kubernetes checks the username’s length and format. The admission policy above requires the sync tool to keep both names identical.
 
 If the directory identifies people by email address, generate a short name that follows the rules. For example, convert `alice.chen@example.com` to `alice.chen`. Different people can produce the same short name, so the sync program must still check the directory ID before updating a user.
 
 #### Test the policy
 
-Before using the policy, confirm that it rejects disallowed writes. Both commands below must fail:
+Run both tests in Bash. Choose an existing user without the directory label for the first test and an unused name for the second. Both dry runs must return the corresponding admission policy message shown below. A missing user or an RBAC error does not verify the policy.
 
-```sh
+```bash
 as=(--as=system:serviceaccount:zeabur-identity:user-sync)
-# Refused: touches a user the tool did not create.
-kubectl -n zeabur-identity patch zbuser admin "${as[@]}" --type=merge -p '{"spec":{"disabled":true}}'
-# Refused: admin account.
-kubectl -n zeabur-identity apply "${as[@]}" -f - <<'EOF'
+USER_NAME=alice  # Existing user without the directory label
+NEW_USER=mallory  # Unused username
+# user-sync may only change users it created
+kubectl -n zeabur-identity patch zbuser "$USER_NAME" "${as[@]}" \
+  --dry-run=server --type=merge -p '{"spec":{"disabled":true}}'
+# user-sync never makes or unmakes admin accounts
+kubectl -n zeabur-identity apply "${as[@]}" --dry-run=server -f - <<EOF
 apiVersion: identity.zeabur.com/v1alpha1
 kind: User
 metadata:
-  name: mallory
+  name: "$NEW_USER"
   namespace: zeabur-identity
   labels: {identity.zeabur.com/source: directory}
-spec: {username: mallory, accountType: Admin}
+spec: {username: "$NEW_USER", accountType: Admin}
 EOF
 ```
 
@@ -188,9 +191,9 @@ EOF
 
 Write the program in a language with a Kubernetes client, and run it as the `user-sync` ServiceAccount. You can run the program in a `CronJob` inside the cluster or outside the cluster with a token from `kubectl -n zeabur-identity create token user-sync`.
 
-The shell example below uses `directory-export` as a stand-in for your own directory export command.
+The Bash example below uses `directory-export` as a stand-in for your own directory export command.
 
-```sh
+```bash
 #!/usr/bin/env bash
 set -euo pipefail
 ns=zeabur-identity
@@ -244,7 +247,7 @@ The example above doesn't yet check directory IDs, disable users missing from th
 Before writing, the sync tool also needs to:
 
 - Reject changes to an existing user's directory ID annotation so a renamed or reused directory account can't take over someone else's `User`.
-- Disable managed users who no longer appear in the export. Use `kubectl get zbuser -l identity.zeabur.com/source=directory` to retrieve managed users.
+- Disable managed users who no longer appear in the export. Use `kubectl -n zeabur-identity get zbuser -l identity.zeabur.com/source=directory` to retrieve managed users.
 - Convert usernames to lowercase and validate them against the rules above.
 
 </Step>
@@ -259,7 +262,8 @@ The Zeabur Identity server must have `--invitations` enabled for the links to wo
 
 ```sh
 export ZEABUR_IDENTITY_ISSUER=https://identity.example.test     # your issuer
-zeabur-identityctl invite --username <name>
+USER_NAME=alice  # New directory user
+zeabur-identityctl invite --username "${USER_NAME:?}"
 ```
 
 </Step>

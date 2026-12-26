@@ -45,14 +45,18 @@ Zeabur Identity 會將使用者、通行密鑰與工作階段存成 Kubernetes �
 ### 建立使用者與設定連結
 
 ```sh
-zeabur-identityctl invite --username alice --display-name "Alice Chen" --group dev
+USER_NAME=alice  # 使用者名稱
+DISPLAY_NAME='Alice Chen'  # 顯示名稱
+GROUP_NAME=dev  # 群組
+link=$(zeabur-identityctl invite --username "$USER_NAME" --display-name "$DISPLAY_NAME" --group "$GROUP_NAME") &&
+  printf '%s\n' "$link"
 ```
 
 這個指令會建立使用者 `alice`，將她加入 `dev` 群組，並輸出一次性設定連結。要加入多個群組，請重複指定 `--group`。
 
 連結的有效期限為 7 天，不能延長。要縮短期限，可以指定 `--valid-for 24h`。
 
-`--group`、`--admin` 與 `--display-name` 只在建立新使用者時生效。邀請既有使用者時，只能新增通行密鑰或連結外部帳號，不會修改群組或顯示名稱。
+`--group`、`--admin` 與 `--display-name` 只在建立新使用者時生效。既有使用者可以依照登入政策，透過邀請新增通行密鑰、設定密碼或連結外部帳號。邀請不會變更群組或顯示名稱。
 
 如果使用者已有通行密鑰、密碼或已連結的帳號，`invite` 會回報錯誤並停止。`--reset` 會先刪除這些登入認證資訊。帳號救援方式請見[登出、救援與移除使用者](./offboarding.mdx)。
 
@@ -70,11 +74,11 @@ zeabur-identityctl invite --username alice --display-name "Alice Chen" --group d
 
 </Callout>
 
-Zeabur Identity 不會寄送郵件。指令會將連結輸出到 stdout，其他訊息則輸出到 stderr。你可以用腳本傳送連結：
+Zeabur Identity 不會寄送郵件。指令會將連結輸出到 stdout，其他訊息則輸出到 stderr。若要用電子郵件傳送邀請，請在同一個 shell 使用剛才產生的連結。
 
 ```sh
-link=$(zeabur-identityctl invite --username alice --group dev)
-mail -s "Set up your passkey" alice@example.com <<EOF
+EMAIL=alice@example.com  # 已核對的收件地址
+[ -n "${link:-}" ] && mail -s "Set up your passkey" "$EMAIL" <<EOF
 Open this link on the device that will keep your passkey:
 
 $link
@@ -141,7 +145,7 @@ kubectl -n zeabur-identity patch zbuser alice --type=merge -p '{"spec":{"disable
 kubectl -n zeabur-identity patch zbuser alice --type=merge -p '{"spec":{"groups":["dev","oncall"]}}'
 ```
 
-Zeabur Identity 下次簽發權杖時，才會加入新的群組設定。已簽發的權杖到期前會保留舊群組，`kubectl` 使用的權杖會在 10 分鐘內到期。
+Zeabur Identity 下次簽發權杖時，才會加入新的群組設定。已簽發的權杖到期前會保留舊群組，`kubectl` 使用的權杖預設會在 10 分鐘內到期，有效期最長可設為 1 小時。
 
 請先讀取群組設定，再請使用者在下次登入後，用自己的 kubeconfig 確認 kube-apiserver 看到的身分：
 
@@ -160,15 +164,15 @@ kubectl auth whoami          # Groups lists zeabur:dev and zeabur:oncall
 
 使用者可以在設定頁面改為設定密碼，之後用使用者名稱與密碼登入。管理員設定密碼時，預設還要設定驗證器 App，詳見[選擇管理員的登入方式](./admin-sessions.mdx#選擇管理員的登入方式)。
 
-密碼至少要有 15 個字元。Zeabur Identity 會拒絕常見密碼，以及含有使用者名稱或網站名稱的密碼。
+密碼須有 15 到 256 個字元，至少包含 5 種不同的字元。Zeabur Identity 不接受常見密碼，也不接受含有使用者名稱、顯示名稱、`zeabur` 或 Issuer 主機名稱中任一段的密碼。主機名稱以句點分段。檢查時不區分英文字母大小寫，並略過少於 4 個字元的名稱或區段。
 
-使用者登入過的瀏覽器各自計算輸錯次數，其他瀏覽器則共用一組次數。同一組次數在 1 小時內輸錯 10 次後，Zeabur Identity 會在 1 小時內拒絕這組的密碼登入。別處的猜測不會讓使用者在自己的瀏覽器上被擋下。
+密碼、驗證碼或備援碼輸入錯誤都會計次。瀏覽器若有該使用者的有效裝置 Cookie，就會單獨計次。其他瀏覽器共用一筆紀錄。同一筆紀錄在 1 小時內累計輸錯 11 次，相關瀏覽器就會暫停密碼登入 1 小時。
 
-使用者可以在帳號頁輸入目前的密碼和新密碼來變更密碼，或輸入目前的密碼來移除密碼。沒有通行密鑰、也沒有連結帳號的使用者無法移除密碼。變更或移除密碼後，這位使用者的其他工作階段都會結束。如果目前的工作階段是用密碼登入的，移除密碼時也會一併結束。變更密碼後，驗證器 App 和還沒用過的備援碼都能繼續使用；移除密碼時，驗證器 App 也會一起移除。在帳號頁輸錯目前的密碼，和登入時輸錯密碼一樣會計入次數。
+使用者可以在帳號頁輸入目前的密碼和新密碼來變更密碼，或輸入目前的密碼來移除密碼。沒有通行密鑰、也沒有連結帳號的使用者無法移除密碼。變更或移除密碼後，最近一次用原密碼驗證身分的其他工作階段會失效。Zeabur Identity 會嘗試結束其餘工作階段。如果可能還有工作階段未結束，會提醒使用者。如果目前的工作階段最近一次是用密碼驗證身分的，移除密碼時也會一併結束。變更密碼後，驗證器 App 和還沒用過的備援碼都能繼續使用。移除密碼時，驗證器 App 也會一起移除。在帳號頁輸錯目前的密碼，和登入時輸錯密碼一樣會計入次數。
 
-有通行密鑰、但沒有密碼的使用者，可以在帳號頁新增密碼，新增前要先用通行密鑰確認身分。需要驗證器 App 的管理員會在同一步設定 App，並拿到新的備援碼。新增密碼後，這位使用者的其他工作階段都會結束。
+如果登入政策允許使用密碼，有通行密鑰但沒有密碼的使用者可以在帳號頁新增密碼，新增前要先用通行密鑰確認身分。需要驗證器 App 的管理員會在同一步設定 App，並拿到新的備援碼。新增密碼後，Zeabur Identity 會嘗試結束其他所有工作階段。如果可能還有工作階段未結束，會提醒使用者。
 
-使用者忘記密碼時，請刪除對應的 `Credential`。使用者有通行密鑰的話，接著就能在帳號頁新增密碼。如果密碼是唯一的登入方式，請寄出新的設定連結。如果使用者有連結的帳號、但沒有通行密鑰，設定連結要加上 `--reset`，連結的帳號也會一併刪除，詳見[登出、救援與移除使用者](./offboarding.mdx)。
+使用者忘記密碼時，請刪除對應的 `Credential`。如果使用者有通行密鑰，而且登入政策允許使用密碼，就能在帳號頁新增密碼。如果密碼是唯一的登入方式，請寄出新的設定連結。如果使用者有連結的帳號、但沒有通行密鑰，設定連結要加上 `--reset`，連結的帳號也會一併刪除，詳見[登出、救援與移除使用者](./offboarding.mdx)。
 
 ## 使用者自己管理帳號
 
@@ -176,13 +180,13 @@ kubectl auth whoami          # Groups lists zeabur:dev and zeabur:oncall
 
 - 新增、重新命名或移除通行密鑰。
 - 新增、變更或移除密碼。
-- 有密碼的管理員可以換一個驗證器 App，或重新產生備援碼。
+- 如果密碼已搭配驗證器 App 使用，就能更換 App 或重新產生備援碼。
 - 檢視與結束工作階段。
 - [加入外部帳號登入](./upstream-sign-in.mdx)後，一般帳號也能連結或取消連結外部帳號。
 
 新增通行密鑰或密碼、連結帳號，或移除通行密鑰和連結的帳號時，都需要先用通行密鑰確認身分。變更或移除密碼則是輸入目前的密碼來確認。換驗證器 App 或重新產生備援碼時，可以用通行密鑰確認，也可以輸入目前的密碼，加上 App 的驗證碼或一組備援碼。沒有通行密鑰的使用者，無法在帳號頁做需要通行密鑰確認的操作。使用者無法在帳號頁移除最後一組通行密鑰，也無法取消連結最後一個可用來登入的帳號。
 
-使用者在帳號頁移除通行密鑰或取消連結帳號時，Zeabur Identity 也會結束所有使用該認證資訊登入的工作階段。每次變更都會留下日誌，並在 `User` 上記錄事件：
+移除通行密鑰或解除外部帳號連結後，最近一次用該方式驗證身分的工作階段會失效。Zeabur Identity 也會嘗試結束原先用該方式登入的工作階段。系統會將變更寫入日誌。執行下列指令，確認 `User` 上是否也有事件紀錄。
 
 ```sh
 kubectl -n zeabur-identity get events --field-selector involvedObject.name=alice
@@ -194,7 +198,7 @@ kubectl -n zeabur-identity get events --field-selector involvedObject.name=alice
 
 多數通行密鑰會隨平台帳號同步，例如 iCloud Keychain 或 Google Password Manager，因此換新手機通常不需要額外設定。要使用獨立的安全金鑰，使用者可以到帳號頁新增。
 
-一般帳號也能在帳號頁連結 GitHub 等外部帳號。同一個外部帳號不能同時連結到不同使用者。要改連結到其他使用者，請先在原本的帳號頁取消連結。帳號頁每個提供者只會連結一個帳號，要改連結同一個提供者的其他帳號，請先取消目前的連結。管理員帳號預設不能連結外部帳號。
+一般帳號也能在帳號頁連結 GitHub 等外部帳號。同一個外部帳號不能同時連結到不同使用者。要改連結到其他使用者，請先在原本的帳號頁取消連結。帳號頁每個提供者只會連結一個帳號，要改連結同一個提供者的其他帳號，請先取消目前的連結。管理員帳號預設只能透過標示為 `mfa: Enforced` 的 OpenID 提供者連結外部帳號。
 
 請勿用 `invite` 替還能登入的使用者新增通行密鑰或連結帳號。如果連結落入他人手中，持有者就能以該使用者的身分登入。如果使用者已無法登入，請依照[登出、救援與移除使用者](./offboarding.mdx)的救援流程處理。
 
@@ -203,8 +207,15 @@ kubectl -n zeabur-identity get events --field-selector involvedObject.name=alice
 管理員也可以直接列出並刪除 `Credential`：
 
 ```sh
-kubectl -n zeabur-identity get zbcred -l identity.zeabur.com/user=alice
-kubectl -n zeabur-identity delete zbcred <name>
+USER_NAME=alice  # 要檢查的帳號
+kubectl -n zeabur-identity get zbcred -l "identity.zeabur.com/user=$USER_NAME"
 ```
 
-刪除後，就無法再使用該認證資訊登入。不論是直接刪除 `Credential`，還是使用者在帳號頁移除，用它登入的工作階段都會立即結束。使用者手上的存取權杖在到期前仍然有效，最長 10 分鐘。
+刪除前，請先核對使用者和登入憑證。
+
+```sh
+CREDENTIAL_NAME=c-09d64c362ea6fdf0947287ef83c7fac759849e0ea6f86a03c8efb8dbcd805c25  # 清單中的憑證名稱
+kubectl -n zeabur-identity delete zbcred "${CREDENTIAL_NAME:?}"
+```
+
+刪除後，就無法再使用該認證資訊登入。直接刪除 `Credential` 後，最近一次用它驗證身分的工作階段會失效。在帳號頁移除時，系統也會嘗試結束原先用它登入的工作階段。使用者手上的存取權杖在到期前仍然有效，預設最長 10 分鐘，可設定為最長 1 小時。
