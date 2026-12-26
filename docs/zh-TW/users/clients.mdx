@@ -69,7 +69,7 @@ zeabur-identityctl client create kubectl --type public \
 
 <Callout type="warn">
 
-如果名稱已存在，套用 `client create` 產生的設定就會更新原有用戶端，所以每次都要帶上完整選項。省略 `--audience kubernetes` 後，重新登入就無法取得供 Kubernetes 使用的存取權杖。既有工作階段會沿用原本的存取對象，直到到期或遭撤銷。
+如果名稱已存在，套用 `client create` 產生的設定就會更新原有用戶端，所以每次都要帶上完整選項。省略 `--audience kubernetes` 後，應用程式就無法再取得供 Kubernetes 使用的存取權杖，既有工作階段也會在下次更新權杖時結束。
 
 </Callout>
 
@@ -164,7 +164,7 @@ printf 'sha256:%s\n' "$(printf %s "$CLIENT_SECRET" | sha256sum | cut -d' ' -f1)"
 
 使用 `kubectl -n zeabur-identity edit oauthclient grafana` 編輯物件，或用新的選項執行 `zeabur-identityctl client create` 後套用輸出。對機密用戶端重新執行 `client create`，也會更換密鑰。
 
-移除使用者登入時所用的 audience 後，這位使用者在該用戶端的工作階段會在下次更新權杖時結束，需要重新登入。為原本沒有 audience 的用戶端加入第一個 audience，也會有相同結果。變更前簽發的存取權杖在到期前仍然有效，預設最長 10 分鐘。
+移除用戶端的存取對象（audience）後，用這個存取對象登入的工作階段會在下次更新權杖時結束，使用者需要重新登入。用戶端原本沒有存取對象，第一次加入時也一樣。修改前簽發的存取權杖在到期前仍然有效，預設最長 10 分鐘。
 
 列出用戶端或移除 Grafana 用戶端：
 

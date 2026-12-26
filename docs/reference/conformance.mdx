@@ -46,7 +46,7 @@ The sign-in page offers a passkey, a password and an upstream account. A regular
 - The first admin can get a one-time setup link through `setup-link` or, when invitations are enabled, `invite --admin`. There is no "first visitor becomes admin". A link works once and expires.
 - An invitation works once and only for the invited user. The service account cannot create invitations.
 - Setup links and invitations are bound to the user's UID. If a user is deleted and a new user gets the same name, the old links, codes and refresh tokens do not apply to the new user.
-- The server checks a client's audiences at sign-in, at code exchange and at every refresh. A session for an audience the client no longer has ends at its next refresh.
+- The server checks a client's audiences when a user signs in, when a code is exchanged for tokens and at every token refresh. If the client no longer has the audience of a session, the session ends at its next refresh.
 - The sign-in pages have no inline script or style, send headers against clickjacking, and never put tokens in browser storage[^csp].
 
 ## Accounts, admins and sessions
