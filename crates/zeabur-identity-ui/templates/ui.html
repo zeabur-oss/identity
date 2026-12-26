@@ -37,27 +37,16 @@ text-base leading-6 text-pretty break-words text-secondary
 <p data-error role="alert" class="empty:sr-only type-body text-pretty text-fail-strong"></p>
 {%- endmacro -%}
 
-{#- The gray header of the design system's Container; the call body is its action. The section
-    around it is `group()`, the content below it `group_content()`. -#}
-{%- macro group() -%}
-min-w-0 overflow-hidden rounded-lg border border-main bg-surface-frame
-{%- endmacro -%}
-
-{%- macro group_header(id, title) -%}
-<div class="flex min-h-11 items-center justify-between gap-2 px-4 py-1.5">
-  <h2 id="{{ id }}" class="text-xs font-medium text-secondary">{{ title }}</h2>
+{%- macro section_heading(id, title) -%}
+<div class="{{ ds::section_heading() }}">
+  <h2 id="{{ id }}" class="{{ ds::section_title() }}">{{ title }}</h2>
   {{ caller() }}
 </div>
 {%- endmacro -%}
 
-{%- macro group_content() -%}
-rounded-t-lg border-t border-main bg-card
-{%- endmacro -%}
-
-{#- variant: "default" | "warn" | "destructive"; live: the role, "alert" | "status" | "" for none. -#}
-{%- macro alert(title, variant = "default", icon_name = "WarningCircle", id = "", live = "alert", cls = "") -%}
-<div data-slot="alert"{% if !live.is_empty() %} role="{{ live }}"{% endif %}{% if !id.is_empty() %} id="{{ id }}"{% endif %} class="{{ ds::alert(variant) }} {{ cls }}">
-  {{- icons::icon(icon_name) -}}
+{%- macro alert(title) -%}
+<div data-slot="alert" class="{{ ds::alert() }}">
+  {{- icons::icon("Key") -}}
   <div data-slot="alert-title" class="{{ ds::alert_title() }}">{{ title }}</div>
   <div data-slot="alert-description" class="{{ ds::alert_description() }}">{{ caller() }}</div>
 </div>
@@ -100,7 +89,7 @@ rounded-t-lg border-t border-main bg-card
 {#- A command to run, selected whole on click so it copies in one step. Lines break only between
     words, unless a word is wider than the block; `words = false` keeps raw text as one run. -#}
 {%- macro command(text, words = true) -%}
-<pre data-slot="command" class="type-mono rounded-md border border-v2-border bg-v2-surface-hover px-3 py-2 break-words whitespace-pre-wrap text-main select-all"><code>
+<pre data-slot="command" class="type-mono rounded-md bg-plane px-3 py-2 break-words whitespace-pre-wrap text-main select-all"><code>
 {%- if words -%}
 {{ words(text) }}
 {%- else -%}
@@ -119,9 +108,9 @@ rounded-t-lg border-t border-main bg-card
       <h2 id="{{ id }}" data-slot="dialog-title" class="{{ ds::dialog_title() }}">{{ title }}</h2>
     </div>
     <div data-slot="dialog-body" class="{{ ds::dialog_body() }}">{{ caller() }}</div>
-    <div data-slot="dialog-footer" class="{{ ds::dialog_footer() }}">
-      <button type="button" data-close class="{{ ds::button("secondary", "sm") }}">{{ cancel }}</button>
-      <button value="confirm" class="{{ ds::button(variant, "sm") }}">
+    <div data-slot="dialog-footer" class="{{ ds::dialog_footer() }} max-sm:*:flex-1">
+      <button type="button" data-close class="{{ ds::button("secondary") }}">{{ cancel }}</button>
+      <button value="confirm" class="{{ ds::button(variant) }}">
         {%- if !icon_name.is_empty() %}{{ icons::icon(icon_name) }}{% endif %}{{ confirm -}}
       </button>
     </div>
@@ -131,7 +120,7 @@ rounded-t-lg border-t border-main bg-card
 
 {#- "Can’t sign in?" and the dialog it opens, for ui/src/help.ts. -#}
 {%- macro help_link(m) -%}
-<button type="button" id="help-open" aria-haspopup="dialog" class="{{ ds::button("link", "default") }} min-h-6 self-center">{{ m.help_title }}</button>
+<button type="button" id="help-open" aria-haspopup="dialog" class="{{ ds::button("ghost") }} self-center">{{ m.help_title }}</button>
 {%- endmacro -%}
 
 {%- macro help_dialog(m, reset_command) -%}
@@ -139,7 +128,7 @@ rounded-t-lg border-t border-main bg-card
   <form method="dialog">
     <div data-slot="dialog-header" class="{{ ds::dialog_header() }}">
       <h2 id="help-title" data-slot="dialog-title" class="{{ ds::dialog_title() }}">{{ m.help_title }}</h2>
-      <button aria-label="{{ m.close }}" class="{{ ds::button("ghost", "icon-sm") }} -mt-1 -mr-2">{{ icons::icon("X") }}</button>
+      <button aria-label="{{ m.close }}" class="{{ ds::icon_button() }} -mt-1 -mr-2">{{ icons::icon("X") }}</button>
     </div>
     <div data-slot="dialog-body" class="{{ ds::dialog_body() }}">
       <div class="flex flex-col gap-5">
@@ -150,9 +139,9 @@ rounded-t-lg border-t border-main bg-card
         <section class="flex flex-col gap-1">
           <h3 class="text-sm leading-5 font-medium text-main">{{ m.help_reset_title }}</h3>
           <p class="type-body text-pretty text-secondary">{{ m.help_reset_body }}</p>
-          <div class="mt-1 flex items-start gap-1 rounded-md border border-v2-border bg-v2-surface-hover py-1 pr-1 pl-3">
+          <div class="mt-1 flex items-start gap-1 rounded-md bg-plane py-1 pr-1 pl-3">
             <code id="help-command" class="min-w-0 flex-1 py-1.5 type-mono break-words text-main select-all">{{ words(reset_command) }}</code>
-            <button type="button" id="help-copy" aria-label="{{ m.copy_command }}" data-msg-copied="{{ m.copied }}" class="{{ ds::button("ghost", "icon-sm") }}">
+            <button type="button" id="help-copy" aria-label="{{ m.copy_command }}" data-msg-copied="{{ m.copied }}" class="{{ ds::icon_button() }}">
               {{- icons::icon("Copy", "in-data-copied:hidden") }}{{ icons::icon("Check", "not-in-data-copied:hidden") -}}
             </button>
           </div>
@@ -161,7 +150,7 @@ rounded-t-lg border-t border-main bg-card
       </div>
     </div>
     <div data-slot="dialog-footer" class="{{ ds::dialog_footer() }}">
-      <button class="{{ ds::button("secondary", "default") }}">{{ m.close }}</button>
+      <button class="{{ ds::button("secondary") }}">{{ m.close }}</button>
     </div>
   </form>
 </dialog>
@@ -172,7 +161,7 @@ rounded-t-lg border-t border-main bg-card
 {%- if !apps.is_empty() %}
 <div data-slot="apps" class="flex flex-col gap-3">
   {%- for app in apps %}
-  <a href="{{ app.url }}" class="{{ ds::button("secondary", "lg") }} w-full"><span class="truncate">{{ (m.open_app)(app.name) }}</span>{{ icons::icon("ArrowUpRight") }}</a>
+  <a href="{{ app.url }}" class="{{ ds::button("secondary") }} w-full"><span class="truncate">{{ (m.open_app)(app.name) }}</span>{{ icons::icon("ArrowUpRight") }}</a>
   {%- endfor %}
 </div>
 {%- endif %}

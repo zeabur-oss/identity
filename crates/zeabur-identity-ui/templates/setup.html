@@ -4,14 +4,14 @@
 {%- import "ds.html" as ds -%}
 {%- import "totp.html" as totp -%}
 {%- macro tile(name) -%}
-<span class="flex size-9 shrink-0 items-center justify-center rounded-md border border-v2-border bg-v2-surface-hover text-secondary">{{ icons::icon(name, "size-4.5") }}</span>
+<span class="{{ ds::list_row_leading() }} text-secondary">{{ icons::icon(name) }}</span>
 {%- endmacro -%}
 {#- A way to sign in as a row to choose. -#}
 {%- macro option_class() -%}
-flex w-full items-center gap-3 px-4 py-3 text-left -outline-offset-2 hover:bg-v2-surface-hover
+group {{ ds::plain_row() }} w-full text-left
 {%- endmacro -%}
 {%- macro option(icon_name, title, hint) -%}
-{{ tile(icon_name) }}<span class="flex min-w-0 flex-1 flex-col"><span class="text-sm leading-5 font-medium break-words text-main">{{ title }}</span> <span class="type-body text-secondary">{{ hint }}</span></span>{{ icons::icon("CaretRight", "size-4 shrink-0 text-tertiary") }}
+<span class="{{ ds::list_row_main() }}">{{ tile(icon_name) }}<span class="{{ ds::list_row_text() }} flex flex-col"><span class="{{ ds::list_row_title() }} group-hover:underline">{{ title }}</span> <span class="{{ ds::list_row_description() }}">{{ hint }}</span></span></span>{{ icons::icon("CaretRight", "size-4 shrink-0 text-tertiary") }}
 {%- endmacro -%}
 {%- block title %}{{ m.setup_title }}{% endblock -%}
 {%- block head %}<script type="module" src="{{ crate::assets::url("setup.js") }}"></script>{% endblock -%}
@@ -27,15 +27,15 @@ flex w-full items-center gap-3 px-4 py-3 text-left -outline-offset-2 hover:bg-v2
 {%- block content %}
 {{ ui::status() }}
 <div id="unsupported" hidden>
-  {% call ui::alert(m.passkey_unsupported_title, "default", "Key", live = "") %}{{ m.passkey_unsupported_body }}{% endcall %}
+  {% call ui::alert(m.passkey_unsupported_title) %}{{ m.passkey_unsupported_body }}{% endcall %}
 </div>
-<noscript>{% call ui::alert(m.noscript_title, "default", "Key", live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
+<noscript>{% call ui::alert(m.noscript_title) %}{{ m.noscript_body }}{% endcall %}</noscript>
 <div id="new-link" hidden>{{ ui::new_link(m, setup_link_command) }}</div>
 <div id="done" hidden class="flex flex-col gap-5">
   {#- First, so the codes are saved before anyone leaves the page. -#}
   {% call totp::recovery(m) %}{% endcall %}
   {%- if let Some(client) = client %}
-  <a href="/login" class="{{ ds::button("default", "lg") }} w-full">{{ icons::icon("Fingerprint") }}<span class="truncate">{{ m.login_continue_to }} {{ client }}</span></a>
+  <a href="/login" class="{{ ds::button("default") }} w-full">{{ icons::icon("Fingerprint") }}<span class="truncate">{{ m.login_continue_to }} {{ client }}</span></a>
   {%- else if apps.is_empty() %}
   <p class="text-sm leading-5 text-pretty text-main">{{ m.setup_done_body }}</p>
   {%- else %}
@@ -62,16 +62,16 @@ flex w-full items-center gap-3 px-4 py-3 text-left -outline-offset-2 hover:bg-v2
       <p class="type-body text-pretty text-secondary">{{ m.setup_passkey_hint }}</p>
     </div>
   </div>
-  <button type="submit" class="{{ ds::button("default", "lg") }} w-full">{{ m.setup_create }}</button>
+  <button type="submit" class="{{ ds::button("default") }} w-full">{{ m.setup_create }}</button>
 </form>
 <div id="alternatives" class="flex flex-col gap-5">
   {{ ui::field_separator(m.upstream_or) }}
   {%- if providers.is_empty() %}
-  <button type="button" id="use-password" class="{{ ds::button("secondary", "lg") }} w-full">{{ icons::icon("Password") }}{{ m.setup_password_submit }}</button>
+  <button type="button" id="use-password" class="{{ ds::button("secondary") }} w-full">{{ icons::icon("Password") }}{{ m.setup_password_submit }}</button>
   {%- else %}
-  <div class="flex flex-col divide-y divide-v2-border overflow-hidden rounded-lg border border-v2-border">
+  <div class="flex flex-col divide-y divide-rule">
     <button type="button" id="use-password" class="{{ option_class() }}">{{ option("Password", m.password_title, m.setup_password_option) }}</button>
-    <div id="upstream" class="flex flex-col divide-y divide-v2-border">
+    <div id="upstream" class="flex flex-col divide-y divide-rule">
       {%- for p in providers %}
       <button type="button" data-provider="{{ p.id }}" class="{{ option_class() }}">{{ option(p.icon, p.label, m.setup_provider_option) }}</button>
       {%- endfor %}
@@ -94,7 +94,7 @@ flex w-full items-center gap-3 px-4 py-3 text-left -outline-offset-2 hover:bg-v2
     </div>
     {{ totp::enrol(m, m.setup_totp_code) }}
   </div>
-  <button type="submit" class="{{ ds::button("default", "lg") }} w-full">{{ m.setup_password_set }}</button>
-  <button type="button" id="other-ways" class="{{ ds::button("link", "default") }} min-h-6 self-center">{{ m.setup_other_ways }}</button>
+  <button type="submit" class="{{ ds::button("default") }} w-full">{{ m.setup_password_set }}</button>
+  <button type="button" id="other-ways" class="{{ ds::button("ghost") }} self-center">{{ m.setup_other_ways }}</button>
 </form>
 {%- endblock %}

@@ -11,24 +11,39 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_6rem_8rem_8rem_10rem] lg:gap-x-4
 {%- macro session_columns() -%}
 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
 {%- endmacro -%}
+{#- In a stacked row the single action spans the title and up to three labelled lines. -#}
+{%- macro single_action() -%}
+max-lg:col-start-2 max-lg:row-start-1 max-lg:row-span-4 max-lg:ms-2
+{%- endmacro -%}
 {#- A table cell; an unknown value leaves it empty. The label shows only below `lg`. -#}
 {%- macro cell(label, known) -%}
 {%- if known -%}
-<p class="flex type-body text-secondary lg:block lg:text-main"><span class="w-24 shrink-0 lg:sr-only">{{ label }} </span><span class="min-w-0 break-words">{{ caller() }}</span></p>
+<p class="flex type-body text-secondary max-lg:col-start-1 lg:block lg:text-main"><span class="w-24 max-w-1/2 shrink-0 lg:sr-only">{{ label }} </span><span class="min-w-0 break-words">{{ caller() }}</span></p>
 {%- else -%}
 <span class="hidden lg:block"></span>
 {%- endif -%}
 {%- endmacro -%}
-{#- One line of a list; the call body is its actions. -#}
-{%- macro row(icon_name, title, description) -%}
-<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-  {{ icons::icon(icon_name, "size-4.5 shrink-0 text-secondary") }}
-  <div class="flex min-w-0 flex-1 basis-32 flex-col">
-    <h3 class="text-sm leading-5 font-medium break-words text-main">{{ title }}</h3>
-    <p class="type-body text-secondary">{{ description|safe }}</p>
+{%- macro setting(icon_name, title, description) -%}
+<li class="{{ ds::card_row() }}">
+  <div class="flex min-w-0 flex-1 basis-40 items-start gap-3">
+    {{ icons::icon(icon_name, "mt-0.5 size-4 shrink-0 text-secondary") }}
+    <div class="min-w-0">
+      <h3 class="{{ ds::card_row_label() }}">{{ title }}</h3>
+      <p class="{{ ds::card_row_description() }}">{{ description|safe }}</p>
+    </div>
   </div>
-  <div class="flex gap-2">{{ caller() }}</div>
+  <div class="{{ ds::card_row_control() }} flex gap-2">{{ caller() }}</div>
+</li>
+{%- endmacro -%}
+{%- macro provider(icon_name, title, description) -%}
+<div class="{{ ds::list_row_main() }}">
+  <span class="{{ ds::list_row_leading() }} text-secondary">{{ icons::icon(icon_name) }}</span>
+  <div class="{{ ds::list_row_text() }}">
+    <h3 class="{{ ds::list_row_title() }}">{{ title }}</h3>
+    <p class="{{ ds::list_row_description() }}">{{ description|safe }}</p>
+  </div>
 </div>
+<div class="{{ ds::list_row_actions() }} empty:hidden">{{- caller() -}}</div>
 {%- endmacro -%}
 {#- What confirms a change to the authenticator: the current password and a code, or else a passkey. -#}
 {%- macro confirm_fields(m, prefix, username, passkey) -%}
@@ -48,12 +63,12 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
 {%- block head %}<script type="module" src="{{ crate::assets::url("account.js") }}"></script>{% endblock -%}
 {%- block body %}
 <div id="account" {% include "account-messages.html" %}>
-<header class="border-b border-v2-border bg-card">
-  <div class="mx-auto flex max-w-288 items-center justify-between gap-2 px-4 py-3 md:px-8">
+<header class="bg-card">
+  <div class="mx-auto flex max-w-288 items-center flex-wrap justify-between gap-2 px-4 py-3 md:px-8">
     {{ ui::brand() }}
     <div class="flex items-center gap-1 md:gap-2">
       {{ languages::menu(m, lang, langs) }}
-      <button type="button" id="sign-out" class="{{ ds::button("secondary", "sm") }}">{{ m.sign_out }}</button>
+      <button type="button" id="sign-out" class="{{ ds::button("secondary") }}">{{ m.sign_out }}</button>
     </div>
   </div>
 </header>
@@ -69,43 +84,49 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
       {%- endif %}</p>
   </div>
   {{ ui::status() }}
-  <noscript>{% call ui::alert(m.noscript_title, "default", "Key", live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
-  {% call totp::recovery(m, "rounded-xl border border-v2-border bg-card px-5 py-4") %}
-  <button type="button" id="recovery-saved" class="{{ ds::button("default", "default") }} mt-1 self-start">{{ m.recovery_saved }}</button>
+  <noscript>{% call ui::alert(m.noscript_title) %}{{ m.noscript_body }}{% endcall %}</noscript>
+  {% call totp::recovery(m, true) %}
+  <button type="button" id="recovery-saved" class="{{ ds::button("default") }} mt-1 self-start">{{ m.recovery_saved }}</button>
   {% endcall %}
 
   {%- if let Some(way) = view.second_way %}
-  <section aria-labelledby="second-way-title" class="flex flex-col items-start gap-x-4 gap-y-3 rounded-xl border border-v2-border bg-card px-5 py-4 md:flex-row md:items-center">
-    <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-      <h2 id="second-way-title" class="flex items-center gap-2.5 type-heading text-main"><span class="size-2 shrink-0 rounded-full bg-warn"></span>{{ way.title }}</h2>
-      <p class="type-body text-pretty break-words text-secondary">{{ way.body }}</p>
+  <section aria-labelledby="second-way-title" class="{{ ds::section() }}">
+    <div class="{{ ds::section_heading() }}">
+      <h2 id="second-way-title" class="{{ ds::section_title() }} flex items-center gap-2"><span class="{{ ds::warn_dot() }}"></span>{{ way.title }}</h2>
+      {%- if view.passkey_confirms %}
+      <div class="{{ ds::section_action() }}">
+        <button type="button" data-opens="add" class="{{ ds::button("default") }}">{{ m.add_passkey }}</button>
+      </div>
+      {%- endif %}
     </div>
-    {%- if view.passkey_confirms %}
-    <button type="button" data-opens="add" class="{{ ds::button("default", "default") }}">{{ m.add_passkey }}</button>
-    {%- endif %}
+    <div class="{{ ds::card() }}">
+      <p class="{{ ds::card_body() }} type-body text-pretty break-words text-secondary">{{ way.body }}</p>
+    </div>
   </section>
   {%- endif %}
 
-  <section id="passkeys" aria-labelledby="passkeys-title" class="{{ ui::group() }}">
-    {% call ui::group_header("passkeys-title", m.passkeys_title) %}
+  <section id="passkeys" aria-labelledby="passkeys-title" class="{{ ds::section() }}">
+    {% call ui::section_heading("passkeys-title", m.passkeys_title) %}
     {%- if view.passkey_confirms %}
-    <button type="button" id="add" data-opens="add" class="{{ ds::button("ghost", "xs") }} -mr-2.5">{{ icons::icon("Plus") }}{{ m.add }}</button>
+    <div class="{{ ds::section_action() }}">
+      <button type="button" id="add" data-opens="add" class="{{ ds::button("ghost") }}">{{ icons::icon("Plus") }}{{ m.add }}</button>
+    </div>
     {%- endif %}
     {% endcall %}
-    <div class="{{ ui::group_content() }}">
+    <div class="{{ ds::card() }}">
       {%- if view.passkeys.is_empty() %}
-      <p class="px-4 py-3 type-body text-secondary">{{ m.passkeys_none }}</p>
+      <p class="{{ ds::empty_line() }}">{{ m.passkeys_none }}</p>
       {%- else %}
-      <div aria-hidden="true" class="hidden {{ passkey_columns() }} border-b border-main px-4 py-2 text-xs text-secondary">
+      <div aria-hidden="true" class="hidden {{ passkey_columns() }} px-3 py-2 type-meta text-secondary sm:px-4">
         <span>{{ m.passkey_name }}</span><span>{{ m.passkey_sync }}</span><span>{{ m.passkey_added }}</span><span>{{ m.passkey_last_used }}</span>
       </div>
-      <ul aria-labelledby="passkeys-title" class="flex flex-col divide-y divide-main">
+      <ul aria-labelledby="passkeys-title">
         {%- for p in view.passkeys %}
-        <li data-passkey="{{ p.name }}" class="flex flex-col gap-1 px-4 py-3">
-          <div class="flex flex-col gap-1 {{ passkey_columns() }} lg:items-center">
-            <div class="flex min-w-0 items-center gap-2.5 pb-1 lg:pb-0">
-              {{ icons::icon("Fingerprint", "size-4.5 shrink-0 text-secondary") }}
-              <p class="min-w-0 text-sm leading-5 font-medium break-words text-main">
+        <li data-passkey="{{ p.name }}" class="{{ ds::list_row() }}">
+          <div class="grid w-full grid-cols-[minmax(0,1fr)_auto] gap-y-1 {{ passkey_columns() }} lg:items-center">
+            <div class="flex min-w-0 flex-wrap items-center gap-2.5 pb-1 max-lg:col-start-1 lg:pb-0">
+              {{ icons::icon("Fingerprint", "size-4 shrink-0 text-secondary") }}
+              <p class="{{ ds::list_row_title() }} min-w-0 break-words">
                 {%- if let Some(label) = p.label %}{{ label }}
                 {%- else if let Some(added) = p.added %}{{ (m.passkey_unnamed_dated)(&added.time())|safe }}
                 {%- else %}{{ m.passkey_unnamed }}{% endif -%}
@@ -117,10 +138,10 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
             {% call cell(m.passkey_sync, !p.storage.is_empty()) %}{{ p.storage }}{% endcall %}
             {% call cell(m.passkey_added, p.added.is_some()) %}{% if let Some(added) = p.added %}{{ added.time()|safe }}{% endif %}{% endcall %}
             {% call cell(m.passkey_last_used, p.last_used.is_some()) %}{% if let Some(used) = p.last_used %}{{ used.time()|safe }}{% endif %}{% endcall %}
-            <div class="flex gap-2 pt-1.5 lg:justify-end lg:pt-0">
-              <button type="button" data-opens="rename" class="{{ ds::button("secondary", "xs") }}">{{ m.rename }}</button>
+            <div class="{{ ds::list_row_actions() }} lg:justify-end{% if view.passkeys.len() > 1 %} max-lg:col-span-full max-lg:mt-1{% else %} {{ single_action() }}{% endif %}">
+              <button type="button" data-opens="rename" class="{{ ds::button("secondary") }}">{{ m.rename }}</button>
               {%- if view.passkeys.len() > 1 %}
-              <button type="button" data-opens="confirm" class="{{ ds::button("secondary-destructive", "xs") }}">{{ m.remove }}</button>
+              <button type="button" data-opens="confirm" class="{{ ds::button("secondary-destructive") }}">{{ m.remove }}</button>
               {%- endif %}
             </div>
           </div>
@@ -154,38 +175,30 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
   {%- if has_password || has_accounts %}
   <div class="grid items-start gap-6{% if has_password && has_accounts %} md:grid-cols-2{% endif %}">
     {%- if has_password %}
-    <section id="password" aria-labelledby="password-title" class="{{ ui::group() }}">
-      {% call ui::group_header("password-title", m.password_title) %}{% endcall %}
-      <div class="{{ ui::group_content() }}">
-        <ul class="flex flex-col divide-y divide-main">
+    <section id="password" aria-labelledby="password-title" class="{{ ds::section() }}">
+      {% call ui::section_heading("password-title", m.password_title) %}{% endcall %}
+      <div class="{{ ds::card() }}">
+        <ul>
           {%- if let Some(password) = view.password %}
-          <li class="px-4 py-3">
-            {% call row("Password", m.password_title, m.password_on) %}
-            <button type="button" data-opens="change" class="{{ ds::button("secondary", "xs") }}">{{ m.change }}</button>
-            <button type="button" data-opens="confirm" class="{{ ds::button("secondary-destructive", "xs") }}">{{ m.remove }}</button>
-            {% endcall %}
-          </li>
+          {% call setting("Password", m.password_title, m.password_on) %}
+            <button data-slot="button" type="button" data-opens="change" class="{{ ds::button("secondary") }}">{{ m.change }}</button>
+            <button data-slot="button" type="button" data-opens="confirm" class="{{ ds::button("secondary-destructive") }}">{{ m.remove }}</button>
+          {% endcall %}
           {%- if password.authenticator %}
-          <li class="px-4 py-3">
-            {% call row("DeviceMobileCamera", m.authenticator_title, m.authenticator_hint) %}
-            <button type="button" data-opens="authenticator" class="{{ ds::button("secondary", "xs") }}">{{ m.authenticator_replace }}</button>
-            {% endcall %}
-          </li>
-          <li class="px-4 py-3">
-            {% call row("ListNumbers", m.recovery_codes_title, m.recovery_codes_hint) %}
-            <button type="button" data-opens="recovery" class="{{ ds::button("secondary", "xs") }}">{{ m.recovery_regenerate }}</button>
-            {% endcall %}
-          </li>
+          {% call setting("DeviceMobileCamera", m.authenticator_title, m.authenticator_hint) %}
+            <button data-slot="button" type="button" data-opens="authenticator" class="{{ ds::button("secondary") }}">{{ m.authenticator_replace }}</button>
+          {% endcall %}
+          {% call setting("ListNumbers", m.recovery_codes_title, m.recovery_codes_hint) %}
+            <button data-slot="button" type="button" data-opens="recovery" class="{{ ds::button("secondary") }}">{{ m.recovery_regenerate }}</button>
+          {% endcall %}
           {%- endif %}
           {%- else %}
-          <li class="px-4 py-3">
-            {% call row("Password", m.password_title, m.password_off) %}
-            <button type="button" data-opens="add-password" class="{{ ds::button("secondary", "xs") }}">{{ m.add }}</button>
-            {% endcall %}
-          </li>
+          {% call setting("Password", m.password_title, m.password_off) %}
+            <button data-slot="button" type="button" data-opens="add-password" class="{{ ds::button("secondary") }}">{{ m.add }}</button>
+          {% endcall %}
           {%- endif %}
         </ul>
-        <div class="flex flex-col gap-1 border-main px-4 not-has-[>:not(:empty)]:sr-only has-[>:not(:empty)]:border-t has-[>:not(:empty)]:py-3">{{ ui::row_status() }}</div>
+        <div class="{{ ds::card_footer() }} not-has-[>:not(:empty)]:sr-only">{{ ui::row_status() }}</div>
       </div>
       {%- if let Some(password) = view.password %}
       {%- if password.authenticator %}
@@ -248,17 +261,19 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
     {%- endif %}
 
     {%- if has_accounts %}
-    <section aria-labelledby="linked-title" class="{{ ui::group() }}">
-      {% call ui::group_header("linked-title", m.linked_title) %}{% endcall %}
-      <ul class="{{ ui::group_content() }} flex flex-col divide-y divide-main">
+    <section aria-labelledby="linked-title" class="{{ ds::section() }}">
+      {% call ui::section_heading("linked-title", m.linked_title) %}{% endcall %}
+      <ul class="{{ ds::card() }}">
         {%- for l in view.linked %}
         {%- let linked = l.description(m) %}
-        <li data-linked="{{ l.name }}" class="flex flex-col gap-1 px-4 py-3">
-          {% call row(l.provider.icon, l.provider.label, linked) %}
-          {%- if view.passkey_confirms %}
-          <button type="button" data-opens="confirm" class="{{ ds::button("secondary-destructive", "xs") }}">{{ m.remove }}</button>
-          {%- endif %}
-          {% endcall %}
+        <li data-linked="{{ l.name }}" class="{{ ds::list_row() }}">
+          <div class="flex w-full items-center gap-3">
+            {% call provider(l.provider.icon, l.provider.label, linked) %}
+            {%- if view.passkey_confirms %}
+            <button type="button" data-opens="confirm" class="{{ ds::button("secondary-destructive") }}">{{ m.remove }}</button>
+            {%- endif %}
+            {% endcall %}
+          </div>
           {%- if view.passkey_confirms %}
           {% call ui::dialog("confirm", "unlink-title-" ~ l.name, &(m.unlink_title)(l.provider.label), m.remove, m.cancel, "destructive", "Fingerprint") %}
           <p data-slot="dialog-description" class="{{ ds::dialog_description() }} text-pretty">{{ m.unlink_body }}</p>
@@ -268,10 +283,10 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
         </li>
         {%- endfor %}
         {%- for p in view.unlinked %}
-        <li class="px-4 py-3">
-          {% call row(p.icon, p.label, m.not_linked) %}
+        <li class="{{ ds::list_row() }} max-sm:flex-nowrap">
+          {% call provider(p.icon, p.label, m.not_linked) %}
           {%- if view.passkey_confirms %}
-          <button type="button" data-link="{{ p.id }}" aria-label="{{ (m.link_with)(p.label) }}" class="{{ ds::button("secondary", "xs") }}">{{ m.link }}</button>
+          <button type="button" data-link="{{ p.id }}" aria-label="{{ (m.link_with)(p.label) }}" class="{{ ds::button("secondary") }}">{{ m.link }}</button>
           {%- endif %}
           {% endcall %}
         </li>
@@ -282,36 +297,40 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
   </div>
   {%- endif %}
 
-  <section aria-labelledby="sessions-title" class="{{ ui::group() }}">
-    {% call ui::group_header("sessions-title", m.sessions_title) %}
+  <section aria-labelledby="sessions-title" class="{{ ds::section() }}">
+    {% call ui::section_heading("sessions-title", m.sessions_title) %}
     {%- if view.has_other_sessions() %}
-    <button type="button" id="sign-out-others" class="{{ ds::button("ghost", "xs") }} -mr-2.5">{{ m.sign_out_others }}</button>
+    <div class="{{ ds::section_action() }}">
+      <button type="button" id="sign-out-others" class="{{ ds::button("ghost") }}">{{ m.sign_out_others }}</button>
+    </div>
     {%- endif %}
     {% endcall %}
-    <div class="{{ ui::group_content() }}">
-      <div aria-hidden="true" class="hidden {{ session_columns() }} border-b border-main px-4 py-2 text-xs text-secondary">
+    <div class="{{ ds::card() }}">
+      <div aria-hidden="true" class="hidden {{ session_columns() }} px-3 py-2 type-meta text-secondary sm:px-4">
         <span>{{ m.session_app }}</span><span>{{ m.session_method }}</span><span>{{ m.session_time }}</span>
       </div>
-      <ul aria-labelledby="sessions-title" class="flex flex-col divide-y divide-main">
+      <ul aria-labelledby="sessions-title">
         {%- for s in view.sessions %}
-        <li{% if !s.current %} data-session="{{ s.name }}"{% endif %} class="relative flex flex-col gap-1 px-4 py-3 {{ session_columns() }} lg:items-center">
-          <div class="flex min-w-0 items-center gap-2.5 pr-20 pb-1 lg:pr-0 lg:pb-0">
-            <p class="min-w-0 text-sm leading-5 font-medium break-words text-main">{{ s.title }}</p>
-            {%- if s.current %}
-            <span data-slot="badge" class="{{ ds::badge() }}">{{ m.session_this }}</span>
-            {%- endif %}
-          </div>
-          {% call cell(m.session_method, s.credential.is_some()) %}{{ s.credential.unwrap_or_default() }}{% endcall %}
-          {% call cell(m.session_time, true) %}{{ s.signed_in.time()|safe }}{% endcall %}
-          <div class="absolute top-3 right-4 flex lg:static lg:min-h-7 lg:justify-end">
-            {%- if !s.current %}
-            <button type="button" data-action="revoke" class="{{ ds::button("secondary", "xs") }}">{{ m.sign_out }}</button>
-            {%- endif %}
+        <li{% if !s.current %} data-session="{{ s.name }}"{% endif %} class="{{ ds::list_row() }}">
+          <div class="grid w-full grid-cols-[minmax(0,1fr)_auto] gap-y-1 {{ session_columns() }} lg:items-center">
+            <div class="flex min-w-0 flex-wrap items-center gap-2.5 pb-1 max-lg:col-start-1 lg:pb-0">
+              <p class="{{ ds::list_row_title() }} min-w-0 break-words">{{ s.title }}</p>
+              {%- if s.current %}
+              <span data-slot="badge" class="{{ ds::badge() }}">{{ m.session_this }}</span>
+              {%- endif %}
+            </div>
+            {% call cell(m.session_method, s.credential.is_some()) %}{{ s.credential.unwrap_or_default() }}{% endcall %}
+            {% call cell(m.session_time, true) %}{{ s.signed_in.time()|safe }}{% endcall %}
+            <div class="{{ ds::list_row_actions() }} {{ single_action() }} empty:hidden lg:justify-end">
+              {%- if !s.current %}
+              <button type="button" data-action="revoke" class="{{ ds::button("secondary") }}">{{ m.sign_out }}</button>
+              {%- endif -%}
+            </div>
           </div>
         </li>
         {%- endfor %}
       </ul>
-      <p class="border-t border-main px-4 py-3 type-body text-secondary">{{ m.sessions_note }}</p>
+      <p class="{{ ds::card_footer() }} type-body text-secondary">{{ m.sessions_note }}</p>
     </div>
   </section>
 </main>

@@ -17,24 +17,24 @@
 {%- block content %}
 {%- if client.is_none() %}
 {{ ui::app_links(apps, m) }}
-<a href="{{ zeabur_identity_core::protocol::ACCOUNT_PATH }}" class="{{ ds::button("secondary", "lg") }} w-full">{{ icons::icon("UserCircle") }}{{ m.manage_account }}</a>
+<a href="{{ zeabur_identity_core::protocol::ACCOUNT_PATH }}" class="{{ ds::button("secondary") }} w-full">{{ icons::icon("UserCircle") }}{{ m.manage_account }}</a>
 {%- else %}
 <div id="ended" hidden>{{ ui::app_links(apps, m) }}</div>
 <div id="request" class="flex flex-col gap-5">
   {{ ui::status() }}
-  <noscript>{% call ui::alert(m.noscript_title, "default", "Key", live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
+  <noscript>{% call ui::alert(m.noscript_title) %}{{ m.noscript_body }}{% endcall %}</noscript>
   <form id="sign-in" method="post" class="flex flex-col gap-5" novalidate
         data-msg-failed="{{ m.passkey_failed }}" data-msg-cancelled="{{ m.passkey_cancelled }}"
         data-msg-working="{{ m.working }}" data-msg-error="{{ m.generic_error }}"
         data-msg-password-missing="{{ m.password_missing }}"
         {%- if let Some(seconds) = expires_in %} data-expires-in="{{ seconds }}"{% endif %}>
     {{ password::steps(m, login_hint.unwrap_or_default()) }}
-    <button type="submit" class="{{ ds::button("default", "lg") }} w-full">{{ m.login_submit }}</button>
+    <button type="submit" class="{{ ds::button("default") }} w-full">{{ m.login_submit }}</button>
   </form>
   <div id="alternatives" class="flex flex-col gap-5">
     {{ ui::field_separator(m.upstream_or) }}
     <div class="flex flex-col gap-3">
-      <button type="button" id="passkey" class="{{ ds::button("secondary", "lg") }} w-full">{{ icons::icon("Fingerprint") }}{{ m.login_passkey }}</button>
+      <button type="button" id="passkey" class="{{ ds::button("secondary") }} w-full">{{ icons::icon("Fingerprint") }}{{ m.login_passkey }}</button>
       {{ upstream::buttons(providers, m) }}
     </div>
   </div>
