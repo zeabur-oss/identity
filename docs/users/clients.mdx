@@ -69,7 +69,7 @@ zeabur-identityctl client create kubectl --type public \
 
 <Callout type="warn">
 
-Applying the manifest from `client create` with an existing name updates that client. Include the full set of options every time. If you omit `--audience kubernetes`, new sign-ins no longer issue access tokens for Kubernetes. Existing sessions keep their original audience until they expire or are revoked.
+Applying the manifest from `client create` with an existing name updates that client. Include the full set of options every time. If you omit `--audience kubernetes`, the application can no longer get access tokens for Kubernetes, and existing sessions end at their next token refresh.
 
 </Callout>
 
@@ -163,6 +163,8 @@ Run the same `zeabur-identityctl client create` command again and apply the outp
 ## Modify or remove a client
 
 Edit the object with `kubectl -n zeabur-identity edit oauthclient grafana`, or run `zeabur-identityctl client create` with new options and apply the output. Running `client create` again for a confidential client also rotates its secret.
+
+If you remove the audience a user signed in for, their session with this client ends at the next token refresh and they need to sign in again. The same happens when you add the first audience to a client that had none. Access tokens issued before the change stay valid until they expire, after 10 minutes at most by default.
 
 List clients or remove the Grafana client:
 

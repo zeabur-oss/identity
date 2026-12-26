@@ -1328,50 +1328,54 @@ mod tests {
                 .unwrap()
         };
 
-        let authorize = "/authorize?client_id=kubectl&redirect_uri=http%3A%2F%2F127.0.0.1%3A8000%2F&response_type=code&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256";
-        let (status, headers, _) = call(
-            axum::http::Request::get(authorize)
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(status, 303);
-        let cookie = headers["set-cookie"].to_str().unwrap();
-        let flow = cookie
-            .strip_prefix(&format!("{FLOW_COOKIE}="))
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap();
         let passkey = stored_passkey(&env, b"cred").await;
-        let auth = Authentication {
-            user: "alice".into(),
-            subject: alice_uid,
-            auth_time: zeabur_identity_core::clock::Clock::now(&SystemClock),
-            amr: vec!["hwk".into()],
-            credential_version: Some(credential_version(&env, &passkey).await),
-            credential: Some(passkey),
-            user_verified: false,
-            device_bound: false,
-        };
-        let location = complete_authorization(&server, flow, auth).unwrap();
-        let code = form_urlencoded::parse(location.split_once('?').unwrap().1.as_bytes())
-            .find(|(k, _)| k == "code")
-            .unwrap()
-            .1
-            .into_owned();
-
+        let passkey_version = credential_version(&env, &passkey).await;
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-        let (status, _, body) = call(form(&[
-            ("grant_type", "authorization_code"),
-            ("code", &code),
-            ("code_verifier", verifier),
-            ("client_id", "kubectl"),
-        ]))
-        .await;
-        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-        let tokens: TokenReply = serde_json::from_slice(&body).unwrap();
-        let first = tokens.refresh_token.unwrap();
+        // Signs alice in to `kubectl` and returns the refresh token.
+        let sign_in = async || {
+            let authorize = "/authorize?client_id=kubectl&redirect_uri=http%3A%2F%2F127.0.0.1%3A8000%2F&response_type=code&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256";
+            let (status, headers, _) = call(
+                axum::http::Request::get(authorize)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, 303);
+            let cookie = headers["set-cookie"].to_str().unwrap();
+            let flow = cookie
+                .strip_prefix(&format!("{FLOW_COOKIE}="))
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap();
+            let auth = Authentication {
+                user: "alice".into(),
+                subject: alice_uid.clone(),
+                auth_time: zeabur_identity_core::clock::Clock::now(&SystemClock),
+                amr: vec!["hwk".into()],
+                credential_version: Some(passkey_version.clone()),
+                credential: Some(passkey.clone()),
+                user_verified: false,
+                device_bound: false,
+            };
+            let location = complete_authorization(&server, flow, auth).unwrap();
+            let code = form_urlencoded::parse(location.split_once('?').unwrap().1.as_bytes())
+                .find(|(k, _)| k == "code")
+                .unwrap()
+                .1
+                .into_owned();
+            let (status, _, body) = call(form(&[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("code_verifier", verifier),
+                ("client_id", "kubectl"),
+            ]))
+            .await;
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let tokens: TokenReply = serde_json::from_slice(&body).unwrap();
+            tokens.refresh_token.unwrap()
+        };
+        let first = sign_in().await;
         let grant_name = first.split('.').next().unwrap().to_owned();
         let stored = env.admin_api::<Grant>().get(&grant_name).await.unwrap();
         assert!(
@@ -1419,6 +1423,62 @@ mod tests {
         ]))
         .await;
         assert_eq!(status, 400);
+
+        // A session ends at the next refresh once the client no longer has its audience, whether
+        // `zeabur-identityctl client create` replaced the client or a patch changed the object.
+        let clients = env.admin_api::<OAuthClient>();
+        let apply_kubectl_client = |audiences: Vec<String>| {
+            let registration = zeabur_identity_api::registration::register(
+                zeabur_identity_api::registration::NewClient {
+                    grant_types: zeabur_identity_api::client::GrantType::DEFAULT.to_vec(),
+                    client_id: "kubectl".into(),
+                    kind: ClientType::Public,
+                    display_name: None,
+                    redirect_uris: vec!["http://127.0.0.1:8000/".into()],
+                    audiences,
+                    id_token_signing_alg: None,
+                    home_url: None,
+                },
+                &env.namespace,
+            )
+            .unwrap();
+            let manifest = serde_json::to_string(&registration.manifest).unwrap();
+            let (ok, stderr) = kubectl(&["apply", "-f", "-"], &manifest);
+            assert!(ok, "{stderr}");
+        };
+        for replaced in [true, false] {
+            apply_kubectl_client(vec!["kubernetes".into()]);
+            let token = sign_in().await;
+            if replaced {
+                apply_kubectl_client(vec![]);
+            } else {
+                clients
+                    .patch(
+                        "kubectl",
+                        &PatchParams::default(),
+                        &Patch::Merge(json!({ "spec": { "audiences": [] } })),
+                    )
+                    .await
+                    .unwrap();
+            }
+            let (status, _, body) = call(form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &token),
+                ("client_id", "kubectl"),
+            ]))
+            .await;
+            assert_eq!(status, 400, "replaced: {replaced}");
+            let refused: TokenReply = serde_json::from_slice(&body).unwrap();
+            assert_eq!(refused.error.as_deref(), Some("invalid_grant"));
+            let (name, _) = token.split_once('.').unwrap();
+            assert!(
+                env.admin_api::<Grant>()
+                    .get_opt(name)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
 
         // It authenticates with the printed secret; a wrong secret is `invalid_client`.
         let secret = registration.secret.unwrap();
