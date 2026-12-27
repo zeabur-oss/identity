@@ -5,11 +5,11 @@
 
 use std::time::Duration;
 
-use axum::Router;
 use axum::extract::{Path, RawQuery};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post, put};
+use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 use zeabur_identity_ui::pages::{
@@ -567,10 +567,7 @@ struct Totp {
 
 /// The username `held` shows the held-back answer, `admin` asks for a code (`000000` is wrong);
 /// any other, a wrong password.
-async fn login_password(h: HeaderMap, body: String) -> Response {
-    let Ok(sign_in) = serde_json::from_str::<SignIn>(&body) else {
-        return problem(&h, "password-failed");
-    };
+async fn login_password(h: HeaderMap, Json(sign_in): Json<SignIn>) -> Response {
     match (sign_in.username.as_str(), sign_in.code) {
         ("held", _) => problem(&h, "password-held"),
         ("admin", None) => problem(&h, "code-needed"),
@@ -580,10 +577,7 @@ async fn login_password(h: HeaderMap, body: String) -> Response {
 }
 
 /// The setup token `admin` asks for an authenticator; any other, nothing more.
-async fn setup_password_options(h: HeaderMap, body: String) -> Response {
-    let Ok(options) = serde_json::from_str::<SetupOptions>(&body) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
+async fn setup_password_options(h: HeaderMap, Json(options): Json<SetupOptions>) -> Response {
     if options.token == "used" {
         return problem(&h, "setup-invalid");
     }
@@ -633,10 +627,7 @@ const RECOVERY_CODES: [&str; 10] = [
     "d2kb-x8re-h6sq",
 ];
 
-async fn account_change(method: Method, h: HeaderMap, body: String) -> Response {
-    let Ok(change) = serde_json::from_str::<Change>(&body) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
+async fn account_change(method: Method, h: HeaderMap, Json(change): Json<Change>) -> Response {
     match change.current.as_deref() {
         Some("wrong") => return problem(&h, "current-password-wrong"),
         Some("held") => return problem(&h, "held-here"),
@@ -684,10 +675,7 @@ fn qr(text: &str) -> (usize, String) {
 
 /// A password with the word `common` in it is refused as common, the code `000000` is wrong; any
 /// other is set, with recovery codes when a code came with it.
-async fn setup_password(h: HeaderMap, body: String) -> Response {
-    let Ok(setup) = serde_json::from_str::<Setup>(&body) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
+async fn setup_password(h: HeaderMap, Json(setup): Json<Setup>) -> Response {
     if setup.password.contains("common") {
         return problem(&h, "password-weak");
     }
