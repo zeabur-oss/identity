@@ -148,6 +148,7 @@ fn status(grant: &Grant) -> GrantStatus {
         rotation: i64::try_from(grant.rotation).unwrap_or(i64::MAX),
         current_hash: grant.current_hash.clone(),
         idle_expires_at: secs(grant.idle_expires_at),
+        last_refreshed_at: grant.last_refreshed_at.map(secs),
         reauth: grant.reauth.as_ref().map(|reauth| GrantReauth {
             auth_time: secs(reauth.at),
             credential: reauth.credential.clone(),
@@ -184,6 +185,7 @@ fn from_object(object: &GrantObject) -> Grant {
             spec: new,
             rotation: 0,
             idle_expires_at: time(spec.initial_idle_expires_at),
+            last_refreshed_at: None,
             reauth: None,
         },
         Some(status) => Grant {
@@ -191,6 +193,7 @@ fn from_object(object: &GrantObject) -> Grant {
             rotation: u64::try_from(status.rotation).unwrap_or(0),
             current_hash: status.current_hash.clone(),
             idle_expires_at: time(status.idle_expires_at),
+            last_refreshed_at: status.last_refreshed_at.map(time),
             reauth: status.reauth.as_ref().map(|reauth| Verification {
                 at: time(reauth.auth_time),
                 credential: reauth.credential.clone(),
@@ -257,7 +260,7 @@ impl GrantStore for KubeGrantStore {
                     Classification::Unknown => return Ok(Some(Rotation::Invalid)),
                     Classification::Current => {}
                 }
-                let after = rotated(&current, next, idle_expires_at);
+                let after = rotated(&current, next, now, idle_expires_at);
                 object.status = Some(status(&after));
                 match replace_status_if_unchanged(&store.api, &object)
                     .await

@@ -21,6 +21,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use k8s_openapi::api::core::v1::Secret;
 use kube::Api;
+use rustls::client::verify_server_name;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::server::ParsedCertificate;
 use tokio::sync::watch;
 use zeabur_identity_core::config::BaseUrl;
 use zeabur_identity_k8s::internal_tls;
@@ -63,55 +66,90 @@ pub async fn run(
     server.await;
 }
 
+/// Whether the certificate is valid for the host of `url`.
+fn covers(leaf: &CertificateDer<'_>, url: &BaseUrl) -> bool {
+    let Ok(uri) = url.as_str().parse::<axum::http::Uri>() else {
+        return false;
+    };
+    let Some(host) = uri.host() else {
+        return false;
+    };
+    let Ok(name) = ServerName::try_from(host.trim_matches(['[', ']'])) else {
+        return false;
+    };
+    ParsedCertificate::try_from(leaf).is_ok_and(|cert| verify_server_name(&cert, &name).is_ok())
+}
+
 async fn reload(
     resolver: Arc<Resolver>,
     config: InternalConfig,
     secrets: Api<Secret>,
     metadata_tx: watch::Sender<Bytes>,
 ) -> ! {
-    let mut reported_missing = false;
+    let mut serving = false;
+    let mut failure = None;
     let mut interval = tokio::time::interval(RELOAD_INTERVAL);
     loop {
         interval.tick().await;
-        let material = match secrets.get_opt(internal_tls::SECRET).await {
-            Ok(Some(secret)) => match internal_tls::parse(&secret) {
-                Ok(material) => material,
-                Err(error) => {
-                    tracing::error!(
-                        reason = "invalid_certificate",
-                        %error,
-                        "internal listener: unusable certificate"
-                    );
-                    continue;
-                }
-            },
+        let mut report = |reason| failure.replace(reason) != Some(reason);
+        let action = if serving {
+            "keeping the last working certificate and key"
+        } else {
+            "waiting for a usable certificate and key"
+        };
+        let secret = match secrets.get_opt(internal_tls::SECRET).await {
+            Ok(Some(secret)) => secret,
             Ok(None) => {
-                if !reported_missing {
+                if report("certificate_unavailable") {
                     tracing::info!(
                         reason = "certificate_unavailable",
-                        "internal listener waits for its certificate; run `zeabur-identityctl kube-config`"
+                        "internal listener: {action}. Run `zeabur-identityctl kube-config`"
                     );
-                    reported_missing = true;
                 }
                 continue;
             }
             Err(error) => {
-                tracing::warn!(
-                    reason = "certificate_read_failed",
-                    %error,
-                    "internal listener: reading the certificate failed"
-                );
+                if report("certificate_read_failed") {
+                    tracing::warn!(
+                        reason = "certificate_read_failed", %error,
+                        "internal listener: reading the certificate failed, {action}"
+                    );
+                }
                 continue;
             }
         };
-        let Some(url) = config.url.clone().or_else(|| material.url.clone()) else {
-            tracing::error!(
-                reason = "certificate_url_missing",
-                "internal listener: the certificate Secret does not say where kube-apiserver reaches it"
-            );
+        let material = match internal_tls::parse(&secret) {
+            Ok(material) => material,
+            Err(error) => {
+                if report("invalid_certificate") {
+                    tracing::warn!(reason = "invalid_certificate", %error,
+                        "internal listener: unusable certificate or key, {action}");
+                }
+                continue;
+            }
+        };
+        let Some(url) = config.url.as_ref().or(material.url.as_ref()) else {
+            if report("certificate_url_missing") {
+                tracing::warn!(
+                    reason = "certificate_url_missing",
+                    "internal listener: missing discovery URL, {action}"
+                );
+            }
             continue;
         };
-        let document = ProviderMetadata::new(&config.issuer, &url).to_bytes();
+        let Some(leaf) = material.key.cert.first() else {
+            continue;
+        };
+        if !covers(leaf, url) {
+            if report("certificate_host_mismatch") {
+                tracing::warn!(reason = "certificate_host_mismatch", %url,
+                    "internal listener: certificate does not cover the discovery host, {action}");
+            }
+            continue;
+        }
+        failure = None;
+        serving = true;
+        let document = ProviderMetadata::new(&config.issuer, url).to_bytes();
         // Publish metadata before enabling the first successful TLS handshake.
         metadata_tx.send_if_modified(|current| {
             let changed = *current != document;
@@ -120,7 +158,7 @@ async fn reload(
             }
             changed
         });
-        resolver.set(Arc::clone(&material.key));
+        resolver.set(material.key);
     }
 }
 
@@ -152,7 +190,6 @@ mod tests {
 
     use k8s_openapi::ByteString;
     use rustls::pki_types::pem::PemObject as _;
-    use rustls::pki_types::{CertificateDer, ServerName};
     use rustls::{ClientConfig, RootCertStore};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::{TcpListener, TcpStream};
@@ -164,14 +201,26 @@ mod tests {
 
     use super::*;
 
+    #[derive(Debug)]
+    struct FixedTime;
+
+    impl rustls::time_provider::TimeProvider for FixedTime {
+        fn current_time(&self) -> Option<rustls::pki_types::UnixTime> {
+            Some(rustls::pki_types::UnixTime::since_unix_epoch(
+                Duration::from_hours(500_000),
+            ))
+        }
+    }
+
     fn client(ca_pem: &str) -> TlsConnector {
         let mut roots = RootCertStore::empty();
         for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
             roots.add(cert.unwrap()).unwrap();
         }
-        let config = ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
+        let config = ClientConfig::builder_with_details(
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+            Arc::new(FixedTime),
+        )
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_root_certificates(roots)
@@ -183,55 +232,165 @@ mod tests {
         certified_key(issued.cert_pem.as_bytes(), issued.key_pem.as_bytes()).unwrap()
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn reload_keeps_the_working_certificate_when_the_key_does_not_match() {
-        let ca = Ca::new().unwrap();
-        let first = ca.issue(&["localhost"]).unwrap();
-        let renewed = ca.issue(&["localhost"]).unwrap();
-        let resolver = Arc::new(Resolver::default());
-        let original = load(&first);
-        resolver.set(Arc::clone(&original));
-
-        let secret = Secret {
-            data: Some(
-                [
-                    ("tls.crt".into(), ByteString(renewed.cert_pem.into_bytes())),
-                    ("tls.key".into(), ByteString(first.key_pem.into_bytes())),
-                ]
-                .into(),
-            ),
-            ..Secret::default()
-        };
-        let (read, mut reads) = tokio::sync::mpsc::unbounded_channel();
-        let api = axum::Router::new().fallback(move || {
-            read.send(()).unwrap();
-            std::future::ready(axum::Json(secret.clone()))
-        });
-        let secrets = Api::default_namespaced(kube::Client::new(api, "identity"));
-        let config = InternalConfig {
-            issuer: BaseUrl::parse("issuer", "https://login.example.com").unwrap(),
-            url: Some(internal_url(Ipv4Addr::LOCALHOST.into()).unwrap()),
-            max_age: Duration::from_mins(5),
-        };
-        let (metadata, _) = watch::channel(Bytes::new());
-        // The second read starts only after the first reload has finished.
-        tokio::select! {
-            _ = reload(Arc::clone(&resolver), config, secrets, metadata) => unreachable!(),
-            () = async {
-                reads.recv().await.unwrap();
-                reads.recv().await.unwrap();
-            } => {}
+    fn secret(cert: &str, key: Option<&str>) -> Secret {
+        let mut data = std::collections::BTreeMap::new();
+        data.insert("tls.crt".into(), ByteString(cert.as_bytes().to_vec()));
+        if let Some(key) = key {
+            data.insert("tls.key".into(), ByteString(key.as_bytes().to_vec()));
         }
+        Secret {
+            data: Some(data),
+            ..Secret::default()
+        }
+    }
 
-        let acceptor = tokio_rustls::TlsAcceptor::from(server_config(resolver).unwrap());
+    async fn expect_certificate(resolver: &Arc<Resolver>, ca: &Ca, issued: &Issued) {
+        let acceptor =
+            tokio_rustls::TlsAcceptor::from(server_config(Arc::clone(resolver)).unwrap());
         let connector = client(ca.pem());
         let (server, peer) = tokio::io::duplex(8192);
         let (_, tls) = tokio::try_join!(
             acceptor.accept(server),
-            connector.connect(ServerName::try_from("localhost").unwrap(), peer)
+            connector.connect(ServerName::try_from("discovery.example.com").unwrap(), peer)
         )
         .unwrap();
-        assert_eq!(tls.get_ref().1.peer_certificates().unwrap(), original.cert);
+        assert_eq!(
+            tls.get_ref().1.peer_certificates().unwrap(),
+            load(issued).cert
+        );
+    }
+
+    async fn check_reload(ca: &Ca, bad: Secret, reason: &str) {
+        use tracing::instrument::WithSubscriber as _;
+        use zeabur_identity_test_support::logging::Capture;
+
+        let first = ca.issue(&["discovery.example.com"]).unwrap();
+        let renewed = ca.issue(&["discovery.example.com"]).unwrap();
+        let resolver = Arc::new(Resolver::default());
+        let (read, mut reads) = tokio::sync::mpsc::channel(1);
+        let api = axum::Router::new().fallback(move || {
+            let read = read.clone();
+            async move {
+                let (tx, rx) = tokio::sync::oneshot::channel::<Secret>();
+                read.send(tx).await.unwrap();
+                axum::Json(rx.await.unwrap())
+            }
+        });
+        let secrets = Api::default_namespaced(kube::Client::new(api, "identity"));
+        let config = InternalConfig {
+            issuer: BaseUrl::parse("issuer", "https://login.example.com").unwrap(),
+            url: Some(BaseUrl::parse("internal", "https://discovery.example.com:8443").unwrap()),
+            max_age: Duration::from_mins(5),
+        };
+        let (metadata, document) = watch::channel(Bytes::new());
+        let capture = Capture::new();
+        let scenario = async {
+            reads
+                .recv()
+                .await
+                .unwrap()
+                .send(secret(&first.cert_pem, Some(&first.key_pem)))
+                .unwrap();
+            let next = reads.recv().await.unwrap();
+            let original = document.borrow().clone();
+            assert!(!original.is_empty());
+            next.send(bad.clone()).unwrap();
+            reads.recv().await.unwrap().send(bad).unwrap();
+            let next = reads.recv().await.unwrap();
+            expect_certificate(&resolver, ca, &first).await;
+            assert_eq!(*document.borrow(), original);
+            next.send(secret(&renewed.cert_pem, Some(&renewed.key_pem)))
+                .unwrap();
+            reads
+                .recv()
+                .await
+                .unwrap()
+                .send(secret(&renewed.cert_pem, Some(&renewed.key_pem)))
+                .unwrap();
+            let _pending = reads.recv().await.unwrap();
+            expect_certificate(&resolver, ca, &renewed).await;
+            let records = capture.records();
+            let warnings: Vec<_> = records
+                .iter()
+                .filter(|r| r.field("reason") == Some(reason))
+                .collect();
+            let [warning] = warnings.as_slice() else {
+                panic!("unexpected warnings: {warnings:?}")
+            };
+            assert!(warning.field("message").unwrap().contains("keeping"));
+            if reason == "certificate_host_mismatch" {
+                assert_eq!(
+                    warning.field("url"),
+                    Some("https://discovery.example.com:8443")
+                );
+            }
+        };
+        tokio::select! {
+            _ = reload(Arc::clone(&resolver), config, secrets, metadata).with_subscriber(capture.dispatch()) => unreachable!(),
+            result = tokio::time::timeout(Duration::from_mins(8), scenario) => result.unwrap(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reload_keeps_the_working_certificate_when_the_key_does_not_match() {
+        let ca = Ca::new().unwrap();
+        let first = ca.issue(&["discovery.example.com"]).unwrap();
+        let second = ca.issue(&["discovery.example.com"]).unwrap();
+        check_reload(
+            &ca,
+            secret(&first.cert_pem, Some(&second.key_pem)),
+            "invalid_certificate",
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_incomplete_or_broken_renewal_keeps_the_working_pair() {
+        let ca = Ca::new().unwrap();
+        let pair = ca.issue(&["discovery.example.com"]).unwrap();
+        check_reload(&ca, secret(&pair.cert_pem, None), "invalid_certificate").await;
+        let mut key_only = secret(&pair.cert_pem, Some(&pair.key_pem));
+        key_only.data.as_mut().unwrap().remove("tls.crt").unwrap();
+        check_reload(&ca, key_only, "invalid_certificate").await;
+        check_reload(
+            &ca,
+            secret("broken", Some(&pair.key_pem)),
+            "invalid_certificate",
+        )
+        .await;
+    }
+
+    #[test]
+    fn certificate_names_include_service_ips_and_omit_ports() {
+        let pair = Ca::new()
+            .unwrap()
+            .issue(&["127.0.0.1", "fd00::53", "login.example.com"])
+            .unwrap();
+        let key = load(&pair);
+        let leaf = key.cert.first().unwrap();
+        for url in [
+            "https://127.0.0.1",
+            "https://[fd00::53]:8443",
+            "https://login.example.com:8443",
+        ] {
+            assert!(covers(leaf, &BaseUrl::parse("url", url).unwrap()));
+        }
+        assert!(!covers(
+            leaf,
+            &BaseUrl::parse("url", "https://[fd00::54]").unwrap()
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn renewal_checks_the_configured_discovery_host() {
+        let ca = Ca::new().unwrap();
+        let pair = ca.issue(&["login.example.com"]).unwrap();
+        check_reload(
+            &ca,
+            secret(&pair.cert_pem, Some(&pair.key_pem)),
+            "certificate_host_mismatch",
+        )
+        .await;
     }
 
     /// Before a certificate is loaded, TLS is refused. Loading one enables discovery on the same
