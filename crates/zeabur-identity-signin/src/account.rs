@@ -50,12 +50,12 @@ use zeabur_identity_oauth::authorize::Authentication;
 use zeabur_identity_oauth::standing::{self, Failure, SignIn as Recorded};
 use zeabur_identity_store::{
     AccountEvent, Classification, CreateCredential, CreateGrant, CredentialStore, Directory, Grant,
-    GrantStore, LinkedSummary, NewGrant, PasskeySummary, Removal, Rename, Unlink, User,
-    Verification, classify,
+    GrantStore, LinkedSummary, NewGrant, PasskeySummary, Removal, Rename, StoredPassword, Unlink,
+    User, Verification, classify,
 };
 use zeabur_identity_ui::pages::{
     AccountView, ErrorReason, LinkedRow, PasskeyRow, PasswordView, ProviderButton, SessionRow,
-    Storage, account_page, error_page, page_lang,
+    Storage, WorkingMethod, account_page, error_page, page_lang,
 };
 
 use crate::audit::Record;
@@ -574,20 +574,40 @@ const fn password_allowed(account: &Account, settings: Settings) -> bool {
     allows(account.user.account_type, settings, method).is_ok()
 }
 
-fn password_only_way(
+fn working_methods<'a>(
     account: &Account,
-    passkeys: &[PasskeyRow<'_>],
-    linked: &[LinkedSummary],
+    passkeys: &[(&'a PasskeySummary, Option<BackupFlags>)],
+    linked: &'a [LinkedSummary],
+    password: Option<&StoredPassword>,
     providers: &[Descriptor],
-) -> bool {
-    let allowed = |method| allows(account.user.account_type, account.settings, method).is_ok();
-    !passkeys.iter().any(|p| {
-        allowed(Method::Passkey {
-            device_bound: p.storage == Storage::OneDevice,
+) -> Vec<WorkingMethod<'a>> {
+    let allowed = |method| standing::check_method(&account.user, account.settings, method).is_ok();
+    let mut working = Vec::new();
+    for (passkey, flags) in passkeys {
+        if let Some(flags) = flags
+            && allowed(Method::Passkey {
+                device_bound: !flags.eligible,
+            })
+        {
+            working.push(WorkingMethod::Passkey(&passkey.name));
+        }
+    }
+    for link in linked {
+        if providers
+            .iter()
+            .any(|p| p.issuer == link.issuer && allowed(p.method))
+        {
+            working.push(WorkingMethod::Linked(&link.name));
+        }
+    }
+    if let Some(password) = password
+        && allowed(Method::Password {
+            second_factor: password.totp.is_some(),
         })
-    }) && !providers
-        .iter()
-        .any(|p| allowed(p.method) && linked.iter().any(|link| link.issuer == p.issuer))
+    {
+        working.push(WorkingMethod::Password);
+    }
+    working
 }
 
 async fn page<B: Backend>(
@@ -632,9 +652,10 @@ async fn page<B: Backend>(
                     .find(|p| p.name == name)
                     .and_then(|p| p.label.as_deref())
             };
-            let rows: Vec<PasskeyRow<'_>> = passkeys
+            let keys: Vec<_> = passkeys.iter().map(|p| (p, passkey_flags(p))).collect();
+            let rows: Vec<PasskeyRow<'_>> = keys
                 .iter()
-                .map(|p| passkey_row(p, this_device.as_deref()))
+                .map(|&(p, flags)| passkey_row(p, flags, this_device.as_deref()))
                 .collect();
             let session_rows: Vec<SessionRow<'_>> = sessions
                 .iter()
@@ -650,6 +671,8 @@ async fn page<B: Backend>(
                 })
                 .collect();
             let descriptors = service.providers.descriptors();
+            let password = password.as_ref();
+            let working = working_methods(&account, &keys, &linked, password, &descriptors);
             let shown: Vec<_> = linked
                 .iter()
                 .map(|account| shown_provider(account, &descriptors))
@@ -668,14 +691,14 @@ async fn page<B: Backend>(
                 lang,
                 Some(AccountView {
                     username: &account.user.username,
+                    working_methods: &working,
                     passkeys: &rows,
                     linked: &linked_rows,
                     providers: &providers,
                     providers_held_back: providers.len() < unlinked.len(),
-                    password: password.as_ref().map(|p| PasswordView {
+                    password: password.map(|p| PasswordView {
                         authenticator: p.totp.is_some(),
                         ends_session: account.proved_with(&p.name),
-                        only_way: password_only_way(&account, &rows, &linked, &descriptors),
                     }),
                     password_addable: password.is_none() && password_allowed(&account, settings),
                     passkey_confirms: !passkeys.is_empty() || is_fresh(&account.session, now),
@@ -687,19 +710,22 @@ async fn page<B: Backend>(
     }
 }
 
-fn passkey_row<'a>(passkey: &'a PasskeySummary, this_device: Option<&str>) -> PasskeyRow<'a> {
-    let flags = serde_json::from_str::<Passkey>(&passkey.record).map(|p| backup_flags(&p));
+fn passkey_flags(passkey: &PasskeySummary) -> Option<BackupFlags> {
+    let key = serde_json::from_str::<Passkey>(&passkey.record).ok()?;
+    Some(backup_flags(&key))
+}
+
+fn passkey_row<'a>(
+    passkey: &'a PasskeySummary,
+    flags: Option<BackupFlags>,
+    this_device: Option<&str>,
+) -> PasskeyRow<'a> {
     let storage = match flags {
-        Ok(BackupFlags { state: true, .. }) => Storage::Synced,
-        Ok(BackupFlags {
-            eligible: false,
-            state: false,
+        Some(BackupFlags { state: true, .. }) => Storage::Synced,
+        Some(BackupFlags {
+            eligible: false, ..
         }) => Storage::OneDevice,
-        Ok(BackupFlags {
-            eligible: true,
-            state: false,
-        })
-        | Err(_) => Storage::Unknown,
+        Some(BackupFlags { eligible: true, .. }) | None => Storage::Unknown,
     };
     PasskeyRow {
         name: &passkey.name,

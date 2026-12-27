@@ -381,19 +381,9 @@ pub struct PasswordView {
     pub authenticator: bool,
     /// Removing the password signs this session out too.
     pub ends_session: bool,
-    /// No other sign-in method works for this user.
-    pub only_way: bool,
 }
 
 impl PasswordView {
-    const fn description(self, m: &Messages) -> &'static str {
-        if self.only_way {
-            m.password_only_way
-        } else {
-            m.password_on
-        }
-    }
-
     const fn removal(self, m: &Messages, has_passkey: bool) -> &'static str {
         if !self.ends_session {
             m.password_remove_body
@@ -420,11 +410,24 @@ pub struct SessionRow<'a> {
     pub current: bool,
 }
 
+/// A way the user can still sign in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkingMethod<'a> {
+    /// A passkey, by credential name.
+    Passkey(&'a str),
+    /// A linked account, by credential name.
+    Linked(&'a str),
+    /// The password, with its authenticator if enrolled.
+    Password,
+}
+
 /// The signed-in user's account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccountView<'a> {
     /// The username.
     pub username: &'a str,
+    /// The methods that work under the current settings.
+    pub working_methods: &'a [WorkingMethod<'a>],
     /// The user's passkeys.
     pub passkeys: &'a [PasskeyRow<'a>],
     /// The user's linked upstream accounts.
@@ -533,6 +536,8 @@ struct AccountItems<'a> {
     unlinked: &'a [ProviderButton<'a>],
     providers_held_back: bool,
     password: Option<PasswordView>,
+    /// The user can still sign in without the password.
+    password_removable: bool,
     password_addable: bool,
     passkey_confirms: bool,
     /// For a user with one way to sign in, of the passkeys, the password and the linked accounts.
@@ -544,6 +549,14 @@ struct AccountItems<'a> {
 impl AccountItems<'_> {
     fn has_other_sessions(&self) -> bool {
         self.sessions.iter().any(|s| !s.current)
+    }
+
+    const fn password_state(&self, m: &Messages) -> &'static str {
+        if self.password_removable {
+            m.password_on
+        } else {
+            m.password_only_way
+        }
     }
 }
 
@@ -581,13 +594,17 @@ fn label<'a>(passkey: &PasskeyRow<'a>) -> Option<&'a str> {
 }
 
 fn second_way(view: &AccountView<'_>, m: &'static Messages) -> Option<SecondWay> {
-    let ways = view.passkeys.len() + view.linked.len() + usize::from(view.password.is_some());
-    (ways == 1).then(|| SecondWay {
+    let body = match view.working_methods {
+        [WorkingMethod::Passkey(name)] => {
+            let passkey = view.passkeys.iter().find(|p| p.name == *name)?;
+            (m.only_passkey_body)(label(passkey))
+        }
+        [WorkingMethod::Linked(_) | WorkingMethod::Password] => m.only_way_body.to_owned(),
+        _ => return None,
+    };
+    Some(SecondWay {
         title: m.only_way_title,
-        body: view.passkeys.first().map_or_else(
-            || m.only_way_body.to_owned(),
-            |passkey| (m.only_passkey_body)(label(passkey)),
-        ),
+        body,
     })
 }
 
@@ -638,6 +655,10 @@ pub fn account_page(lang: Lang, view: Option<AccountView<'_>>) -> Response {
         unlinked: view.providers,
         providers_held_back: view.providers_held_back,
         password: view.password,
+        password_removable: view
+            .working_methods
+            .iter()
+            .any(|method| *method != WorkingMethod::Password),
         password_addable: view.password_addable,
         passkey_confirms: view.passkey_confirms,
         second_way: second_way(&view, m),
@@ -683,6 +704,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_account_page_suggests_a_second_way_only_to_a_user_with_one() {
+        use WorkingMethod::{Linked, Passkey, Password};
+
         const PASSKEY: PasskeyRow<'static> = PasskeyRow {
             name: "cred-1",
             label: None,
@@ -700,33 +723,41 @@ mod tests {
             },
             linked: None,
         };
-        // Passkeys, linked accounts, a password, and which of the two texts is shown.
-        let cases = [
-            (1, 0, false, Some(0)),
-            (0, 0, true, Some(1)),
-            (0, 1, false, Some(1)),
-            (2, 0, false, None),
-            (1, 0, true, None),
-            (0, 1, true, None),
-        ];
+        let other = PasskeyRow {
+            name: "cred-3",
+            label: Some("Phone"),
+            ..PASSKEY
+        };
         for lang in Lang::ALL {
             let m = lang.messages();
-            for (passkeys, linked, password, expected) in cases {
+            let unnamed = (m.only_passkey_body)(None);
+            let passkey_body = (m.only_passkey_body)(other.label);
+            let cases: &[(&[WorkingMethod<'_>], Option<&str>)] = &[
+                (&[], None),
+                (&[Passkey(PASSKEY.name)], Some(&unnamed)),
+                (&[Passkey(other.name)], Some(&passkey_body)),
+                (&[Password], Some(m.only_way_body)),
+                (&[Linked(LINKED.name)], Some(m.only_way_body)),
+                (&[Passkey(PASSKEY.name), Passkey(other.name)], None),
+                (&[Passkey(PASSKEY.name), Password], None),
+                (&[Linked(LINKED.name), Password], None),
+            ];
+            for &(working_methods, expected) in cases {
                 let page = account_page(
                     lang,
                     Some(AccountView {
                         username: "alice",
-                        passkeys: &[PASSKEY; 2][..passkeys],
-                        linked: &[LINKED][..linked],
+                        working_methods,
+                        passkeys: &[PASSKEY, other],
+                        linked: &[LINKED],
                         providers: &[],
                         providers_held_back: false,
-                        password: password.then_some(PasswordView {
+                        password: Some(PasswordView {
                             authenticator: true,
-                            ends_session: passkeys == 0,
-                            only_way: passkeys == 0 && linked == 0,
+                            ends_session: false,
                         }),
                         password_addable: false,
-                        passkey_confirms: passkeys > 0,
+                        passkey_confirms: true,
                         sessions: &[],
                     }),
                 );
@@ -734,14 +765,16 @@ mod tests {
                     .await
                     .unwrap();
                 let body = std::str::from_utf8(&body).unwrap();
-                let shown = [(m.only_passkey_body)(None), m.only_way_body.to_owned()]
-                    .map(|text| body.contains(&text));
-                assert_eq!(
-                    shown,
-                    [expected == Some(0), expected == Some(1)],
-                    "{lang:?}: {passkeys} passkeys, {linked} linked, password {password}"
-                );
+                for text in [unnamed.as_str(), passkey_body.as_str(), m.only_way_body] {
+                    assert_eq!(
+                        body.contains(text),
+                        expected == Some(text),
+                        "{lang:?}: {working_methods:?}"
+                    );
+                }
                 assert_eq!(body.contains(m.only_way_title), expected.is_some());
+                let other_way = working_methods.iter().any(|way| *way != Password);
+                assert_eq!(body.contains(m.password_only_way), !other_way);
             }
         }
     }
@@ -761,6 +794,7 @@ mod tests {
             Lang::En,
             Some(AccountView {
                 username: "alice",
+                working_methods: &[],
                 passkeys: &passkeys,
                 linked: &[LinkedRow {
                     name: "linked",

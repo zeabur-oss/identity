@@ -1311,8 +1311,12 @@ mod tests {
             Some("dana")
         );
 
+        let warning = Lang::En.messages().only_way_title;
+        assert!(account_page(&h, &session).await.contains(warning));
+
         // Under `passkey`, the page offers nothing and the start is refused.
         set_level(&h, AdminSignIn::Passkey);
+        assert!(!account_page(&h, &session).await.contains(warning));
         let reply = account_post(
             &h,
             "/account/links/start",
@@ -2612,6 +2616,21 @@ mod tests {
         assert!(!reply.body.contains("zeabur-identity-upstream"));
     }
 
+    #[tokio::test]
+    async fn the_page_suggests_a_second_way_when_one_of_two_providers_is_removed() {
+        let h = harness().await;
+        link(&h, Kind::Google, GOOGLE_SUB, "alice").await;
+        link(&h, Kind::GitHub, &GITHUB_ID.to_string(), "alice").await;
+        let session = account_session(&h, "alice", 0).await;
+        let m = Lang::En.messages();
+        assert!(!account_page(&h, &session).await.contains(m.only_way_title));
+
+        registry(&h).replace(vec![Arc::new(google_provider(GOOGLE_ISSUER))]);
+        let page = account_page(&h, &session).await;
+        assert!(page.contains(">GitHub</h3>"));
+        assert!(page.contains(m.only_way_body));
+    }
+
     /// Deleting a provider deletes no linked account: the account page still lists it and can
     /// unlink it, and any provider with the same issuer signs it in again.
     #[tokio::test]
@@ -2627,6 +2646,7 @@ mod tests {
         let page = account_page(&h, &session).await;
         // With no provider left, the row names Google by its issuer.
         assert!(page.contains(">Google</h3>"));
+        assert!(!page.contains(Lang::En.messages().only_way_title));
 
         registry(&h).replace(vec![Arc::new(openid_provider(
             "workspace",

@@ -3087,6 +3087,40 @@ mod tests {
         /// Only a user with a password sees the form to change it.
         const PASSWORD_FORM: &str = "id=\"password-change\"";
 
+        #[tokio::test]
+        async fn no_second_way_warning_when_the_password_and_passkey_both_work() {
+            let (h, _, session, ..) = account_with_password().await;
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(PASSWORD_FORM));
+            assert!(!html.contains(Lang::En.messages().only_way_title));
+        }
+
+        #[tokio::test]
+        async fn the_page_suggests_a_second_way_when_only_passkeys_are_allowed() {
+            let (h, _, session, ..) = account_with_password().await;
+            h.service.oauth.directory.put_settings(Settings {
+                admin_sign_in: AdminSignIn::Passkey,
+                ..Settings::default()
+            });
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(PASSWORD_FORM));
+            assert!(html.contains(&(Lang::En.messages().only_passkey_body)(Some("Laptop"))));
+        }
+
+        #[tokio::test]
+        async fn the_page_suggests_a_second_way_when_the_password_needs_a_missing_factor() {
+            let (h, _, session) = signed_in().await;
+            let admin = account::user(&h, "admin").await;
+            h.service
+                .credentials
+                .set_password(&admin, "hash", None, PasswordWrite::Add)
+                .await
+                .unwrap();
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(PASSWORD_FORM));
+            assert!(html.contains(&(Lang::En.messages().only_passkey_body)(Some("Laptop"))));
+        }
+
         async fn change(
             h: &Harness,
             session: &Session,
