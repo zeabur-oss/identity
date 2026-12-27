@@ -6,7 +6,7 @@
 {%- import "totp.html" as totp -%}
 {#- The columns of the two tables. Below `lg` a row is a list of labelled lines. -#}
 {%- macro passkey_columns() -%}
-lg:grid lg:grid-cols-[minmax(0,1fr)_6rem_8rem_8rem_10rem] lg:gap-x-4
+lg:grid lg:grid-cols-[minmax(0,1fr)_6rem_8rem_8rem_12rem] lg:gap-x-4
 {%- endmacro -%}
 {%- macro session_columns() -%}
 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
