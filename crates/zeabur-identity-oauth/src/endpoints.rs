@@ -612,9 +612,16 @@ async fn redeem<D: Directory, G: GrantStore, C: Clock>(
         ClientGrant::DeviceCode => "oauth.device_code",
     };
     let lifetimes = server.lifetimes.for_account(user.account_type, settings);
+    let absolute = auth.auth_time.saturating_add(lifetimes.refresh_absolute);
+    let idle = auth
+        .auth_time
+        .saturating_add(lifetimes.refresh_idle)
+        .min(absolute);
+    if now >= idle {
+        return Err(INVALID_GRANT);
+    }
     let refresh_token =
         RefreshToken::generate(&grant_name).map_err(|_crypto| OAuthError::server())?;
-    let absolute = auth.auth_time.saturating_add(lifetimes.refresh_absolute);
     let grant = NewGrant {
         name: grant_name,
         user: user.name.clone(),
@@ -634,7 +641,6 @@ async fn redeem<D: Directory, G: GrantStore, C: Clock>(
         user_verified: auth.user_verified,
         device_bound: auth.device_bound,
     };
-    let idle = now.saturating_add(lifetimes.refresh_idle).min(absolute);
     let tokens = issue_tokens(
         server,
         client,
@@ -868,7 +874,8 @@ async fn refresh<D: Directory, G: GrantStore, C: Clock>(
             .auth_time
             .saturating_add(lifetimes.refresh_absolute),
     );
-    if now >= absolute {
+    let last_activity = stored.last_refreshed_at.unwrap_or(stored.spec.auth_time);
+    if now >= absolute || now >= last_activity.saturating_add(lifetimes.refresh_idle) {
         return end("expired").await;
     }
     let narrowed = NewGrant {

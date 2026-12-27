@@ -234,6 +234,8 @@ pub struct Grant {
     /// Idle expiry: a family unused this long dies. Enforced when the family is read
     /// ([`classify`]); deleting it is only reclaiming space.
     pub idle_expires_at: UnixTime,
+    /// Time of the last successful refresh, if recorded.
+    pub last_refreshed_at: Option<UnixTime>,
     /// The latest re-authentication, if any (account sessions only).
     pub reauth: Option<Verification>,
 }
@@ -412,12 +414,13 @@ pub enum Classification {
 
 /// The state after a successful rotation.
 #[must_use]
-pub fn rotated(grant: &Grant, next_hash: &str, idle_expires_at: UnixTime) -> Grant {
+pub fn rotated(grant: &Grant, next_hash: &str, now: UnixTime, idle_expires_at: UnixTime) -> Grant {
     Grant {
         spec: grant.spec.clone(),
         rotation: grant.rotation + 1,
         current_hash: next_hash.to_owned(),
         idle_expires_at,
+        last_refreshed_at: Some(now),
         reauth: grant.reauth.clone(),
     }
 }
@@ -543,6 +546,7 @@ impl MemoryGrantStore {
             rotation: 0,
             current_hash: grant.initial_hash.clone(),
             idle_expires_at,
+            last_refreshed_at: None,
             reauth: None,
         };
         if !self.holds(&created) {
@@ -578,7 +582,7 @@ impl MemoryGrantStore {
             Some((Classification::Used, _)) => Rotation::Replay,
             Some((Classification::Unknown, _)) => Rotation::Invalid,
             Some((Classification::Current, grant)) => {
-                let next = rotated(&grant, next_hash, idle_expires_at);
+                let next = rotated(&grant, next_hash, now, idle_expires_at);
                 grants.insert(name.to_owned(), next.clone());
                 Rotation::Rotated(Box::new(next))
             }
@@ -1592,6 +1596,7 @@ pub fn invitation_name(presented: &str) -> Option<&str> {
 /// In-memory setup token and invitations, for tests.
 #[derive(Debug, Default)]
 pub struct MemorySetupStore {
+    versions: AtomicU64,
     token: Mutex<Option<SetupToken>>,
     invitations: Mutex<HashMap<String, SetupToken>>,
 }
@@ -1604,7 +1609,7 @@ impl MemorySetupStore {
             user_subject: Some(user.subject.clone()),
             token_hash: token_hash.to_owned(),
             expires_at,
-            version: format!("invitation/{name}"),
+            version: format!("{name}/{}", self.versions.fetch_add(1, Ordering::Relaxed)),
         };
         self.invitations
             .lock()
@@ -1615,15 +1620,12 @@ impl MemorySetupStore {
     /// Replaces the token, as the admin CLI would.
     pub fn put(&self, user: &User, token_hash: &str, expires_at: UnixTime) {
         let mut slot = self.token.lock().unwrap_or_else(PoisonError::into_inner);
-        let version = slot
-            .as_ref()
-            .map_or(1, |t| t.version.parse::<u64>().unwrap_or(0) + 1);
         *slot = Some(SetupToken {
             user: user.name.clone(),
             user_subject: Some(user.subject.clone()),
             token_hash: token_hash.to_owned(),
             expires_at,
-            version: version.to_string(),
+            version: self.versions.fetch_add(1, Ordering::Relaxed).to_string(),
         });
     }
 }
@@ -1648,7 +1650,7 @@ impl SetupStore for MemorySetupStore {
         &self,
         token: &SetupToken,
     ) -> impl Future<Output = Result<Consume, StoreError>> + Send {
-        let own = token.version.strip_prefix("invitation/");
+        let own = token.version.split_once('/').map(|(name, _)| name);
         let mut invitations = self
             .invitations
             .lock()

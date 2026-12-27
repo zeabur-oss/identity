@@ -144,6 +144,8 @@ zeabur-identityctl kube-config --distro generic > authn.yaml
 - `--discovery internal` is the default. If you switch to `--discovery public`, control plane nodes must be able to reach the public Issuer and trust its HTTPS certificate.
 - `--audience` defaults to `kubernetes`, and `--max-token-lifetime` defaults to `1h`.
 
+The internal listener checks its certificate every minute. If the certificate or key is missing, the pair does not match, or the certificate does not cover the discovery host, the listener keeps the previous pair and logs the problem once. Check the `zeabur-identity-internal-tls` Secret and the discovery URL.
+
 </Step>
 
 <Step>

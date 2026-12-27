@@ -899,6 +899,7 @@ mod tests {
                         rotation: 1,
                         current_hash: format!("sha256:{i:064x}"),
                         idle_expires_at: 0,
+                        last_refreshed_at: None,
                         reauth: None,
                     });
                     barrier.wait().await;
@@ -1183,6 +1184,7 @@ mod tests {
 
         let grant = store.get(&name).await.unwrap().unwrap();
         assert_eq!(grant.rotation, 1);
+        assert_eq!(grant.last_refreshed_at, Some(UnixTime::from_secs(t0)));
         assert_eq!(grant.spec.session_hash, token_hash(b"session"));
         let presented = grant.current_hash.clone();
         assert!(matches!(

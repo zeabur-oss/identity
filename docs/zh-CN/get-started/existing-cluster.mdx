@@ -144,6 +144,8 @@ zeabur-identityctl kube-config --distro generic > authn.yaml
 - `--discovery internal` 是默认值。如果改用 `--discovery public`，控制平面节点必须能连接公开 Issuer，并信任其 HTTPS 证书。
 - `--audience` 默认为 `kubernetes`，`--max-token-lifetime` 默认为 `1h`。
 
+服务器每分钟读取一次内部证书。如果证书或私钥缺失、两者不匹配，或者证书不适用于内部发现地址，服务器会继续使用原来的证书和私钥。同一问题只会记录一次。请核对 `zeabur-identity-internal-tls` Secret 和内部发现地址。
+
 </Step>
 
 <Step>

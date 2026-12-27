@@ -71,6 +71,10 @@ The 12-hour limit starts at sign-in. Refreshing tokens doesn't reset this limit.
 
 Zeabur Identity doesn't retain a single sign-on session, so valid interactive authorization requests display the sign-in page. An otherwise valid request with `prompt=none` returns `login_required`. `refresh_expires_in` gives the seconds remaining until the idle timeout or the maximum session duration, whichever comes first.
 
+Idle time starts at sign-in and restarts after each successful refresh. Shortening the idle timeout or maximum duration takes effect at the next refresh. If the session has expired by the time the app exchanges a code, sign in again.
+
+If signing fails after the app redeems an authorization code, start a new sign-in. The code has been used. If signing fails during a refresh, the app can retry with the same refresh token while the session is still valid.
+
 Pass the following options to `zeabur-identity` to adjust the limits. When generating installation manifests, pass them with `--serve-arg`.
 
 | Option | Default | Scope |

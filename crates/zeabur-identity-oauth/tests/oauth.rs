@@ -1354,6 +1354,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_exchange_cannot_start_a_session_after_its_deadline() {
+        for (idle, absolute) in [(30, 3600), (30, 30)] {
+            let mut h = harness().await;
+            drop(h.app);
+            let limits = &mut Arc::get_mut(&mut h.server).unwrap().lifetimes;
+            limits.refresh_absolute = Duration::from_secs(absolute);
+            limits.refresh_idle = Duration::from_secs(idle);
+            limits.admin_refresh_idle = limits.refresh_idle;
+            h.app = router(Arc::clone(&h.server));
+            let code = sign_in(&h, "alice", &kubectl_authorize(&[])).await;
+            h.clock.advance(30);
+            let reply = exchange(&h, &code).await;
+            assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+            assert_eq!(reply.error(), "invalid_grant");
+            let user = stored_user(&h, "alice").await;
+            assert_eq!(h.server.grants.list(&user).await.unwrap(), []);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shorter_admin_idle_limit_applies_since_the_last_refresh() {
+        for elapsed in [899, 900] {
+            let h = harness().await;
+            let tokens = sign_in_tokens(&h, "carol", PASSKEY, true).await;
+            h.clock.advance(1200);
+            let renewed = tokens_of(&refresh(&h, refresh_token(&tokens)).await);
+            h.server.directory.put_settings(Settings {
+                teams: Teams::Multiple,
+                ..Settings::default()
+            });
+            h.clock.advance(elapsed);
+            let reply = refresh(&h, refresh_token(&renewed)).await;
+            if elapsed < 900 {
+                assert_eq!(tokens_of(&reply).refresh_expires_in, Some(900));
+            } else {
+                assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+                assert_eq!(reply.error(), "invalid_grant");
+                h.server.directory.put_settings(Settings::default());
+                assert_eq!(
+                    refresh(&h, refresh_token(&renewed)).await.error(),
+                    "invalid_grant"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn independent_sign_ins_can_both_refresh() {
+        let h = harness().await;
+        let uri = kubectl_authorize(&[]);
+        let (first, second) = tokio::join!(sign_in(&h, "alice", &uri), sign_in(&h, "alice", &uri));
+        h.server.grants.create_gate.set(Barrier::new(2)).unwrap();
+        let (a, b) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(exchange(&h, &first), exchange(&h, &second))
+        })
+        .await
+        .unwrap();
+        let (a, b) = (a.tokens(), b.tokens());
+        assert_ne!(refresh_token(&a), refresh_token(&b));
+        tokens_of(&refresh(&h, refresh_token(&a)).await);
+        tokens_of(&refresh(&h, refresh_token(&b)).await);
+    }
+
+    #[tokio::test]
+    async fn after_signing_fails_a_redeemed_code_requires_a_fresh_sign_in() {
+        let h = harness().await;
+        let uri = kubectl_authorize(&[]);
+        let code = sign_in(&h, "alice", &uri).await;
+        let keys = h.keys_sender.send_replace(None);
+        assert_eq!(exchange(&h, &code).await.error(), "temporarily_unavailable");
+        let user = stored_user(&h, "alice").await;
+        assert_eq!(h.server.grants.list(&user).await.unwrap(), []);
+        h.keys_sender.send(keys).unwrap();
+        assert_eq!(exchange(&h, &code).await.error(), "invalid_grant");
+        let fresh = sign_in(&h, "alice", &uri).await;
+        let tokens = exchange(&h, &fresh).await.tokens();
+        tokens_of(&refresh(&h, refresh_token(&tokens)).await);
+    }
+
+    #[tokio::test]
     async fn refresh_enforces_a_shorter_absolute_lifetime() {
         for age in [1799, 1800, 1801] {
             let mut h = harness().await;
