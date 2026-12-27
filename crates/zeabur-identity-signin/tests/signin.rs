@@ -4420,6 +4420,37 @@ mod tests {
         .await
     }
 
+    #[tokio::test]
+    async fn entering_the_code_again_keeps_the_newest_pending_sign_ins() {
+        let h = harness().await;
+        let started = start_device(&h).await;
+        let body = serde_json::to_string(&UserCode {
+            user_code: &started.user_code,
+        })
+        .unwrap();
+        let held: Vec<String> = (0..8)
+            .map(|n| format!("{FLOW_COOKIE}-{n}=sealed"))
+            .collect();
+        let request = Request::post("/device/code")
+            .header(header::ORIGIN, ISSUER)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, held.join("; "))
+            .body(Body::from(body))
+            .unwrap();
+        let response = h.app.clone().oneshot(request).await.unwrap();
+        let set: Vec<_> = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        let [old, new] = set.as_slice() else {
+            panic!("{set:?}");
+        };
+        assert!(old.starts_with(&format!("{FLOW_COOKIE}-0=;")), "{old}");
+        assert!(new.starts_with(&format!("{FLOW_COOKIE}-")), "{new}");
+    }
+
     /// Enters `user_code` on the verification page and signs in with `device`; returns the
     /// approval ticket the sign-in hands to the page.
     async fn sign_in_for_device(h: &Harness, device: &mut Device, user_code: &str) -> String {

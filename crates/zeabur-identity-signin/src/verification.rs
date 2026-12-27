@@ -13,7 +13,7 @@
 //! [`FAILURE_WINDOW`]: zeabur_identity_oauth::device::FAILURE_WINDOW
 
 use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,7 @@ pub(crate) struct Decided {
 /// `POST /device/code`: starts the sign-in for the device whose `user_code` was entered.
 pub(crate) async fn enter<B: Backend>(
     State(service): State<Shared<B>>,
+    headers: HeaderMap,
     requester: Requester,
     request: Result<Body<SameOrigin, CodeRequest>, Problem>,
 ) -> Result<Response, Problem> {
@@ -104,10 +105,12 @@ pub(crate) async fn enter<B: Backend>(
             sealed_flow,
             max_age,
         } => {
-            let (redirect_to, cookie) = login(&sealed_flow, max_age)
+            let (redirect_to, cookies) = login(&headers, &sealed_flow, max_age)
                 .map_err(|_error| Problem::internal("invalid device flow"))?;
             let mut response = json(StatusCode::OK, &CodeAccepted { redirect_to });
-            response.headers_mut().append(header::SET_COOKIE, cookie);
+            for cookie in cookies {
+                response.headers_mut().append(header::SET_COOKIE, cookie);
+            }
             return Ok(response);
         }
         Begin::NotFound => "not_found",

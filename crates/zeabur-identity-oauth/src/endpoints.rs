@@ -221,13 +221,12 @@ async fn authorize<D: Directory, G: GrantStore, C: Clock>(
         }
     };
 
-    match start_flow(server, request) {
-        Ok((location, cookie)) => {
+    match start_flow(server, headers, request) {
+        Ok((location, cookies)) => {
             let mut response = redirect(&location);
-            for old in surplus_flows(headers) {
-                response.headers_mut().append(header::SET_COOKIE, old);
+            for cookie in cookies {
+                response.headers_mut().append(header::SET_COOKIE, cookie);
             }
-            response.headers_mut().append(header::SET_COOKIE, cookie);
             response
         }
         Err(error) => local_error(lang, ErrorReason::MalformedRequest, &error),
@@ -270,12 +269,17 @@ pub fn flow_id(sealed: &str) -> String {
     hex(&sha256(sealed.as_bytes()))
 }
 
-/// The login URL and its matching cookie for a code or device request.
+/// The login URL for a code or device request, and the cookies to set: that of the request, and
+/// those that clear the browser's oldest requests.
 ///
 /// # Errors
 ///
 /// Refuses a cookie the browser cannot store.
-pub fn login(sealed: &str, max_age: u64) -> Result<(String, HeaderValue), OAuthError> {
+pub fn login(
+    headers: &HeaderMap,
+    sealed: &str,
+    max_age: u64,
+) -> Result<(String, Vec<HeaderValue>), OAuthError> {
     let id = flow_id(sealed);
     let cookie = format!(
         "{FLOW_COOKIE}-{id}={sealed}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={max_age}"
@@ -286,16 +290,16 @@ pub fn login(sealed: &str, max_age: u64) -> Result<(String, HeaderValue), OAuthE
             "The sign-in request is too large.",
         ));
     }
-    Ok((
-        format!("{LOGIN_PATH}?flow={id}"),
-        HeaderValue::try_from(cookie).map_err(|_invalid| OAuthError::server())?,
-    ))
+    let mut cookies = surplus_flows(headers);
+    cookies.push(HeaderValue::try_from(cookie).map_err(|_invalid| OAuthError::server())?);
+    Ok((format!("{LOGIN_PATH}?flow={id}"), cookies))
 }
 
 fn start_flow<D: Directory, G: GrantStore, C: Clock>(
     server: &AuthorizationServer<D, G, C>,
+    headers: &HeaderMap,
     request: authorize::AuthorizationRequest,
-) -> Result<(String, HeaderValue), OAuthError> {
+) -> Result<(String, Vec<HeaderValue>), OAuthError> {
     let flow = Flow {
         pending: Pending::Code(request),
         expires_at: server.now().saturating_add(server.lifetimes.flow),
@@ -304,7 +308,7 @@ fn start_flow<D: Directory, G: GrantStore, C: Clock>(
         .ok()
         .and_then(|json| server.sealer.seal(FLOW_PURPOSE, &json).ok())
         .ok_or_else(OAuthError::server)?;
-    login(&sealed, server.lifetimes.flow.as_secs())
+    login(headers, &sealed, server.lifetimes.flow.as_secs())
 }
 
 fn resolve_pushed<D: Directory, G: GrantStore, C: Clock>(
@@ -1026,7 +1030,7 @@ async fn par<D: Directory, G: GrantStore, C: Clock>(
     }
     match authorize::validate(&params, Some(&client)) {
         Ok(request) => {
-            if let Err(error) = start_flow(&server, request) {
+            if let Err(error) = start_flow(&server, &HeaderMap::new(), request) {
                 return error.into_response();
             }
         }
