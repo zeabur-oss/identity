@@ -20,6 +20,7 @@ static() {
   fmt
   shellcheck scripts/*.sh scripts/ci/*.sh
   ./scripts/ci/patterns.sh
+  ./scripts/ci/ledger.sh
   jactionlint
   helm lint --strict deploy/chart/identity --set global.domain=203.0.113.1.sslip.io
   # helm lint lets a failed `required` pass; template fails on it.
