@@ -288,6 +288,7 @@ mod tests {
         #[serde(default)]
         refresh: bool,
         next: Option<String>,
+        field: Option<String>,
         weakness: Option<String>,
         unknown_credential: Option<UnknownCredential>,
     }
@@ -2751,6 +2752,7 @@ mod tests {
             ] {
                 let reply = set_password(&h, INVITATION, password).await;
                 assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{password}");
+                assert_eq!(reply.problem().field.as_deref(), Some("new-password"));
                 assert_eq!(
                     reply.problem().weakness.as_deref(),
                     Some(weakness),
@@ -2854,6 +2856,7 @@ mod tests {
                 wrong.body
             );
             assert!(wrong.kind().ends_with(":code-failed"));
+            assert_eq!(wrong.problem().field.as_deref(), Some("new-code"));
             let reply = setup(secret.code_at(now(h))).await;
             assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
             let codes = reply.parse::<Enrolled>().recovery_codes.unwrap();
@@ -2898,6 +2901,7 @@ mod tests {
             let used = secret.code_at(now(&h));
             let reply = sign_in_with_code(&h, Some(&used), device).await;
             assert!(reply.kind().ends_with(":code-failed"), "{}", reply.body);
+            assert_eq!(reply.problem().field.as_deref(), Some("code"));
             next_step(&h);
             let code = secret.code_at(now(&h));
             let reply = sign_in_with_code(&h, Some(&code), device).await;
@@ -3040,6 +3044,7 @@ mod tests {
             assert!(response.headers().contains_key(header::RETRY_AFTER));
             let body: Problem = read_json(response).await;
             assert_eq!(body.detail, Lang::ZhTw.messages().password_held);
+            assert!(body.field.is_none());
         }
 
         #[tokio::test]
@@ -3137,6 +3142,7 @@ mod tests {
             let reply = change(&h, &session, &device, "not my password at all", NEW).await;
             assert_eq!(reply.status, StatusCode::FORBIDDEN);
             assert!(reply.kind().ends_with(":current-password-wrong"));
+            assert_eq!(reply.problem().field.as_deref(), Some("current-password"));
             let audit = &reply.audit().fields;
             assert_eq!(audit["reason"], "current-password-wrong");
             for _ in 0..LIMIT {
@@ -3151,6 +3157,7 @@ mod tests {
                 reply.body
             );
             assert!(reply.kind().ends_with(":password-held"));
+            assert_eq!(reply.problem().field.as_deref(), Some("current-password"));
             assert!(reply.headers.contains_key(header::RETRY_AFTER));
             h.clock.0.fetch_add(HOLD.as_secs(), Ordering::SeqCst);
             let session = sign_in_to_account(&h, &mut passkey).await;
@@ -3168,6 +3175,7 @@ mod tests {
             ] {
                 let reply = change(&h, &session, &device, GOOD, password).await;
                 assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{password}");
+                assert_eq!(reply.problem().field.as_deref(), Some("new-password"));
                 assert_eq!(
                     reply.problem().weakness.as_deref(),
                     Some(weakness),
@@ -3280,9 +3288,17 @@ mod tests {
         async fn the_only_way_in_cannot_be_removed() {
             let (h, _passkey, _, secret, _, device) = account_with_password().await;
             let session = password_session(&h, &secret, &device).await;
+            let m = Lang::En.messages();
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(m.password_remove_passkey));
+            assert!(html.contains(r#"data-opens="confirm""#));
             for name in account::passkeys(&h, "admin").await {
                 h.service.credentials.delete(&name);
             }
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(m.password_only_way));
+            assert!(!html.contains(r#"data-opens="confirm""#));
+            assert!(!html.contains("password-remove-title"));
             let reply = remove(&h, &session, &device, GOOD).await;
             assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
             assert!(reply.kind().ends_with(":last-credential"));
@@ -3298,8 +3314,60 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_link_only_allows_password_removal_while_its_provider_works() {
+            use zeabur_identity_api::upstream::{ExternalId, Issuer, ProviderId, Subject};
+            use zeabur_identity_signin::upstream::provider::{ClientSecret, Provider};
+            use zeabur_identity_store::NewExternal;
+
+            let (h, _passkey, _, secret, _, device) = account_with_password().await;
+            let session = password_session(&h, &secret, &device).await;
+            for name in account::passkeys(&h, "admin").await {
+                h.service.credentials.delete(&name);
+            }
+            let issuer = Issuer::new("https://idp.example.com").unwrap();
+            h.service
+                .credentials
+                .link(&NewExternal {
+                    id: ExternalId {
+                        issuer: issuer.clone(),
+                        subject: Subject::new("alice").unwrap(),
+                    },
+                    user: "admin".into(),
+                    user_subject: ADMIN_UID.into(),
+                })
+                .await
+                .unwrap();
+            let provider = || {
+                Provider::openid(
+                    ProviderId::new("corp").unwrap(),
+                    "Corp".into(),
+                    issuer.clone(),
+                    Vec::new(),
+                    "client".into(),
+                    ClientSecret::Fixed("secret".into()),
+                )
+            };
+            let m = Lang::En.messages();
+            for providers in [vec![], vec![Arc::new(provider())]] {
+                h.service.providers.replace(providers);
+                let html = page(&h, Some(&session.cookie)).await;
+                assert!(html.contains(m.password_only_way));
+                assert!(!html.contains(r#"data-opens="confirm""#));
+            }
+            h.service
+                .providers
+                .replace(vec![Arc::new(provider().enforcing_mfa())]);
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(r#"data-opens="confirm""#));
+            assert!(html.contains(m.password_remove_reset));
+            assert!(!html.contains(m.password_only_way));
+        }
+
+        #[tokio::test]
         async fn removing_the_password_removes_the_authenticator() {
             let (h, _passkey, session, secret, codes, device) = account_with_password().await;
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(Lang::En.messages().password_remove_body));
             let reply = remove(&h, &session, &device, GOOD).await;
             assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
             let audit = &reply.audit().fields;
@@ -3520,6 +3588,7 @@ mod tests {
             dana_with_password(&h).await;
             let wrong = account_sign_in(&h, "dana", "not the password at all", None, None).await;
             assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+            assert!(wrong.problem().field.is_none());
             for (username, password) in [("nobody", GOOD), ("admin", GOOD), ("dana", "")] {
                 let reply = account_sign_in(&h, username, password, None, None).await;
                 assert_eq!(reply.status, wrong.status, "{username}");

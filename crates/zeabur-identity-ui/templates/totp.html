@@ -9,8 +9,9 @@
 <pre id="totp-secret" class="type-mono rounded-md border border-v2-border bg-v2-surface-hover px-3 py-2 break-words whitespace-pre-wrap text-main select-all"></pre>
 </div>
 {% call ui::field("totp-code", code_label) %}
-<input id="totp-code" name="totp-code" type="text" inputmode="numeric" maxlength="{{ zeabur_identity_core::totp::DIGITS }}" class="{{ ds::input() }}"
-       autocomplete="one-time-code" spellcheck="false">
+<input id="totp-code" name="totp-code" data-field="new-code" type="text" inputmode="numeric" maxlength="{{ zeabur_identity_core::totp::DIGITS }}" class="{{ ds::input() }}"
+       autocomplete="one-time-code" spellcheck="false"
+       {{- ui::field_describedby("totp-code") }}>
 {% endcall %}
 {%- endmacro -%}
 

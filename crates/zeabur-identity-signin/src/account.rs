@@ -574,6 +574,22 @@ const fn password_allowed(account: &Account, settings: Settings) -> bool {
     allows(account.user.account_type, settings, method).is_ok()
 }
 
+fn password_only_way(
+    account: &Account,
+    passkeys: &[PasskeyRow<'_>],
+    linked: &[LinkedSummary],
+    providers: &[Descriptor],
+) -> bool {
+    let allowed = |method| allows(account.user.account_type, account.settings, method).is_ok();
+    !passkeys.iter().any(|p| {
+        allowed(Method::Passkey {
+            device_bound: p.storage == Storage::OneDevice,
+        })
+    }) && !providers
+        .iter()
+        .any(|p| allowed(p.method) && linked.iter().any(|link| link.issuer == p.issuer))
+}
+
 async fn page<B: Backend>(
     State(service): State<Shared<B>>,
     RawQuery(query): RawQuery,
@@ -658,6 +674,8 @@ async fn page<B: Backend>(
                     providers_held_back: providers.len() < unlinked.len(),
                     password: password.as_ref().map(|p| PasswordView {
                         authenticator: p.totp.is_some(),
+                        ends_session: account.proved_with(&p.name),
+                        only_way: password_only_way(&account, &rows, &linked, &descriptors),
                     }),
                     password_addable: password.is_none() && password_allowed(&account, settings),
                     passkey_confirms: !passkeys.is_empty() || is_fresh(&account.session, now),

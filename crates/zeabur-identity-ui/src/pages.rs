@@ -379,6 +379,30 @@ pub struct LinkedRow<'a> {
 pub struct PasswordView {
     /// Whether an authenticator app is asked for after the password.
     pub authenticator: bool,
+    /// Removing the password signs this session out too.
+    pub ends_session: bool,
+    /// No other sign-in method works for this user.
+    pub only_way: bool,
+}
+
+impl PasswordView {
+    const fn description(self, m: &Messages) -> &'static str {
+        if self.only_way {
+            m.password_only_way
+        } else {
+            m.password_on
+        }
+    }
+
+    const fn removal(self, m: &Messages, has_passkey: bool) -> &'static str {
+        if !self.ends_session {
+            m.password_remove_body
+        } else if has_passkey {
+            m.password_remove_passkey
+        } else {
+            m.password_remove_reset
+        }
+    }
 }
 
 /// A session or app grant on the account page.
@@ -698,6 +722,8 @@ mod tests {
                         providers_held_back: false,
                         password: password.then_some(PasswordView {
                             authenticator: true,
+                            ends_session: passkeys == 0,
+                            only_way: passkeys == 0 && linked == 0,
                         }),
                         password_addable: false,
                         passkey_confirms: passkeys > 0,
