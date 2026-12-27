@@ -53,3 +53,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- end -}}
 {{ .Values._setupToken }}
 {{- end }}
+
+{{- define "identity.placement" -}}
+{{- pick .Values "nodeSelector" "tolerations" "affinity" | toYaml -}}
+{{- end }}

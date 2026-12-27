@@ -5,6 +5,8 @@ description: 注册公开或机密客户端，让 Grafana、Argo CD 这类应用
 
 将应用注册为 Zeabur Identity 客户端后，就能通过 Zeabur Identity 登录。每个客户端都是 Zeabur Identity 所在 Namespace 中的一个 `OAuthClient` 对象，对象名称就是应用的 `client_id`。
 
+请用小写的 DNS 名称作为 `client_id`，长度不超过 63 个字符。显示名称最多可填 128 个字符。网址中无需填写默认端口，其他端口的范围是 1 到 65535。如果登录请求太大，浏览器无法用 Cookie 保存，请缩短 `state` 或 `login_hint` 的内容，重新发起登录。
+
 `kubectl` 也是客户端。[在 k3s 上安装并登录](../get-started/quickstart.mdx)的步骤已注册这个客户端。
 
 ## 开始前

@@ -29,6 +29,8 @@ kubectl -n "$NS" logs job/zeabur-identity-crds
 
 `helm rollback` 会保留新版的 CRD。
 
+设置管理员的 Job 使用与服务器相同的 `nodeSelector`、`tolerations` 和 `affinity`。请确保选中的节点能访问集群 API 和所需的存储卷。Service 只把登录请求转发给已就绪的服务器 Pod。
+
 - **Argo CD** 同步时会自己应用 CRD，不会运行这个 Job。请不要开启 `skipCrds`。如果升级后 `OAuthClient` 一直显示 **OutOfSync**，是因为 Argo CD 还在用旧的 CRD 比对，重启它的 application controller 就会恢复。
 - **Flux** 会运行这个 Job，不需要另外设置。请不要开启 `upgrade.disableHooks`。
 

@@ -7,6 +7,8 @@ description: How zeabur-identityctl separates results from messages, reports err
 
 `crds`, `rbac` and `manifests` print JSON for `kubectl apply -f -`. So does `client create` in text mode. `resources` prints the memory request as JSON. `kube-config` prints the `AuthenticationConfiguration` on stdout and the steps to install it on stderr. `setup-link` and `invite` print a one-time link on stdout.
 
+`manifests` checks all the `--serve-arg` values together using the server’s settings. For example, if the idle timeout exceeds the absolute session lifetime, correct the durations before applying the manifests.
+
 ## Output format
 
 `--output text|json` applies to every command and defaults to `text`. In text mode, runtime errors use `error: <detail>` on stderr. Command-line errors can span several lines. In JSON mode, an error is one JSON object on stderr and stdout stays empty:

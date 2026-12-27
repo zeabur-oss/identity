@@ -5,6 +5,8 @@ description: Register public or confidential clients so applications such as Gra
 
 Register an application as a Zeabur Identity client to use Zeabur Identity for sign-in. Each client is an `OAuthClient` object in the Namespace where Zeabur Identity runs. The object’s name is the application’s `client_id`.
 
+Use a lowercase DNS name of up to 63 characters for `client_id`. The display name can be up to 128 characters. If a URL needs an explicit port, use 1–65535 and omit the default port. If the sign-in request is too large for the browser cookie, shorten the values you send in `state` or `login_hint` and start again.
+
 `kubectl` is also a client. The steps in [Install and sign in on k3s](../get-started/quickstart.mdx) already registered this client.
 
 ## Before you begin

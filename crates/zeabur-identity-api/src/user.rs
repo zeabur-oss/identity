@@ -78,8 +78,8 @@ pub struct UserSpec {
     #[serde(default)]
     pub disabled: bool,
 
-    /// `Admin` or `Regular` (the default). An admin account signs in only with a passkey, gets
-    /// shorter sessions, and its tokens carry the group `zeabur:admins`, which is bound to
+    /// `Admin` or `Regular` (the default). Admin accounts follow the cluster's admin sign-in and
+    /// session settings. Kubernetes puts them in `zeabur:admins`, which is bound to
     /// `cluster-admin`.
     #[serde(default)]
     pub account_type: AccountType,

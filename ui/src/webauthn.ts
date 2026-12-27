@@ -170,10 +170,12 @@ export async function call<K extends Route>(
 ): Promise<Reply<K>> {
   clearFieldError()
   const { method, path } = routes[route]
+  const flow = new URLSearchParams(window.location.search).get("flow")
   const response = await fetch(fill(path, params), {
     method,
     credentials: "same-origin",
     headers: {
+      ...(flow ? { "x-signin-flow": flow } : {}),
       "content-type": "application/json",
       "accept-language": document.documentElement.lang || "en",
     },

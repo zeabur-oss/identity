@@ -38,9 +38,12 @@ tests; `zeabur-identity-test-support` provides the software authenticator for th
   `amr = ["swk", "mfa"]` ([RFC 8176 §2][rfc8176]); synced passkeys reach AAL2 in
   [NIST SP 800-63B-4][nist] terms. Every sign-in failure returns the same `passkey-failed`
   problem, so responses do not reveal which users or credentials exist.
-- **Ceremony state without a write.** webauthn-rs state is sealed with a process key into the
-  `__Host-zeabur-identity-webauthn` cookie (`SameSite=Strict`, five minutes), bound to its purpose; the
-  ceremony ID is recorded once it verifies, so a captured response cannot be replayed.
+- **Concurrent sign-ins.** Each `/login?flow=…` page sends its selector in `X-Signin-Flow`.
+  Only the matching `HttpOnly` cookie holds the sealed request. A provider callback uses
+  `state` to select the provider cookie, which identifies the original sign-in.
+- **Ceremony state without a write.** Each WebAuthn challenge selects a separate
+  `__Host-zeabur-identity-webauthn-…` cookie (`SameSite=Strict`, five minutes). The process
+  seals the ceremony with its purpose and request binding and records its ID after verification.
 - **Cross-site requests.** Every JSON endpoint requires `Sec-Fetch-Site: same-origin`
   ([Fetch Metadata][fetchmeta]) or, failing that header, an `Origin` equal to the issuer, plus the
   `application/json` content type, also on a `DELETE` without a body, as the

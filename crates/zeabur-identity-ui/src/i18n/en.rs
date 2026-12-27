@@ -264,7 +264,7 @@ pub(super) const MESSAGES: Messages = Messages {
     },
     err_admin_passkey: ErrorText {
         title: "Sign in to this account another way",
-        cause: "This is an admin account. Admin accounts can’t sign in with GitHub or Google here.",
+        cause: "The sign-in settings for admin accounts don’t allow this provider.",
         next: "Go back and sign in another way, such as with your passkey.",
     },
     err_setup_link: ErrorText {
@@ -277,6 +277,7 @@ pub(super) const MESSAGES: Messages = Messages {
         cause: "Something failed on the server, for example Kubernetes didn’t answer in time.",
         next: "Try again in a minute. If it keeps failing, whoever runs the server can check Zeabur Identity’s logs:",
     },
+    device_retry: "Try again",
     device_title: "Connect a device",
     device_body: "Enter the code that your device shows.",
     device_code_label: "Code",

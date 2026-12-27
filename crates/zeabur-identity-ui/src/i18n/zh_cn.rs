@@ -260,7 +260,7 @@ pub(super) const MESSAGES: Messages = Messages {
     },
     err_admin_passkey: ErrorText {
         title: "改用其他方式登录这个账号",
-        cause: "这是管理员账号，在这里不能用 GitHub 或 Google 登录。",
+        cause: "根据当前设置，管理员账号无法使用这项服务登录。",
         next: "返回上一页，改用其他方式登录，例如通行密钥。",
     },
     err_setup_link: ErrorText {
@@ -273,6 +273,7 @@ pub(super) const MESSAGES: Messages = Messages {
         cause: "服务器出错，例如 Kubernetes 没有及时响应。",
         next: "请等一分钟后重试。如果仍然失败，管理服务器的人可以查看 Zeabur Identity 的日志：",
     },
+    device_retry: "重试",
     device_title: "连接设备",
     device_body: "输入设备上显示的代码。",
     device_code_label: "代码",

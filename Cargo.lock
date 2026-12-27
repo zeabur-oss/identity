@@ -4544,6 +4544,7 @@ dependencies = [
  "form_urlencoded",
  "futures-util",
  "http-body-util",
+ "jiff 1.1.1",
  "k8s-openapi",
  "kube",
  "proptest",

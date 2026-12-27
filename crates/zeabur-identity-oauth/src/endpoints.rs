@@ -55,7 +55,7 @@ use crate::discovery::{
     USERINFO_PATH,
 };
 
-/// Cookie holding the sealed pending sign-in. `__Host-` pins it to this origin, path `/`, Secure.
+/// Cookie prefix for sealed requests. The suffix is the request’s [`flow_id`].
 /// It is `SameSite=Lax` because the client sends the browser here with a cross-site top-level
 /// navigation.
 pub const FLOW_COOKIE: &str = "__Host-zeabur-identity-flow";
@@ -212,26 +212,58 @@ async fn authorize<D: Directory, G: GrantStore, C: Clock>(
         }
     };
 
-    let now = server.now();
+    match start_flow(server, request) {
+        Ok((location, cookie)) => {
+            let mut response = redirect(&location);
+            response.headers_mut().append(header::SET_COOKIE, cookie);
+            response
+        }
+        Err(error) => local_error(lang, ErrorReason::MalformedRequest, &error),
+    }
+}
+
+/// The public selector for a sealed request. Only the `HttpOnly` cookie holds the request.
+#[must_use]
+pub fn flow_id(sealed: &str) -> String {
+    use zeabur_identity_core::crypto::{hex, sha256};
+    hex(&sha256(sealed.as_bytes()))
+}
+
+/// The login URL and its matching cookie for a code or device request.
+///
+/// # Errors
+///
+/// Refuses a cookie the browser cannot store.
+pub fn login(sealed: &str, max_age: u64) -> Result<(String, HeaderValue), OAuthError> {
+    let id = flow_id(sealed);
+    let cookie = format!(
+        "{FLOW_COOKIE}-{id}={sealed}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+    );
+    if cookie.len() > 4096 {
+        return Err(OAuthError::new(
+            ErrorCode::InvalidRequest,
+            "The sign-in request is too large.",
+        ));
+    }
+    Ok((
+        format!("{LOGIN_PATH}?flow={id}"),
+        HeaderValue::try_from(cookie).map_err(|_invalid| OAuthError::server())?,
+    ))
+}
+
+fn start_flow<D: Directory, G: GrantStore, C: Clock>(
+    server: &AuthorizationServer<D, G, C>,
+    request: authorize::AuthorizationRequest,
+) -> Result<(String, HeaderValue), OAuthError> {
     let flow = Flow {
         pending: Pending::Code(request),
-        expires_at: now.saturating_add(server.lifetimes.flow),
+        expires_at: server.now().saturating_add(server.lifetimes.flow),
     };
     let sealed = serde_json::to_vec(&flow)
         .ok()
-        .and_then(|json| server.sealer.seal(FLOW_PURPOSE, &json).ok());
-    let Some(sealed) = sealed else {
-        return local_error(lang, ErrorReason::ServerError, &OAuthError::server());
-    };
-    let mut response = redirect(LOGIN_PATH);
-    let cookie = format!(
-        "{FLOW_COOKIE}={sealed}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={}",
-        server.lifetimes.flow.as_secs()
-    );
-    if let Ok(value) = HeaderValue::try_from(cookie) {
-        response.headers_mut().append(header::SET_COOKIE, value);
-    }
-    response
+        .and_then(|json| server.sealer.seal(FLOW_PURPOSE, &json).ok())
+        .ok_or_else(OAuthError::server)?;
+    login(&sealed, server.lifetimes.flow.as_secs())
 }
 
 fn resolve_pushed<D: Directory, G: GrantStore, C: Clock>(
@@ -944,11 +976,18 @@ async fn par<D: Directory, G: GrantStore, C: Clock>(
         )
         .into_response();
     }
-    if let Err(rejection) = authorize::validate(&params, Some(&client)) {
-        let error = match rejection {
-            Rejection::Local(error) | Rejection::Redirect { error, .. } => error,
-        };
-        return error.into_response();
+    match authorize::validate(&params, Some(&client)) {
+        Ok(request) => {
+            if let Err(error) = start_flow(&server, request) {
+                return error.into_response();
+            }
+        }
+        Err(rejection) => {
+            let error = match rejection {
+                Rejection::Local(error) | Rejection::Redirect { error, .. } => error,
+            };
+            return error.into_response();
+        }
     }
     // Keep the authorization parameters, never the client's credentials.
     let query = form_urlencoded::Serializer::new(String::new())

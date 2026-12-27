@@ -18,6 +18,9 @@
 //! Keycloak scenario needs Keycloak too: `scripts/keycloak-e2e.sh` runs it.
 
 #[cfg(test)]
+mod common;
+
+#[cfg(test)]
 mod tests {
     use std::io::BufRead as _;
     use std::net::IpAddr;
@@ -84,6 +87,8 @@ mod tests {
     use zeabur_identity_signin::upstream::UPSTREAM_COOKIE;
     use zeabur_identity_test_support::{Device, device};
 
+    use super::common::{CredentialBody, Empty, SetupBody, TokenBody};
+
     const ISSUER: &str = "https://identity.e2e.invalid";
     const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
@@ -147,26 +152,6 @@ mod tests {
             Manifest::Service(object) => apply_namespaced(client, &**object).await,
             Manifest::Deployment(object) => apply_namespaced(client, &**object).await,
         }
-    }
-
-    /// A JSON body with no members.
-    type Empty = std::collections::BTreeMap<String, String>;
-
-    #[derive(Serialize)]
-    struct TokenBody<'a> {
-        token: &'a str,
-    }
-
-    #[derive(Serialize)]
-    struct SetupBody<'a, C> {
-        token: &'a str,
-        credential: &'a C,
-        label: &'a str,
-    }
-
-    #[derive(Serialize)]
-    struct CredentialBody<'a, C> {
-        credential: &'a C,
     }
 
     #[derive(Serialize)]
@@ -411,8 +396,9 @@ mod tests {
                 .get_all(header::SET_COOKIE)
                 .iter()
                 .find_map(|v| {
-                    let value = v.to_str().ok()?.strip_prefix(&format!("{name}="))?;
-                    Some(value.split(';').next()?.to_owned())
+                    let pair = v.to_str().ok()?.split(';').next()?;
+                    let (key, _) = pair.split_once('=')?;
+                    (key == name || key.starts_with(&format!("{name}-"))).then(|| pair.to_owned())
                 })
                 .unwrap_or_else(|| panic!("no {name} cookie"))
         }
@@ -465,6 +451,13 @@ mod tests {
         cookies: &str,
     ) -> Reply {
         let mut headers = vec![("origin", ISSUER)];
+        if let Some(id) = cookies
+            .strip_prefix(&format!("{FLOW_COOKIE}-"))
+            .and_then(|pair| pair.split_once('='))
+            .map(|(id, _)| id)
+        {
+            headers.push(("x-signin-flow", id));
+        }
         if !cookies.is_empty() {
             headers.push(("cookie", cookies));
         }
@@ -801,7 +794,7 @@ mod tests {
                 credential: &credential,
                 label: "e2e",
             },
-            &format!("{CEREMONY_COOKIE}={ceremony}"),
+            &ceremony,
         )
         .await;
         assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
@@ -818,7 +811,7 @@ mod tests {
         let reply = http(address, Method::GET, &authorize, &[], None).await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER);
         let flow = reply.cookie(FLOW_COOKIE);
-        let reply = post_json(address, "/login/options", &Empty::new(), "").await;
+        let reply = post_json(address, "/login/options", &Empty::new(), &flow).await;
         let ceremony = reply.cookie(CEREMONY_COOKIE);
         let options: CredentialRequestOptions = reply.json();
         let assertion = device
@@ -831,7 +824,7 @@ mod tests {
             &CredentialBody {
                 credential: &assertion,
             },
-            &format!("{FLOW_COOKIE}={flow}; {CEREMONY_COOKIE}={ceremony}"),
+            &format!("{flow}; {ceremony}"),
         )
         .await;
         assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
@@ -1454,11 +1447,11 @@ mod tests {
             &CredentialBody {
                 credential: &assertion,
             },
-            &format!("{CEREMONY_COOKIE}={ceremony}"),
+            &ceremony,
         )
         .await;
         assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
-        format!("{SESSION_COOKIE}={}", reply.cookie(SESSION_COOKIE))
+        reply.cookie(SESSION_COOKIE)
     }
 
     /// Links the Keycloak user `kc` from the account page.
@@ -1482,12 +1475,7 @@ mod tests {
         let back = keycloak
             .log_in(&started.json::<Redirect>().redirect_to, kc)
             .await;
-        let reply = callback(
-            address,
-            &back,
-            &format!("{session}; {UPSTREAM_COOKIE}={upstream}"),
-        )
-        .await;
+        let reply = callback(address, &back, &format!("{session}; {upstream}")).await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER, "{:?}", reply.body);
         assert_eq!(
             reply.headers[header::LOCATION],
@@ -1503,19 +1491,14 @@ mod tests {
         );
         let reply = http(address, Method::GET, &authorize, &[], None).await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER);
-        let flow = format!("{FLOW_COOKIE}={}", reply.cookie(FLOW_COOKIE));
+        let flow = reply.cookie(FLOW_COOKIE);
         let started = post_json(address, "/upstream/keycloak/start", &Empty::new(), &flow).await;
         assert_eq!(started.status, StatusCode::OK, "{:?}", started.body);
         let upstream = started.cookie(UPSTREAM_COOKIE);
         let back = keycloak
             .log_in(&started.json::<Redirect>().redirect_to, kc)
             .await;
-        callback(
-            address,
-            &back,
-            &format!("{flow}; {UPSTREAM_COOKIE}={upstream}"),
-        )
-        .await
+        callback(address, &back, &format!("{flow}; {upstream}")).await
     }
 
     /// The `sub` that `/userinfo` returns for the code in a successful callback.
@@ -1739,7 +1722,7 @@ mod tests {
                 credential: &credential,
                 label: "e2e",
             },
-            &format!("{CEREMONY_COOKIE}={ceremony}"),
+            &ceremony,
         )
         .await;
         assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);

@@ -37,8 +37,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use webauthn_rs::prelude::{
-    DiscoverableAuthentication, Passkey, PasskeyRegistration, PublicKeyCredential,
-    RegisterPublicKeyCredential, Uuid,
+    Passkey, PasskeyRegistration, PublicKeyCredential, RegisterPublicKeyCredential, Uuid,
 };
 use zeabur_identity_api::token_hash;
 use zeabur_identity_core::account::{Method, Settings, allows};
@@ -66,9 +65,9 @@ use crate::problem::{Problem, Step};
 use crate::request::{Body, SameOrigin};
 use crate::upstream::provider::{Descriptor, GITHUB_ISSUER, GOOGLE_ISSUER};
 use crate::{
-    Accepted, BAD_REQUEST, Backend, CEREMONY_COOKIE, CEREMONY_EXPIRED, CEREMONY_LIFETIME, Ceremony,
-    PASSKEY_FAILED, Refused, SignIn, Verified, accepted, check_account, clean_label, clear_cookie,
-    cookie, json, new_passkey, open, seal, set_cookie, set_cookie_with, touch, verify_assertion,
+    Accepted, BAD_REQUEST, Backend, CEREMONY_EXPIRED, Ceremony, PASSKEY_FAILED, Refused, SignIn,
+    accepted, assertion_options, ceremony_cookie, ceremony_options, check_account, clean_label,
+    clear_cookie, cookie, finish_assertion, json, new_passkey, open, seal, set_cookie_with, touch,
 };
 
 /// Cookie holding the account session, `<grant name>.<secret>` (`SameSite=Lax`, so a link to
@@ -467,10 +466,10 @@ struct PasskeyEndpoints {
 /// Endpoints"): where a password manager sends people to add or manage passkeys. Served
 /// directly, never redirected.
 async fn serve_passkey_endpoints<B: Backend>(State(service): State<Shared<B>>) -> Response {
-    let issuer = service.oauth.issuer.as_str().trim_end_matches('/');
+    let manage = service.oauth.issuer.join(ACCOUNT_PATH);
     let body = PasskeyEndpoints {
-        enroll: format!("{issuer}{ACCOUNT_PATH}#add"),
-        manage: format!("{issuer}{ACCOUNT_PATH}"),
+        enroll: format!("{manage}#add"),
+        manage,
     };
     let mut response = (StatusCode::OK, axum::Json(body)).into_response();
     let headers = response.headers_mut();
@@ -754,54 +753,6 @@ fn passkey_row<'a>(
     }
 }
 
-/// Starts a discoverable assertion bound to `purpose` and, for re-authentication, the session.
-fn assertion_options<B: Backend>(
-    service: &SignIn<B>,
-    purpose: &str,
-    session: Option<String>,
-    now: UnixTime,
-) -> Result<Response, Problem> {
-    let (options, state) = service
-        .passkeys
-        .begin_sign_in()
-        .map_err(Problem::internal)?;
-    let sealed =
-        seal::<DiscoverableAuthentication, _, _, _>(&service.oauth, purpose, state, session, now)?;
-    let mut response = json(StatusCode::OK, &options);
-    set_cookie(
-        &mut response,
-        CEREMONY_COOKIE,
-        &sealed,
-        CEREMONY_LIFETIME.as_secs(),
-    );
-    Ok(response)
-}
-
-/// Verifies an assertion against a ceremony started for `purpose`, then spends the ceremony.
-async fn finish_assertion<B: Backend>(
-    service: &SignIn<B>,
-    headers: &HeaderMap,
-    purpose: &str,
-    session: Option<&str>,
-    credential: &PublicKeyCredential,
-    now: UnixTime,
-) -> Result<Verified, Refused> {
-    let ceremony: Ceremony<DiscoverableAuthentication> =
-        open(&service.oauth, headers, purpose, now)?;
-    if ceremony.user.as_deref() != session {
-        return Err(CEREMONY_EXPIRED.into());
-    }
-    let verified = verify_assertion(service, credential, ceremony.state).await?;
-    if service
-        .used_ceremonies
-        .first_use(&ceremony.id, ceremony.expires_at, "", now)
-        != Use::First
-    {
-        return Err(CEREMONY_EXPIRED.into());
-    }
-    Ok(verified)
-}
-
 async fn session_options<B: Backend>(
     State(service): State<Shared<B>>,
     origin: Result<SameOrigin, Problem>,
@@ -874,9 +825,11 @@ async fn session_create<B: Backend>(
     };
     let result: Result<Response, Refused> = async {
         let Body(SameOrigin, request) = request?;
+        let name = ceremony_cookie(&request.credential.response.client_data_json)?;
         let verified = finish_assertion(
             &service,
             &headers,
+            &name,
             SIGN_IN_PURPOSE,
             None,
             &request.credential,
@@ -899,7 +852,7 @@ async fn session_create<B: Backend>(
         let signal = accepted(&service, &verified.user).await;
         user = Some(verified.user);
         let mut response = json(StatusCode::OK, &SignedIn { accepted: signal });
-        clear_cookie(&mut response, CEREMONY_COOKIE, "Strict");
+        clear_cookie(&mut response, &name, "Strict");
         Ok(with_cookie(response, &token))
     }
     .await;
@@ -964,9 +917,11 @@ async fn reauth<B: Backend>(
     let result: Result<Response, Refused> = async {
         let Body(account, request) = request?;
         audit.session = Some(account.token.name.clone());
+        let name = ceremony_cookie(&request.credential.response.client_data_json)?;
         let verified = finish_assertion(
             &service,
             &headers,
+            &name,
             REAUTH_PURPOSE,
             Some(&account.token.name),
             &request.credential,
@@ -997,7 +952,7 @@ async fn reauth<B: Backend>(
         touch(&service, &verified, now).await;
         user = Some(account.user);
         let mut response = done(false, None);
-        clear_cookie(&mut response, CEREMONY_COOKIE, "Strict");
+        clear_cookie(&mut response, &name, "Strict");
         Ok(response)
     }
     .await;
@@ -1036,14 +991,11 @@ async fn add_options<B: Backend>(
             Some(account.token.name.clone()),
             now,
         )?;
-        let mut response = json(StatusCode::OK, &options);
-        set_cookie(
-            &mut response,
-            CEREMONY_COOKIE,
+        Ok(ceremony_options(
+            &options,
+            options.public_key.challenge.as_ref(),
             &sealed,
-            CEREMONY_LIFETIME.as_secs(),
-        );
-        Ok(response)
+        ))
     }
     .await;
     result.unwrap_or_else(IntoResponse::into_response)
@@ -1065,9 +1017,10 @@ async fn add<B: Backend>(
         let Body(account, request) = request?;
         audit.session = Some(account.token.name.clone());
         require_fresh(&account, now)?;
+        let name = ceremony_cookie(&request.credential.response.client_data_json)?;
         let ceremony: Ceremony<PasskeyRegistration> =
-            open(&service.oauth, &headers, REGISTRATION_PURPOSE, now)?;
-        if ceremony.user.as_deref() != Some(account.token.name.as_str()) {
+            open(&service.oauth, &headers, &name, REGISTRATION_PURPOSE, now)?;
+        if ceremony.binding.as_deref() != Some(account.token.name.as_str()) {
             return Err(CEREMONY_EXPIRED);
         }
         let passkey = service
@@ -1111,7 +1064,7 @@ async fn add<B: Backend>(
         }
         record(&service, &account.user, "PasskeyAdded", &audit, now).await;
         let mut response = done(false, accepted(&service, &account.user).await);
-        clear_cookie(&mut response, CEREMONY_COOKIE, "Strict");
+        clear_cookie(&mut response, &name, "Strict");
         user = Some(account.user);
         Ok(response)
     }

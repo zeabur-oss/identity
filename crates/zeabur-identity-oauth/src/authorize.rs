@@ -68,20 +68,8 @@ pub struct AuthorizationRequest {
     pub code_challenge: String,
     /// Access-token audience (RFC 8707 resource).
     pub audience: String,
-    /// `prompt=login`: the user must authenticate again even with a session.
-    pub force_login: bool,
-    /// OIDC `max_age`, in seconds.
-    pub max_age: Option<u64>,
     /// OIDC `login_hint`.
     pub login_hint: Option<String>,
-}
-
-impl AuthorizationRequest {
-    /// Whether an ID token is requested.
-    #[must_use]
-    pub fn is_openid(&self) -> bool {
-        self.scopes.iter().any(|s| s == "openid")
-    }
 }
 
 /// Why a request was refused.
@@ -105,10 +93,11 @@ pub enum Rejection {
 /// the port of a loopback `http` URI may differ (RFC 9700 §2.1, RFC 8252 §7.3).
 #[must_use]
 pub fn redirect_uri_allowed(client: &Client, requested: &str) -> bool {
-    client
-        .redirect_uris
-        .iter()
-        .any(|registered| registered == requested || loopback_match(registered, requested))
+    zeabur_identity_api::registration::redirect_uri_allowed(requested)
+        && client
+            .redirect_uris
+            .iter()
+            .any(|registered| registered == requested || loopback_match(registered, requested))
 }
 
 fn loopback_match(registered: &str, requested: &str) -> bool {
@@ -288,18 +277,15 @@ pub fn validate(
         ));
     }
 
-    let max_age = match params.get("max_age") {
-        None => None,
-        Some(value) => match value.parse::<u64>() {
-            Ok(age) => Some(age),
-            Err(_) => {
-                return Err(reject(
-                    ErrorCode::InvalidRequest,
-                    "Set max_age to a whole number of seconds, 0 or more.",
-                ));
-            }
-        },
-    };
+    if params
+        .get("max_age")
+        .is_some_and(|value| value.parse::<u64>().is_err())
+    {
+        return Err(reject(
+            ErrorCode::InvalidRequest,
+            "Set max_age to a whole number of seconds, 0 or more.",
+        ));
+    }
 
     Ok(AuthorizationRequest {
         client_id: client.id.clone(),
@@ -310,8 +296,6 @@ pub fn validate(
         nonce: params.get("nonce").map(str::to_owned),
         code_challenge: code_challenge.to_owned(),
         audience,
-        force_login: prompts.contains(&"login") || max_age == Some(0),
-        max_age,
         login_hint: params.get("login_hint").map(str::to_owned),
     })
 }
@@ -444,13 +428,17 @@ mod tests {
         let request = validate(&params(""), Some(&client(&["kubernetes"]))).unwrap();
         assert_eq!(request.scopes, ["openid", "groups"]);
         assert_eq!(request.audience, "kubernetes");
-        assert!(request.is_openid());
-        assert!(!request.force_login);
     }
 
     #[test]
     fn redirect_uri_rules() {
         let c = client(&[]);
+        for port in ["0", "65536", "bad", ""] {
+            assert!(!redirect_uri_allowed(
+                &c,
+                &format!("http://127.0.0.1:{port}/")
+            ));
+        }
         assert!(redirect_uri_allowed(&c, "http://127.0.0.1:8000/"));
         assert!(
             redirect_uri_allowed(&c, "http://127.0.0.1:53211/"),
@@ -567,16 +555,8 @@ mod tests {
             validate(&params(""), Some(&client(&[]))).unwrap().audience,
             "kubectl"
         );
-        assert!(
-            validate(&params("&max_age=0"), Some(&client(&[])))
-                .unwrap()
-                .force_login
-        );
-        assert!(
-            validate(&params("&prompt=login"), Some(&client(&[])))
-                .unwrap()
-                .force_login
-        );
+        assert!(validate(&params("&max_age=0"), Some(&client(&[]))).is_ok());
+        assert!(validate(&params("&prompt=login"), Some(&client(&[]))).is_ok());
     }
 
     #[test]

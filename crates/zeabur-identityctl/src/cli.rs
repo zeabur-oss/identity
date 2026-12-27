@@ -2,7 +2,8 @@
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use jiff::Span;
-use zeabur_identity_core::config::{BaseUrl, ConfigError};
+use zeabur_identity_core::config::BaseUrl;
+use zeabur_identity_k8s::config::parse_issuer;
 use zeabur_identity_k8s::kube_config::{DiscoveryMode, Distro};
 
 /// Administer Zeabur Identity with your own kubeconfig: install manifests, configure
@@ -169,8 +170,8 @@ pub(crate) struct InviteArgs {
     /// Group of a new user (repeatable).
     #[arg(long = "group")]
     pub groups: Vec<String>,
-    /// Make a new user an admin account: it signs in with a passkey only, and its tokens carry
-    /// the `admins` group.
+    /// Make a new user an admin account. The cluster's admin sign-in settings apply.
+    /// Tokens carry the `admins` group.
     #[arg(long)]
     pub admin: bool,
     /// How long the link stays valid, at most 7 days.
@@ -202,7 +203,7 @@ pub(crate) struct AccountTypeArgs {
 /// Account type.
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum AccountTypeArg {
-    /// Signs in with a passkey only; tokens carry the `admins` group.
+    /// Follows the cluster's admin sign-in settings. Tokens carry the `admins` group.
     Admin,
     /// Signs in with every method the server offers.
     Regular,
@@ -272,10 +273,6 @@ pub(crate) struct SetupLinkArgs {
     /// (account recovery); the user must exist.
     #[arg(long)]
     pub reset: bool,
-}
-
-fn parse_issuer(input: &str) -> Result<BaseUrl, ConfigError> {
-    BaseUrl::parse("issuer", input)
 }
 
 #[cfg(test)]

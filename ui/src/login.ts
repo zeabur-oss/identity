@@ -23,14 +23,19 @@ import { codeStep, entered, wireOtherAccount } from "./password"
 const form = document.getElementById("sign-in") as HTMLFormElement | null
 const text = messages(form)
 const passkey = document.getElementById("passkey")
-let autofill: AbortController | null = null
+const autofill = new AbortController()
+for (const link of document.querySelectorAll<HTMLAnchorElement>("a[data-lang-link]")) {
+  const url = new URL(window.location.href)
+  url.searchParams.set("lang", link.hreflang)
+  link.href = url.href
+}
 // Set while an assertion is being checked or the page is on its way out, so autofill and the
 // button never send two: the second answer would reach the app after the first had used it up.
 let finishing = false
 // The request has ended (expired, or finished elsewhere): offer the apps instead of a form that
 // can only fail.
 function ended(): void {
-  autofill?.abort()
+  autofill.abort()
   const view = document.getElementById("ended")
   if (!view) return
   closeHelp()
@@ -90,10 +95,13 @@ function secondStep(shown: boolean): void {
     button.toggleAttribute("hidden", shown)
 }
 
-async function options(): Promise<PublicKeyCredentialRequestOptions | null> {
+async function options(signal?: AbortSignal): Promise<PublicKeyCredentialRequestOptions | null> {
   const reply = await call("loginOptions", null)
   if (!reply.ok) {
-    say("error", text("msgError"))
+    if (!signal?.aborted) {
+      say("status", "")
+      failed(reply)
+    }
     return null
   }
   return requestOptions(reply.body)
@@ -101,18 +109,18 @@ async function options(): Promise<PublicKeyCredentialRequestOptions | null> {
 
 async function startAutofill(): Promise<void> {
   const available = await PublicKeyCredential.isConditionalMediationAvailable?.()
-  if (!available) return
-  const publicKey = await options()
-  if (publicKey) await autofillWith(publicKey)
+  if (!available || autofill.signal.aborted) return
+  const publicKey = await options(autofill.signal)
+  if (publicKey && !autofill.signal.aborted) await autofillWith(publicKey)
 }
 
 async function autofillWith(publicKey: PublicKeyCredentialRequestOptions): Promise<void> {
-  autofill = new AbortController()
   // Nothing was asked of the user yet, so a failed offer stays quiet; the button shows the cause.
   const credential = await navigator.credentials
     .get({ publicKey, mediation: "conditional", signal: autofill.signal })
     .catch(() => null)
-  if (credential) await finish(credential).catch(() => say("error", text("msgError")))
+  if (credential && !autofill.signal.aborted)
+    await finish(credential).catch(() => say("error", text("msgError")))
 }
 
 function signInWithPassword(event: SubmitEvent): void {
@@ -126,6 +134,7 @@ function signInWithPassword(event: SubmitEvent): void {
   }
   finishing = true
   say("error", "")
+  autofill.abort()
   void sendPassword(username, password, code)
 }
 
@@ -148,14 +157,14 @@ async function sendPassword(
 function leave(reply: Reply): boolean {
   const to = redirect(reply)
   if (!to) return false
-  autofill?.abort()
+  autofill.abort()
   window.location.assign(to)
   return true
 }
 
 function signInWithPasskey(): void {
   if (finishing) return
-  autofill?.abort()
+  autofill.abort()
   void signInWithButton()
 }
 
@@ -183,7 +192,7 @@ if (form) {
   // Upstream providers work without passkey support.
   upstreamButtons(
     () => {
-      autofill?.abort()
+      autofill.abort()
       return {}
     },
     text,
@@ -201,6 +210,6 @@ if (form) {
     document.getElementById("unsupported")?.removeAttribute("hidden")
   } else {
     passkey?.addEventListener("click", signInWithPasskey)
-    void startAutofill()
+    void startAutofill().catch(() => {})
   }
 }

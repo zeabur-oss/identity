@@ -343,8 +343,8 @@ mod tests {
     }
 
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Enrolled {
-        username: String,
         recovery_codes: Option<Vec<String>>,
     }
 
@@ -355,10 +355,9 @@ mod tests {
     }
 
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Enrolment {
-        secret: String,
         secret_display: String,
-        uri: String,
         qr: Qr,
         sealed: String,
     }
@@ -559,7 +558,15 @@ mod tests {
                 .iter()
                 .find_map(|v| {
                     let v = v.to_str().ok()?;
-                    let value = v.strip_prefix(&format!("{name}="))?.split(';').next()?;
+                    let (key, value) = v.split(';').next()?.split_once('=')?;
+                    if key.starts_with(&format!("{CEREMONY_COOKIE}-")) && name == CEREMONY_COOKIE {
+                        return Some(format!("{key}={value}"));
+                    }
+                    if !(key == name
+                        || (name == FLOW_COOKIE && key.starts_with(&format!("{FLOW_COOKIE}-"))))
+                    {
+                        return None;
+                    }
                     (!value.is_empty()).then(|| value.to_owned())
                 })
         }
@@ -594,6 +601,18 @@ mod tests {
         serde_json::to_string(body).unwrap()
     }
 
+    fn browser_cookies(cookies: &[(&str, &str)]) -> String {
+        cookies
+            .iter()
+            .map(|(k, v)| match *k {
+                CEREMONY_COOKIE => (*v).to_owned(),
+                FLOW_COOKIE => format!("{k}-{}={v}", endpoints::flow_id(v)),
+                _ => format!("{k}={v}"),
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
     async fn call(
         app: &Router,
         method: Method,
@@ -612,12 +631,10 @@ mod tests {
             request = request.header(header::CONTENT_TYPE, "application/json");
         }
         if !cookies.is_empty() {
-            let cookie = cookies
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("; ");
-            request = request.header(header::COOKIE, cookie);
+            if let Some((_, flow)) = cookies.iter().find(|(key, _)| *key == FLOW_COOKIE) {
+                request = request.header("x-signin-flow", endpoints::flow_id(flow));
+            }
+            request = request.header(header::COOKIE, browser_cookies(cookies));
         }
         let body = body.map_or_else(Body::empty, Body::from);
         let response = app
@@ -836,7 +853,7 @@ mod tests {
         assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
         assert_eq!(reply.audit().fields["user"], "admin");
         assert!(!reply.audit().fields.contains_key("subject"));
-        assert_eq!(reply.parse::<Enrolled>().username, "admin");
+        assert_eq!(reply.body, "");
     }
 
     /// Opens an authorization request and signs in with `device`; returns the reply to `/login`.
@@ -846,7 +863,7 @@ mod tests {
         );
         let reply = call(&h.app, Method::GET, &authorize, None, &[], None).await;
         let flow = reply.cookie(FLOW_COOKIE).unwrap();
-        let reply = post(&h.app, "/login/options", &Empty {}, &[]).await;
+        let reply = post(&h.app, "/login/options", &Empty {}, &[(FLOW_COOKIE, &flow)]).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
         let ceremony = reply.cookie(CEREMONY_COOKIE).unwrap();
         let options: CredentialRequestOptions = reply.parse();
@@ -924,7 +941,7 @@ mod tests {
             .await
             .cookie(FLOW_COOKIE)
             .unwrap();
-        let options = post(&h.app, "/login/options", &Empty {}, &[]).await;
+        let options = post(&h.app, "/login/options", &Empty {}, &[(FLOW_COOKIE, &flow)]).await;
         let ceremony = options.cookie(CEREMONY_COOKIE).unwrap();
         let cookies = [
             (FLOW_COOKIE, flow.as_str()),
@@ -997,11 +1014,11 @@ mod tests {
         assert_eq!(reply.audit().fields["user"], "admin");
         assert_eq!(reply.audit().fields["subject"], ADMIN_UID);
         assert!(
-            reply
-                .headers
-                .get_all(header::SET_COOKIE)
-                .iter()
-                .any(|c| c.to_str().unwrap().starts_with(&format!("{FLOW_COOKIE}=;"))),
+            reply.headers.get_all(header::SET_COOKIE).iter().any(|c| c
+                .to_str()
+                .unwrap()
+                .starts_with(FLOW_COOKIE)
+                && c.to_str().unwrap().contains("Max-Age=0")),
             "flow cookie cleared"
         );
         let accepted = reply.parse::<SignedIn>().accepted.unwrap();
@@ -1030,7 +1047,7 @@ mod tests {
         )
         .await;
         assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
-        assert_eq!(reply.parse::<Enrolled>().username, "dana");
+        assert_eq!(reply.body, "");
 
         // Used up; and the admin's setup token is untouched by it.
         let reply = post(&h.app, "/setup/options", &Token { token: INVITATION }, &[]).await;
@@ -1361,6 +1378,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_passkey_prompt_belongs_to_its_request() {
+        let h = harness().await;
+        let mut device = device();
+        enrol(&h, &mut device).await;
+        let authorize = format!(
+            "/authorize?client_id=kubectl&redirect_uri=http%3A%2F%2F127.0.0.1%3A8000%2F&response_type=code&code_challenge={CHALLENGE}&code_challenge_method=S256"
+        );
+        let a = call(&h.app, Method::GET, &authorize, None, &[], None)
+            .await
+            .cookie(FLOW_COOKIE)
+            .unwrap();
+        let b = call(&h.app, Method::GET, &authorize, None, &[], None)
+            .await
+            .cookie(FLOW_COOKIE)
+            .unwrap();
+        let options = post(&h.app, "/login/options", &Empty {}, &[(FLOW_COOKIE, &a)]).await;
+        let ceremony = options.cookie(CEREMONY_COOKIE).unwrap();
+        let other = post(&h.app, "/login/options", &Empty {}, &[(FLOW_COOKIE, &b)]).await;
+        let second = other.cookie(CEREMONY_COOKIE).unwrap();
+        let assertion = device
+            .authenticate(&origin(), options.parse(), DefaultClientData)
+            .await
+            .unwrap();
+        let answer = Credential {
+            credential: &assertion,
+        };
+        let wrong = post(
+            &h.app,
+            "/login",
+            &answer,
+            &[(FLOW_COOKIE, &b), (CEREMONY_COOKIE, &ceremony)],
+        )
+        .await;
+        assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+        let right = post(
+            &h.app,
+            "/login",
+            &answer,
+            &[
+                (FLOW_COOKIE, &a),
+                (FLOW_COOKIE, &b),
+                (CEREMONY_COOKIE, &second),
+                (CEREMONY_COOKIE, &ceremony),
+            ],
+        )
+        .await;
+        assert_eq!(right.status, StatusCode::OK);
+        let assertion = device
+            .authenticate(&origin(), other.parse(), DefaultClientData)
+            .await
+            .unwrap();
+        let reply = post(
+            &h.app,
+            "/login",
+            &Credential {
+                credential: &assertion,
+            },
+            &[(FLOW_COOKIE, &b), (CEREMONY_COOKIE, &second)],
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn assertions_cannot_be_replayed() {
         let h = harness().await;
         let mut device = device();
@@ -1372,7 +1453,7 @@ mod tests {
             .await
             .cookie(FLOW_COOKIE)
             .unwrap();
-        let reply = post(&h.app, "/login/options", &Empty {}, &[]).await;
+        let reply = post(&h.app, "/login/options", &Empty {}, &[(FLOW_COOKIE, &flow)]).await;
         let ceremony = reply.cookie(CEREMONY_COOKIE).unwrap();
         let options: CredentialRequestOptions = reply.parse();
         let assertion = device
@@ -1476,21 +1557,6 @@ mod tests {
         let mut device = device();
         enrol(&h, &mut device).await;
         let reply = post(&h.app, "/login/options", &Empty {}, &[]).await;
-        let ceremony = reply.cookie(CEREMONY_COOKIE).unwrap();
-        let options: CredentialRequestOptions = reply.parse();
-        let assertion = device
-            .authenticate(&origin(), options, DefaultClientData)
-            .await
-            .unwrap();
-        let reply = post(
-            &h.app,
-            "/login",
-            &Credential {
-                credential: &assertion,
-            },
-            &[(CEREMONY_COOKIE, &ceremony)],
-        )
-        .await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST);
         assert_eq!(reply.kind(), "urn:zeabur-identity:problem:no-request");
     }
@@ -1672,8 +1738,17 @@ mod tests {
             } else {
                 "secret-forged-authorization-flow".to_owned()
             };
-            // Start a fresh ceremony after the flow expires, so the assertion itself verifies.
-            let options = post(&h.app, "/login/options", &Empty {}, &[]).await;
+            let options = post(
+                &h.app,
+                "/login/options",
+                &Empty {},
+                &[(FLOW_COOKIE, &rejected_flow)],
+            )
+            .await;
+            if case != "removed" {
+                assert_eq!(options.kind(), "urn:zeabur-identity:problem:no-request");
+                continue;
+            }
             let ceremony = options.cookie(CEREMONY_COOKIE).unwrap();
             let assertion = device
                 .authenticate(&origin(), options.parse(), DefaultClientData)
@@ -2716,7 +2791,7 @@ mod tests {
         async fn dana_with_password(h: &Harness) -> String {
             let reply = set_password(h, INVITATION, GOOD).await;
             assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
-            assert_eq!(reply.parse::<Enrolled>().username, "dana");
+            assert!(reply.parse::<Enrolled>().recovery_codes.is_none());
             reply.cookie(DEVICE_COOKIE).unwrap()
         }
 
@@ -2907,10 +2982,9 @@ mod tests {
             let offered = options(h, SETUP_TOKEN).await;
             assert_eq!(offered.status, StatusCode::OK, "{}", offered.body);
             let totp = offered.parse::<PasswordOptions>().totp.unwrap();
-            assert!(totp.uri.starts_with("otpauth://totp/"));
             assert!(totp.qr.path.starts_with('M'));
-            let secret = Secret::from_bytes(&base32(&totp.secret)).unwrap();
-            assert_eq!(totp.secret_display.replace(' ', ""), totp.secret);
+            let secret =
+                Secret::from_bytes(&base32(&totp.secret_display.replace(' ', ""))).unwrap();
             let sealed = totp.sealed;
             let setup = |code: String| {
                 let body = json_text(&PasswordSetup {
@@ -3112,12 +3186,16 @@ mod tests {
             }
             let flow = flow(&h).await;
             let request = Request::post("/login/password")
+                .header("x-signin-flow", endpoints::flow_id(&flow))
                 .header(header::ORIGIN, ISSUER)
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::ACCEPT_LANGUAGE, "zh-TW")
                 .header(
                     header::COOKIE,
-                    format!("{FLOW_COOKIE}={flow}; {DEVICE_COOKIE}={device}"),
+                    format!(
+                        "{FLOW_COOKIE}-{}={flow}; {DEVICE_COOKIE}={device}",
+                        endpoints::flow_id(&flow)
+                    ),
                 )
                 .body(Body::from(json_text(&PasswordLogin {
                     username: "dana",
@@ -3815,7 +3893,7 @@ mod tests {
         }
 
         fn secret_of(enrolment: &Enrolment) -> Secret {
-            Secret::from_bytes(&base32(&enrolment.secret)).unwrap()
+            Secret::from_bytes(&base32(&enrolment.secret_display.replace(' ', ""))).unwrap()
         }
 
         #[tokio::test]
@@ -4175,9 +4253,14 @@ mod tests {
     async fn sign_in_for_device(h: &Harness, device: &mut Device, user_code: &str) -> String {
         let reply = post(&h.app, "/device/code", &UserCode { user_code }, &[]).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-        assert_eq!(reply.parse::<SignedIn>().redirect_to, "/login");
+        assert!(
+            reply
+                .parse::<SignedIn>()
+                .redirect_to
+                .starts_with("/login?flow=")
+        );
         let flow = reply.cookie(FLOW_COOKIE).unwrap();
-        let options = post(&h.app, "/login/options", &Empty {}, &[]).await;
+        let options = post(&h.app, "/login/options", &Empty {}, &[(FLOW_COOKIE, &flow)]).await;
         let ceremony = options.cookie(CEREMONY_COOKIE).unwrap();
         let assertion = device
             .authenticate(&origin(), options.parse(), DefaultClientData)

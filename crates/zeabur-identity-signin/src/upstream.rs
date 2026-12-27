@@ -68,7 +68,7 @@ use zeabur_identity_core::crypto::{ct_eq, hex, random, sha256};
 use zeabur_identity_core::protocol::{
     ACCOUNT_PATH, UPSTREAM_CALLBACK_ROUTE, UPSTREAM_START_ROUTE, upstream_callback_path,
 };
-use zeabur_identity_oauth::endpoints::{FLOW_COOKIE, open_flow};
+use zeabur_identity_oauth::endpoints::{flow_id, open_flow};
 use zeabur_identity_oauth::{OneTimeIds, Use};
 use zeabur_identity_store::{
     Consume, CreateCredential, CredentialStore, Directory, NewExternal, SetupStore, User,
@@ -90,7 +90,7 @@ use crate::{
     valid_setup_token,
 };
 
-/// Cookie holding the sealed pending upstream request.
+/// Cookie prefix for sealed upstream requests. The suffix is the provider state.
 pub const UPSTREAM_COOKIE: &str = "__Host-zeabur-identity-upstream";
 const PURPOSE: &str = "zeabur-identity/upstream/v1";
 /// How long the user may spend at the provider.
@@ -164,12 +164,15 @@ struct Pending {
     state: String,
     nonce: String,
     verifier: String,
-    /// The enrolment token, when linking with one.
-    link: Option<String>,
-    /// The account session, when linking from the account page.
-    #[serde(default)]
-    account: Option<Bound>,
+    target: Target,
     expires_at: UnixTime,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+enum Target {
+    SignIn(String),
+    Link(String),
+    Account(Bound),
 }
 
 /// The account session and user that a link from the account page is for.
@@ -203,8 +206,8 @@ pub(crate) struct StartResponse {
     redirect_to: String,
 }
 
-fn redirect_uri(issuer: &str, provider: &ProviderId) -> String {
-    format!("{issuer}{}", upstream_callback_path(provider.as_str()))
+fn redirect_uri(issuer: &zeabur_identity_core::config::BaseUrl, provider: &ProviderId) -> String {
+    issuer.join(&upstream_callback_path(provider.as_str()))
 }
 
 fn random_text<const N: usize>() -> Result<String, Problem> {
@@ -225,20 +228,20 @@ async fn start<B: Backend, H: HttpClient>(
         let provider = service.provider(&provider).ok_or(UNKNOWN_PROVIDER)?;
         let Body(SameOrigin, request) = request?;
         let now = sign_in.oauth.now();
-        if let Some(token) = &request.token {
+        let target = if let Some(token) = request.token {
             // Linking: check the link and the account type now, so they fail before the user
             // leaves.
             let (_, user) =
-                valid_setup_token(&sign_in.setup, &sign_in.oauth.directory, token, now).await?;
+                valid_setup_token(&sign_in.setup, &sign_in.oauth.directory, &token, now).await?;
             let method = provider.sign_in_method().policy();
             check_account(&sign_in.oauth.directory, &user, method).await?;
+            Target::Link(token)
         } else {
-            // Signing in: there must be a pending request.
-            cookie(&headers, FLOW_COOKIE)
-                .and_then(|sealed| open_flow(&sign_in.oauth, sealed))
-                .ok_or(NO_REQUEST)?;
-        }
-        begin(&service, &provider, request.token, None, now).await
+            let flow = crate::request_flow(&headers)?;
+            open_flow(&sign_in.oauth, flow).ok_or(NO_REQUEST)?;
+            Target::SignIn(flow_id(flow))
+        };
+        begin(&service, &provider, target, now).await
     }
     .await;
     let record = Record {
@@ -257,8 +260,7 @@ async fn start<B: Backend, H: HttpClient>(
 async fn begin<B: Backend, H: HttpClient>(
     service: &Upstream<B, H>,
     provider: &Provider,
-    link: Option<String>,
-    account: Option<Bound>,
+    target: Target,
     now: UnixTime,
 ) -> Result<Response, Problem> {
     let sign_in = &service.sign_in;
@@ -269,13 +271,12 @@ async fn begin<B: Backend, H: HttpClient>(
         state: random_text::<32>()?,
         nonce: random_text::<32>()?,
         verifier: random_text::<32>()?,
-        link,
-        account,
+        target,
         expires_at: now.saturating_add(LIFETIME),
     };
     let challenge = URL_SAFE_NO_PAD.encode(sha256(pending.verifier.as_bytes()));
     let request = Authorization {
-        redirect_uri: &redirect_uri(sign_in.oauth.issuer.as_str(), provider.id()),
+        redirect_uri: &redirect_uri(&sign_in.oauth.issuer, provider.id()),
         state: &pending.state,
         nonce: &pending.nonce,
         challenge: &challenge,
@@ -297,13 +298,13 @@ async fn begin<B: Backend, H: HttpClient>(
                 .map_err(Problem::internal)
         })?;
     let mut response = json(StatusCode::OK, &StartResponse { redirect_to: url });
-    let cookie = format!(
-        "{UPSTREAM_COOKIE}={sealed}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={}",
-        LIFETIME.as_secs()
+    crate::set_cookie_with(
+        &mut response,
+        &format!("{UPSTREAM_COOKIE}-{}", pending.state),
+        &sealed,
+        LIFETIME.as_secs(),
+        "Lax",
     );
-    if let Ok(value) = HeaderValue::try_from(cookie) {
-        response.headers_mut().append(header::SET_COOKIE, value);
-    }
     Ok(response)
 }
 
@@ -341,7 +342,7 @@ async fn account_start<B: Backend, H: HttpClient>(
             user: account.user.name.clone(),
             subject: account.user.subject.clone(),
         };
-        begin(&service, &provider, None, Some(bound), now).await
+        begin(&service, &provider, Target::Account(bound), now).await
     }
     .await;
     let record = Record::account("account.upstream_link_started", user.as_ref(), &audit);
@@ -389,21 +390,12 @@ async fn finish_account_link<B: Backend>(
         ..Audit::default()
     };
     record(sign_in, &account.user, "AccountLinked", &audit, now).await;
-    let issuer = sign_in.oauth.issuer.as_str().trim_end_matches('/');
+    let account_url = sign_in.oauth.issuer.join(ACCOUNT_PATH);
     let mut response = StatusCode::SEE_OTHER.into_response();
-    if let Ok(value) = HeaderValue::try_from(format!("{issuer}{ACCOUNT_PATH}#notice=linked")) {
+    if let Ok(value) = HeaderValue::try_from(format!("{account_url}#notice=linked")) {
         response.headers_mut().insert(header::LOCATION, value);
     }
-    clear_cookie(&mut response, UPSTREAM_COOKIE, "Lax");
     Ok(response)
-}
-
-/// A failed callback: an HTML page in the user's language, never the provider's text. The
-/// detail names the audit log's `reason`, so an administrator can find the matching entry.
-fn failure(lang: Lang, reason: ErrorReason, detail: &str) -> Response {
-    let mut response = error_page(lang, reason, detail);
-    clear_cookie(&mut response, UPSTREAM_COOKIE, "Lax");
-    response
 }
 
 /// Why a callback failed: the audit `reason`, what the page says, and a note for the details.
@@ -483,6 +475,7 @@ async fn callback<B: Backend, H: HttpClient>(
     let configured = service.provider(&provider);
     let normalized_provider = configured.as_ref().map(|p| p.id().as_str());
     let mut event = "auth.upstream_callback";
+    let mut completed = None;
     let mut identity = None;
     let mut link_user = None;
     // Keep the protocol checks in order, but emit only after the complete operation has a result.
@@ -493,21 +486,22 @@ async fn callback<B: Backend, H: HttpClient>(
                 .into_owned()
                 .collect();
         let param = |name: &str| {
-            params
-                .iter()
-                .find(|(k, _)| k == name)
-                .map(|(_, v)| v.as_str())
+            let mut values = params.iter().filter(|(k, _)| k == name);
+            let (_, value) = values.next()?;
+            values.next().is_none().then_some(value.as_str())
         };
-        let pending: Option<Pending> = cookie(&headers, UPSTREAM_COOKIE)
+        let state = param("state").ok_or(("invalid_pending", ErrorReason::StateMismatch, None))?;
+        let name = format!("{UPSTREAM_COOKIE}-{state}");
+        let pending: Option<Pending> = cookie(&headers, &name)
             .and_then(|sealed| oauth.sealer.open(PURPOSE, sealed))
             .and_then(|json| serde_json::from_slice(&json).ok());
         let pending = pending
             .filter(|p| p.expires_at > now && p.provider.as_str() == provider)
             .ok_or(("invalid_pending", ErrorReason::StateMismatch, None))?;
-        event = match (&pending.account, &pending.link) {
-            (Some(_), _) => "account.upstream_linked",
-            (None, Some(_)) => "auth.account_link",
-            (None, None) => "auth.sign_in",
+        event = match &pending.target {
+            Target::Account(_) => "account.upstream_linked",
+            Target::Link(_) => "auth.account_link",
+            Target::SignIn(_) => "auth.sign_in",
         };
         let provider = service
             .provider(pending.provider.as_str())
@@ -516,18 +510,11 @@ async fn callback<B: Backend, H: HttpClient>(
         if *provider.issuer() != pending.issuer {
             return Err(("provider_changed", ErrorReason::ProviderFailed, None));
         }
-        // The provider refused, or the user cancelled (RFC 6749 §4.1.2.1).
-        let (Some(code), Some(state)) = (param("code"), param("state")) else {
-            return Err(("provider_denied", ErrorReason::ProviderDenied, None));
-        };
-        if !ct_eq(state.as_bytes(), pending.state.as_bytes())
-            || service
-                .used_states
-                .first_use(&pending.id, pending.expires_at, "", now)
-                != Use::First
-        {
+        if !ct_eq(state.as_bytes(), pending.state.as_bytes()) {
             return Err(("invalid_state", ErrorReason::StateMismatch, None));
         }
+        let code = param("code").filter(|code| !code.is_empty() && !params.iter().any(|(key, _)| key == "error"))
+            .ok_or(("provider_denied", ErrorReason::ProviderDenied, None))?;
         let iss = params
             .iter()
             .filter(|(k, _)| k == "iss")
@@ -535,9 +522,13 @@ async fn callback<B: Backend, H: HttpClient>(
         if !issuer_matches(iss, &pending.issuer) {
             return Err(("issuer_mismatch", ErrorReason::ProviderFailed, None));
         }
+        if service.used_states.first_use(&pending.id, pending.expires_at, "", now) != Use::First {
+            return Err(("invalid_state", ErrorReason::StateMismatch, None));
+        }
+        completed = Some(name);
         // Linking from the account page: the session that started must still be signed in.
-        let account = match &pending.account {
-            Some(bound) => {
+        let account = match &pending.target {
+            Target::Account(bound) => {
                 let account = current(sign_in, &headers, now)
                     .await
                     .map_err(|_problem| ("session_lookup_failed", ErrorReason::ServerError, None))?
@@ -546,12 +537,12 @@ async fn callback<B: Backend, H: HttpClient>(
                 identity = Some(account.user.clone());
                 Some(account)
             }
-            None => None,
+            Target::Link(_) | Target::SignIn(_) => None,
         };
         let exchange = Exchange {
             code,
             verifier: &pending.verifier,
-            redirect_uri: &redirect_uri(oauth.issuer.as_str(), provider.id()),
+            redirect_uri: &redirect_uri(&oauth.issuer, provider.id()),
             nonce: &pending.nonce,
         };
         let id = provider
@@ -583,7 +574,8 @@ async fn callback<B: Backend, H: HttpClient>(
             return finish_account_link(sign_in, &account, &provider, external, linked.is_some(), &requester, now)
                 .await;
         }
-        let Some(token) = pending.link else {
+        let Target::Link(token) = pending.target else {
+            let Target::SignIn(id) = pending.target else { return Err(("session_mismatch", ErrorReason::AccountSessionEnded, None)); };
             let linked = linked.ok_or(("account_unlinked", ErrorReason::AccountNotLinked, None))?;
             identity = oauth
                 .directory
@@ -604,7 +596,7 @@ async fn callback<B: Backend, H: HttpClient>(
                 return Err(("user_unavailable", ErrorReason::UserUnavailable, None));
             }
             refuse_admin(&oauth.directory, user, &provider).await?;
-            let flow = cookie(&headers, FLOW_COOKIE).ok_or(("missing_flow", ErrorReason::RequestExpired, None))?;
+            let flow = crate::selected_flow(&headers, &id).ok_or(("missing_flow", ErrorReason::RequestExpired, None))?;
             let authentication = provider.sign_in_method().authentication(user, name.clone(), linked.version, now);
             let location = finish(oauth, flow, authentication).await
                 .ok_or(("authorization_failed", ErrorReason::RequestExpired, None))?;
@@ -615,8 +607,7 @@ async fn callback<B: Backend, H: HttpClient>(
             sign_in
                 .passwords
                 .remember(&mut response, &headers, &user.subject);
-            clear_cookie(&mut response, UPSTREAM_COOKIE, "Lax");
-            clear_cookie(&mut response, FLOW_COOKIE, "Lax");
+            crate::clear_flow(&mut response, flow);
             return Ok(response);
         };
         // Linking with an enrolment link: same single-use gate as enrolling a passkey.
@@ -666,14 +657,13 @@ async fn callback<B: Backend, H: HttpClient>(
         };
         record(sign_in, &user, redeemed(&token), &audit, now).await;
         let apps = oauth.directory.apps();
-        let mut response = notice_page(
+        let response = notice_page(
             lang,
             m.upstream_linked_title,
             m.upstream_linked_body,
             &crate::pages::links(&apps),
         );
-        clear_cookie(&mut response, UPSTREAM_COOKIE, "Lax");
-        Ok(response)
+            Ok(response)
     }
     .await;
     let user = identity
@@ -691,7 +681,7 @@ async fn callback<B: Backend, H: HttpClient>(
         ..Record::default()
     };
     record.log(result.as_ref().err().map(|(reason, ..)| *reason));
-    match result {
+    let mut response = match result {
         Ok(response) => response,
         Err((reason, kind, note)) => {
             let provider = normalized_provider.unwrap_or("unknown");
@@ -699,7 +689,11 @@ async fn callback<B: Backend, H: HttpClient>(
             if let Some(note) = note {
                 detail = format!("{detail}: {note}");
             }
-            failure(lang, kind, &detail)
+            error_page(lang, kind, &detail)
         }
+    };
+    if let Some(name) = completed {
+        clear_cookie(&mut response, &name, "Lax");
     }
+    response
 }

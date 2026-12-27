@@ -608,6 +608,17 @@ async fn unique_unknown_identifiers_never_read_resources() {
 }
 
 #[tokio::test]
+async fn unusable_client_is_not_offered_for_sign_in() {
+    let id = "a".repeat(64);
+    let mut invalid = client("dashboard");
+    invalid.spec.redirect_uris = vec!["https://example.com:99999/".into()];
+    let (_mock, directory) = Mock::new(vec![client(&id), invalid], vec![]).await;
+    for name in [id.as_str(), "dashboard"] {
+        assert!(directory.client(name).await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
 async fn client_create_delete_events_update_existence_index() {
     let (mock, directory) = Mock::new(vec![], vec![]).await;
     let mut created = client("created");

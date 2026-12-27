@@ -13,18 +13,18 @@
 //! [`FAILURE_WINDOW`]: zeabur_identity_oauth::device::FAILURE_WINDOW
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::Response;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use zeabur_identity_oauth::device_flow::{self, Begin};
-use zeabur_identity_oauth::endpoints::{FLOW_COOKIE, LOGIN_PATH};
+use zeabur_identity_oauth::endpoints::login;
 use zeabur_identity_store::Directory as _;
 
 use crate::device::Requester;
 use crate::problem::Problem;
 use crate::request::{Body, SameOrigin};
-use crate::{Backend, Shared, json, set_cookie_with};
+use crate::{Backend, Shared, json};
 
 const CODE_NOT_FOUND: Problem = Problem::new(
     StatusCode::BAD_REQUEST,
@@ -55,7 +55,7 @@ pub(crate) struct CodeRequest {
 /// Where the sign-in continues.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct CodeAccepted {
-    redirect_to: &'static str,
+    redirect_to: String,
 }
 
 /// The approval ticket from the page's fragment.
@@ -104,14 +104,10 @@ pub(crate) async fn enter<B: Backend>(
             sealed_flow,
             max_age,
         } => {
-            let mut response = json(
-                StatusCode::OK,
-                &CodeAccepted {
-                    redirect_to: LOGIN_PATH,
-                },
-            );
-            // Lax, as `/authorize` sets it: the upstream providers come back cross-site.
-            set_cookie_with(&mut response, FLOW_COOKIE, &sealed_flow, max_age, "Lax");
+            let (redirect_to, cookie) = login(&sealed_flow, max_age)
+                .map_err(|_error| Problem::internal("invalid device flow"))?;
+            let mut response = json(StatusCode::OK, &CodeAccepted { redirect_to });
+            response.headers_mut().append(header::SET_COOKIE, cookie);
             return Ok(response);
         }
         Begin::NotFound => "not_found",

@@ -98,7 +98,17 @@ pub struct NewClient {
 /// Returns [`ClientError`] for a value the `OAuthClient` schema would reject, or when randomness
 /// fails.
 pub fn register(new: NewClient, namespace: &str) -> Result<ClientRegistration, ClientError> {
-    validate(&new)?;
+    let mut spec = OAuthClientSpec {
+        display_name: new.display_name,
+        kind: new.kind,
+        grant_types: grant_types(&new.grant_types),
+        redirect_uris: new.redirect_uris,
+        audiences: new.audiences,
+        secret_hash: None,
+        id_token_signing_alg: new.id_token_signing_alg,
+        home_url: new.home_url,
+    };
+    validate(&new.client_id, &spec)?;
     let secret = match new.kind {
         ClientType::Public => None,
         ClientType::Confidential => {
@@ -107,24 +117,16 @@ pub fn register(new: NewClient, namespace: &str) -> Result<ClientRegistration, C
             Some(hex(&bytes))
         }
     };
+    spec.secret_hash = secret
+        .as_deref()
+        .map(|secret| token_hash(secret.as_bytes()));
     let manifest = OAuthClient {
         metadata: ObjectMeta {
             name: Some(new.client_id.clone()),
             namespace: Some(namespace.to_owned()),
             ..ObjectMeta::default()
         },
-        spec: OAuthClientSpec {
-            display_name: new.display_name,
-            kind: new.kind,
-            grant_types: grant_types(&new.grant_types),
-            redirect_uris: new.redirect_uris,
-            audiences: new.audiences,
-            secret_hash: secret
-                .as_deref()
-                .map(|secret| token_hash(secret.as_bytes())),
-            id_token_signing_alg: new.id_token_signing_alg,
-            home_url: new.home_url,
-        },
+        spec,
     };
     Ok(ClientRegistration {
         client_id: new.client_id,
@@ -144,9 +146,14 @@ fn grant_types(grants: &[GrantType]) -> Option<Vec<GrantType>> {
     (listed != GrantType::DEFAULT).then_some(listed)
 }
 
-fn validate(new: &NewClient) -> Result<(), ClientError> {
-    if !is_client_id(&new.client_id) {
-        return Err(ClientError::InvalidClientId(new.client_id.clone()));
+/// Checks the client settings used by registration and sign-in.
+///
+/// # Errors
+///
+/// Returns the first invalid setting.
+pub fn validate(id: &str, new: &OAuthClientSpec) -> Result<(), ClientError> {
+    if !is_client_id(id) {
+        return Err(ClientError::InvalidClientId(id.to_owned()));
     }
     if new
         .display_name
@@ -155,10 +162,11 @@ fn validate(new: &NewClient) -> Result<(), ClientError> {
     {
         return Err(ClientError::DisplayNameTooLong);
     }
-    if new.grant_types.is_empty() {
+    let grants = new.grant_types.as_deref().unwrap_or(&GrantType::DEFAULT);
+    if grants.is_empty() {
         return Err(ClientError::NoGrantType);
     }
-    if !new.grant_types.contains(&GrantType::AuthorizationCode) {
+    if !grants.contains(&GrantType::AuthorizationCode) {
         if !new.redirect_uris.is_empty() {
             return Err(ClientError::UnusedRedirectUri);
         }
@@ -234,6 +242,7 @@ pub fn redirect_uri_allowed(uri: &str) -> bool {
         _ => false,
     };
     origin_allowed
+        && url.port() != Some(0)
         && url.as_str() == uri
         && percent_encoding_well_formed(uri)
         && url.fragment().is_none()
@@ -353,6 +362,8 @@ mod tests {
             assert!(redirect_uri_allowed(allowed), "{allowed}");
         }
         for forbidden in [
+            "https://example.com:0/",
+            "http://127.0.0.1:0/",
             // Not https or loopback (RFC 9700 §2.1, RFC 8252 §7.3).
             "http://localhost:8000/",
             // A fragment or user information.

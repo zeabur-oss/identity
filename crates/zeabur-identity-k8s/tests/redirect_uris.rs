@@ -29,7 +29,11 @@ mod tests {
             ("http", Some(Host::Ipv6(ip))) => ip == Ipv6Addr::LOCALHOST,
             _ => false,
         };
-        origin && url.fragment().is_none() && url.username().is_empty() && url.password().is_none()
+        origin
+            && url.port() != Some(0)
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
     }
 
     proptest! {

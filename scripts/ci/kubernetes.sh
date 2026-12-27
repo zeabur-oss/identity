@@ -52,7 +52,7 @@ cargo nextest run --locked --test-threads 1 --run-ignored only -E 'binary(upgrad
 ./scripts/build-image.sh zeabur-identity:e2e
 image=$(k3d_push zeabur-identity:e2e "$cluster" "zeabur-identity:e2e-${work##*.}")
 export ZEABUR_IDENTITY_E2E_IMAGE="$image"
-# Deletes and replaces the CRDs, so it runs alone.
+# The chart test signs in after upgrade and clean install. It replaces the CRDs and runs alone.
 cargo nextest run --locked --run-ignored only -E 'binary(chart)'
 ZEABUR_IDENTITY_E2E_AUTHN_DIR="$work/authn" \
   ZEABUR_IDENTITY_E2E_MEASUREMENTS="$work/measurements.json" \

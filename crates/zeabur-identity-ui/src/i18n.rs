@@ -338,6 +338,7 @@ pub struct Messages {
     pub err_admin_passkey: ErrorText,
     pub err_setup_link: ErrorText,
     pub err_server: ErrorText,
+    pub device_retry: &'static str,
     pub device_title: &'static str,
     pub device_body: &'static str,
     pub device_code_label: &'static str,

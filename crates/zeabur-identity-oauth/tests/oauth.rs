@@ -415,10 +415,59 @@ mod tests {
         format!("/authorize?{}", query(&pairs))
     }
 
+    #[tokio::test]
+    async fn separate_requests_get_separate_login_pages() {
+        let h = harness().await;
+        let a = get(&h.app, &kubectl_authorize(&[])).await;
+        let b = get(&h.app, &kubectl_authorize(&[])).await;
+        assert_ne!(a.location(), b.location());
+        assert_ne!(
+            a.headers[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split_once('=')
+                .unwrap()
+                .0,
+            b.headers[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split_once('=')
+                .unwrap()
+                .0
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_sign_in_never_opens_a_prompt() {
+        let h = harness().await;
+        let uri = kubectl_authorize(&[("login_hint", &"x".repeat(4096))]);
+        let reply = get(&h.app, &uri).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert!(!reply.headers.contains_key(header::SET_COOKIE));
+        let pushed = post(
+            &h.app,
+            "/par",
+            &[
+                ("client_id", "kubectl"),
+                ("redirect_uri", KUBECTL_REDIRECT),
+                ("response_type", "code"),
+                ("code_challenge", CHALLENGE),
+                ("code_challenge_method", "S256"),
+                ("login_hint", &"x".repeat(4096)),
+            ],
+            None,
+        )
+        .await;
+        assert_eq!(pushed.error(), "invalid_request");
+    }
+
     fn flow_cookie(reply: &Reply) -> String {
         let cookie = reply.headers[header::SET_COOKIE].to_str().unwrap();
         cookie
-            .strip_prefix(&format!("{FLOW_COOKIE}="))
+            .strip_prefix(&format!("{FLOW_COOKIE}-"))
+            .unwrap()
+            .split_once('=')
+            .map(|(_, value)| value)
             .unwrap()
             .split(';')
             .next()
@@ -581,7 +630,7 @@ mod tests {
         let h = harness().await;
         let reply = get(&h.app, &kubectl_authorize(&[])).await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER);
-        assert_eq!(reply.location(), "/login");
+        assert!(reply.location().starts_with("/login?flow="));
         let cookie = reply.headers[header::SET_COOKIE].to_str().unwrap();
         for attribute in ["Path=/", "Secure", "HttpOnly", "SameSite=Lax"] {
             assert!(cookie.contains(attribute), "{cookie}");
@@ -1486,7 +1535,7 @@ mod tests {
             .collect();
         let reply = post(&h.app, "/authorize", &pairs, None).await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER);
-        assert_eq!(reply.location(), "/login");
+        assert!(reply.location().starts_with("/login?flow="));
     }
 
     #[tokio::test]
@@ -1994,7 +2043,12 @@ mod tests {
         // There is no single sign-on session. A request with max_age always goes to the sign-in
         // page, so its tokens carry the new auth_time.
         let uri = kubectl_authorize(&[("max_age", "600")]);
-        assert_eq!(get(&h.app, &uri).await.location(), "/login");
+        assert!(
+            get(&h.app, &uri)
+                .await
+                .location()
+                .starts_with("/login?flow=")
+        );
         let fresh = tokens_of(&exchange(&h, &sign_in(&h, "alice", &uri).await).await);
         let (_, id) = verify(&h, fresh.id_token.as_deref().unwrap(), "kubectl");
         assert_eq!(id.auth_time, Some(START + 30 * 60));

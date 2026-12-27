@@ -25,8 +25,7 @@ use crate::verification::{
     ApprovalRequest, CodeAccepted, CodeRequest, Decided, DecisionRequest, DeviceRequest,
 };
 use crate::{
-    SetupOptionsRequest, SetupRequest as PasskeySetup, SetupResponse, SignInRequest,
-    SignInResponse, WebAuthnJson,
+    SetupOptionsRequest, SetupRequest as PasskeySetup, SignInRequest, SignInResponse, WebAuthnJson,
 };
 
 const PATH: &str = "ui/src/contract.ts";
@@ -90,17 +89,13 @@ fn routes(g: &mut Generators) -> Vec<Route> {
         g.route::<ApprovalRequest, DeviceRequest>("deviceApproval", "POST", "/device/approval"),
         g.route::<DecisionRequest, Decided>("deviceDecision", "POST", "/device/decision"),
         g.route::<SetupOptionsRequest, WebAuthnJson>("setupOptions", "POST", "/setup/options"),
-        g.route::<PasskeySetup, SetupResponse<'static>>("setup", "POST", "/setup"),
+        g.route::<PasskeySetup, ()>("setup", "POST", "/setup"),
         g.route::<OptionsRequest, SetupOptions>(
             "passwordSetupOptions",
             "POST",
             "/setup/password/options",
         ),
-        g.route::<PasswordSetup, PasswordSetUp<'static>>(
-            "passwordSetup",
-            "POST",
-            "/setup/password",
-        ),
+        g.route::<PasswordSetup, PasswordSetUp>("passwordSetup", "POST", "/setup/password"),
         g.route::<(), WebAuthnJson>("sessionOptions", "POST", "/account/session/options"),
         g.route::<AssertionRequest, AccountSignedIn>("signIn", "POST", "/account/session"),
         g.route::<PasswordSignIn, AccountSignedIn>(

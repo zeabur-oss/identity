@@ -75,7 +75,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "identity.labels" . | nindent 8 }}
+        app.kubernetes.io/name: zeabur-identity-setup
     spec:
       restartPolicy: Never
       serviceAccountName: zeabur-identity-setup
@@ -115,12 +115,5 @@ spec:
             runAsNonRoot: true
             capabilities:
               drop: [ALL]
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "identity.placement" . | nindent 6 }}
 {{- end }}

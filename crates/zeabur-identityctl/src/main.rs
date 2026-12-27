@@ -106,15 +106,34 @@ async fn run(cli: Cli) -> Result<(), Failure> {
         Command::Rbac { namespace } => {
             print_json(zeabur_identity_k8s::rbac::manifests_json(&namespace))
         }
-        Command::Manifests(args) => print_json(zeabur_identity_k8s::deployment::manifests_json(
-            &args.namespace,
-            &args.issuer,
-            &zeabur_identity_k8s::deployment::Options {
-                image: args.image.clone(),
-                serve_args: args.serve_args.clone(),
-                config_secret: args.config_secret.clone(),
-            },
-        )),
+        Command::Manifests(args) => {
+            use clap::{CommandFactory as _, FromArgMatches as _};
+            use zeabur_identity_k8s::config::ServeArgs;
+
+            // The pod does not inherit the operator's environment.
+            let matches = ServeArgs::command()
+                .mut_args(|arg| arg.env(None::<&str>))
+                .try_get_matches_from(
+                    std::iter::once("zeabur-identity")
+                        .chain(args.serve_args.iter().map(String::as_str)),
+                )
+                .map_err(|error| Failure::new(Kind::InvalidCommandLine, error.to_string()))?;
+            let mut serve = ServeArgs::from_arg_matches(&matches)
+                .map_err(|error| Failure::new(Kind::InvalidCommandLine, error.to_string()))?;
+            serve.issuer.get_or_insert_with(|| args.issuer.clone());
+            serve
+                .config()
+                .map_err(|error| Failure::new(Kind::InvalidCommandLine, error.to_string()))?;
+            print_json(zeabur_identity_k8s::deployment::manifests_json(
+                &args.namespace,
+                &args.issuer,
+                &zeabur_identity_k8s::deployment::Options {
+                    image: args.image.clone(),
+                    serve_args: args.serve_args.clone(),
+                    config_secret: args.config_secret.clone(),
+                },
+            ))
+        }
         Command::Resources => resources(),
         Command::KubeConfig(args) => kube_config(&args).await,
         Command::Invite(args) => invite(&args).await,
@@ -247,10 +266,10 @@ async fn account_type(args: &AccountTypeArgs) -> Result<(), Failure> {
     .map_err(|error| Failure::from_error(&error))?;
     let note = match account_type {
         AccountType::Admin => {
-            "is now an admin account. It signs in with a passkey only; sessions from GitHub or Google end at their next refresh."
+            "is now an admin account. The cluster's admin sign-in settings apply. Sessions that no longer qualify end at their next refresh."
         }
         AccountType::Regular => {
-            "is now a regular account. Its tokens lose the admins group at the next refresh, within 5 minutes."
+            "is now a regular account. New tokens no longer carry the admins group. Existing tokens keep it until they expire."
         }
     };
     output::stderr(&format!("{} {note}", args.username));

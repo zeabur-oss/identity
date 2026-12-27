@@ -16,7 +16,9 @@ scenario is `tests/e2e.rs`:
 5. Check that the pod's working set after the sign-in is at most 30 MiB.
 
 `tests/chart.rs` upgrades a released Helm chart to this one and rolls it back, and checks the custom
-resource definitions after each step.
+resource definitions after each step. It signs in with a passkey enrolled before the upgrade and
+with a new administrator's passkey on a clean install. It requests sign-in options from every Ready
+endpoint and completes sign-in through the Service.
 
 ## Running it
 

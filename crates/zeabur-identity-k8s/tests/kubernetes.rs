@@ -543,6 +543,12 @@ mod tests {
                 None,
             ),
             (
+                &"a".repeat(64),
+                ClientType::Public,
+                &["https://app.example.com/cb"][..],
+                None,
+            ),
+            (
                 "c14",
                 ClientType::Public,
                 &["https://app.example.com/cb", "http://[::2]/cb"][..],
@@ -1355,7 +1361,10 @@ mod tests {
             assert_eq!(status, 303);
             let cookie = headers["set-cookie"].to_str().unwrap();
             let flow = cookie
-                .strip_prefix(&format!("{FLOW_COOKIE}="))
+                .strip_prefix(&format!("{FLOW_COOKIE}-"))
+                .unwrap()
+                .split_once('=')
+                .map(|(_, value)| value)
                 .unwrap()
                 .split(';')
                 .next()

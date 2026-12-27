@@ -97,8 +97,6 @@ mod tests {
             nonce: Some("n".into()),
             code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
             audience: "kubernetes".into(),
-            force_login: false,
-            max_age: None,
             login_hint: None,
         }
     }
