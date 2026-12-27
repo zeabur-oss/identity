@@ -123,6 +123,7 @@ Then:
   [provision them from a directory](docs/users/provisioning.mdx) with a small sync script.
 - `zeabur-identityctl invite --username alice` to generate a one-time link for you to send. It needs the server
   started with `--invitations`, as above; without it the link cannot be redeemed.
+  If you create a `User` yourself, `metadata.name` must match `spec.username`.
 
 ### Let an agent do it
 

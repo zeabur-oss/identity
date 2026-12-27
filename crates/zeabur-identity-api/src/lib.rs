@@ -152,6 +152,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn new_users_must_have_their_username_as_their_name() {
+        let crd = user::User::crd();
+        let root = crd.spec.versions[0]
+            .schema
+            .as_ref()
+            .unwrap()
+            .open_api_v3_schema
+            .as_ref()
+            .unwrap();
+        assert!(root.x_kubernetes_validations.iter().flatten().any(|rule| {
+            rule.optional_old_self == Some(true)
+                && rule.rule == "oldSelf.hasValue() || self.metadata.name == self.spec.username"
+                && rule.message.as_deref()
+                    == Some("metadata.name must be the same as spec.username")
+        }));
+    }
+
     /// The chart's CRDs must match the code, one JSON document each. Regenerate with
     /// `cargo run -q -- crds | jq -r '.items[] | "---", tojson' >
     /// deploy/chart/identity/crds/crds.yaml`.

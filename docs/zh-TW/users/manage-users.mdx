@@ -32,7 +32,9 @@ Zeabur Identity 會將使用者、通行密鑰與工作階段存成 Kubernetes �
 | `Invitation` | `zbinvite` | 一個尚未使用的一次性連結 | `zeabur-identityctl invite`；Zeabur Identity 會在連結使用後或到期時刪除 |
 | `Grant` | `zbgrant` | 一個已登入的工作階段：應用程式使用 `g-…`，帳號頁使用 `s-…` | Zeabur Identity，在每次登入時建立 |
 
-`Credential`、`Invitation` 與 `Grant` 都帶有標籤 `identity.zeabur.com/user=<username>`。使用 `-l identity.zeabur.com/user=alice`，就能選出屬於 `alice` 的這些物件。
+建立 `User` 時，`metadata.name` 必須和 `spec.username` 相同。
+
+`Credential`、`Invitation` 與 `Grant` 都帶有標籤 `identity.zeabur.com/user=<metadata.name>`。使用 `-l identity.zeabur.com/user=alice`，就能選出屬於 `alice` 的這些物件。
 
 一般帳號的權杖預設有效期限為 10 分鐘，管理員帳號則為 5 分鐘。工作階段設定請見[管理員帳號與工作階段](./admin-sessions.mdx)。
 
@@ -55,6 +57,8 @@ link=$(zeabur-identityctl invite --username "$USER_NAME" --display-name "$DISPLA
 這個指令會建立使用者 `alice`，將她加入 `dev` 群組，並輸出一次性設定連結。要加入多個群組，請重複指定 `--group`。
 
 連結的有效期限為 7 天，不能延長。要縮短期限，可以指定 `--valid-for 24h`。
+
+如果既有 `User` 的物件名稱和使用者名稱不同，請在 `invite` 和 `setup-link` 指令中指定物件名稱。
 
 `--group`、`--admin` 與 `--display-name` 只在建立新使用者時生效。既有使用者可以依照登入政策，透過邀請新增通行密鑰、設定密碼或連結外部帳號。邀請不會變更群組或顯示名稱。
 

@@ -42,6 +42,7 @@ struct Backend {
     gets: HashMap<String, usize>,
     lists: HashMap<&'static str, usize>,
     fail_gets: bool,
+    fail_user_list: bool,
     requests: mpsc::UnboundedSender<BackendRequest>,
 }
 
@@ -52,6 +53,9 @@ async fn kubernetes(
     let (request, _) = request.into_parts();
     assert_eq!(request.method, Method::GET);
     let path = request.uri.path();
+    if path.starts_with("/api/v1/namespaces/test/configmaps/") {
+        return status(StatusCode::NOT_FOUND, "NotFound");
+    }
     let collection = path
         .strip_prefix("/apis/identity.zeabur.com/v1alpha1/")
         .unwrap();
@@ -92,9 +96,34 @@ async fn kubernetes(
             .unwrap()
             .contains("as=PartialObjectMetadata")
     });
-    assert_eq!(metadata_only, resource == USERS);
     let is_watch = form_urlencoded::parse(request.uri.query().unwrap_or_default().as_bytes())
         .any(|(key, value)| key == "watch" && value == "true");
+    if resource == USERS && !metadata_only && !is_watch {
+        assert!(namespaced.is_some());
+        *backend.lists.entry(USERS).or_default() += 1;
+        // An empty first page with a continue token does not prove the username is free.
+        if !request
+            .uri
+            .query()
+            .unwrap_or_default()
+            .contains("continue=next")
+        {
+            return Json(ObjectList::<UserObject> {
+                types: TypeMeta::list::<UserObject>(),
+                metadata: ListMeta {
+                    continue_: Some("next".into()),
+                    ..ListMeta::default()
+                },
+                items: Vec::new(),
+            })
+            .into_response();
+        }
+        if backend.fail_user_list {
+            return status(StatusCode::INTERNAL_SERVER_ERROR, "InternalError");
+        }
+        return list(backend.users.values().cloned().collect()).into_response();
+    }
+    assert_eq!(metadata_only, resource == USERS);
     let (sender, receiver) = mpsc::unbounded_channel();
     let request = if is_watch {
         BackendRequest::Watch(resource, sender)
@@ -272,6 +301,7 @@ impl Mock {
             gets: HashMap::new(),
             lists: HashMap::new(),
             fail_gets: false,
+            fail_user_list: false,
             requests,
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -852,4 +882,132 @@ async fn all_namespace_indexes_read_objects_in_their_metadata_namespace() {
     let gets = &mock.backend.lock().await.gets;
     assert_eq!(gets.get("users/alice"), Some(&1));
     assert_eq!(gets.get("oauthclients/known"), Some(&1));
+}
+
+fn legacy(name: &str) -> UserObject {
+    let mut object = user(name, &format!("uid-{name}"));
+    object.spec.username = "alice".into();
+    object
+}
+
+/// Exercise the checks at sign-in completion, refresh and the account page.
+async fn check_access(directory: &KubeDirectory, name: &str, allowed: bool) {
+    use zeabur_identity_api::client::GrantType;
+    use zeabur_identity_core::clock::UnixTime;
+    use zeabur_identity_oauth::authorize::{self, Authentication};
+    use zeabur_identity_oauth::params::Params;
+    use zeabur_identity_oauth::standing::{self, Failure, SignIn};
+    use zeabur_identity_store::{ACCOUNT_CLIENT, NewGrant};
+
+    let client = directory.client("app").await.unwrap().unwrap();
+    let params = Params::parse(
+        b"client_id=app&response_type=code&redirect_uri=https://example.com/callback\
+          &code_challenge_method=S256&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    )
+    .unwrap();
+    let request = authorize::validate(&params, Some(&client)).unwrap();
+    let auth = Authentication {
+        user: name.into(),
+        subject: format!("uid-{name}"),
+        auth_time: UnixTime::from_secs(100),
+        amr: vec!["swk".into()],
+        credential: None,
+        credential_version: None,
+        user_verified: true,
+        device_bound: true,
+    };
+    let mut grant = NewGrant {
+        name: "grant".into(),
+        user: auth.user.clone(),
+        subject: Some(auth.subject.clone()),
+        client: client.id.clone(),
+        client_uid: Some(client.uid.clone()),
+        grant_type: Some(GrantType::AuthorizationCode),
+        audience: request.audience.clone(),
+        scopes: request.scopes.clone(),
+        auth_time: auth.auth_time,
+        amr: auth.amr.clone(),
+        expires_at: UnixTime::from_secs(200),
+        initial_hash: String::new(),
+        session_hash: String::new(),
+        credential: None,
+        credential_version: None,
+        user_verified: true,
+        device_bound: true,
+    };
+    let sign_in = standing::check(directory, SignIn::Code(&auth, &request), None).await;
+    let refresh = standing::check(directory, SignIn::Session(&grant), Some(&client)).await;
+    grant.client = ACCOUNT_CLIENT.into();
+    let account = standing::check(directory, SignIn::Session(&grant), None).await;
+    for result in [sign_in, refresh, account] {
+        if allowed {
+            assert_eq!(result.unwrap().0.username, "alice");
+        } else {
+            assert!(
+                matches!(result, Err(Failure::Refused("user_disabled"))),
+                "{name}"
+            );
+        }
+    }
+    let found = directory
+        .user_by_subject(&auth.subject)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.disabled, !allowed);
+}
+
+#[tokio::test]
+async fn a_unique_legacy_username_can_sign_in_and_refresh() {
+    let (_mock, directory) = Mock::new(
+        vec![client("app")],
+        vec![legacy("old"), user("bob", "uid-bob")],
+    )
+    .await;
+    check_access(&directory, "old", true).await;
+}
+
+#[tokio::test]
+async fn only_the_matching_user_can_sign_in_and_refresh() {
+    let (mock, directory) = Mock::new(
+        vec![client("app")],
+        vec![legacy("old"), user("alice", "uid-alice")],
+    )
+    .await;
+    check_access(&directory, "alice", true).await;
+    assert_eq!(mock.backend.lock().await.lists[USERS], 1);
+    check_access(&directory, "old", false).await;
+}
+
+#[tokio::test]
+async fn two_legacy_users_with_one_username_are_both_refused() {
+    let (_mock, directory) =
+        Mock::new(vec![client("app")], vec![legacy("first"), legacy("second")]).await;
+    for name in ["first", "second"] {
+        check_access(&directory, name, false).await;
+    }
+}
+
+#[tokio::test]
+async fn another_users_object_name_also_reserves_the_username() {
+    let (mock, directory) = Mock::new(vec![client("app")], vec![legacy("old")]).await;
+    let mut other = user("alice", "uid-alice");
+    other.spec.username = "bob".into();
+    mock.put_user(other).await;
+    check_access(&directory, "old", false).await;
+}
+
+#[tokio::test]
+async fn a_failed_username_check_is_a_backend_error() {
+    let (mock, directory) = Mock::new(vec![], vec![legacy("old")]).await;
+    mock.backend.lock().await.fail_user_list = true;
+    for result in [
+        directory.user("old").await,
+        directory.user_by_subject("uid-old").await,
+    ] {
+        assert!(
+            matches!(result, Err(super::StoreError::Backend(_))),
+            "{result:?}"
+        );
+    }
 }

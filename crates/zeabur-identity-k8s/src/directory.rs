@@ -46,6 +46,7 @@ use zeabur_identity_core::account::{AccountType, SETTINGS_CONFIG_MAP, Settings};
 use zeabur_identity_keys::Algorithm;
 use zeabur_identity_store::{App, Client, Directory, StoreError, User};
 
+use crate::users::username_conflict;
 use crate::watch::relisting_watcher;
 
 /// Maximum startup wait for complete directory metadata snapshots.
@@ -149,11 +150,25 @@ impl KubeDirectory {
     }
 
     async fn read_user(api: &Api<UserObject>, name: &str) -> Result<Option<User>, StoreError> {
-        Ok(api
-            .get_opt(name)
-            .await
-            .map_err(StoreError::backend)?
-            .and_then(convert))
+        let object = api.get_opt(name).await.map_err(StoreError::backend)?;
+        let Some(mut user) = object.and_then(convert) else {
+            return Ok(None);
+        };
+        if user.name != user.username
+            && let Some(other_user) = username_conflict(api, &user.username, Some(&user.name))
+                .await
+                .map_err(StoreError::backend)?
+        {
+            tracing::warn!(
+                event = "username_conflict",
+                user = %user.name,
+                username = %user.username,
+                %other_user,
+                "another User has this username or object name"
+            );
+            user.disabled = true;
+        }
+        Ok(Some(user))
     }
 
     fn indexed_client(&self, id: &str) -> Option<Arc<OAuthClient>> {

@@ -1,8 +1,7 @@
-//! Credentials stored by released versions, read through this version's CRD.
+//! Objects stored before a CRD upgrade, read and updated through this version's CRDs.
 //!
-//! The test replaces the cluster's `Credential` CRD with a released one and back, so it runs
-//! alone, after the other cluster tests:
-//! `cargo nextest run --run-ignored only -E 'binary(upgrade)'`.
+//! These tests replace cluster-wide CRDs. Run them one at a time after the other cluster tests:
+//! `cargo nextest run --test-threads 1 --run-ignored only -E 'binary(upgrade)'`.
 
 #[cfg(test)]
 mod tests {
@@ -14,7 +13,7 @@ mod tests {
     use kube::api::{Api, ApiResource, DeleteParams, PostParams};
     use kube::core::Object;
     use kube::core::object::NotUsed;
-    use kube::{Client, Config, Resource as _, ResourceExt as _};
+    use kube::{Client, Config, CustomResourceExt as _, Resource as _, ResourceExt as _};
     use serde::{Deserialize, Serialize};
     use zeabur_identity_api::credential::{Credential, CredentialKind, CredentialSpec, Passkey};
     use zeabur_identity_api::upstream::{ExternalId, Issuer, Subject};
@@ -97,6 +96,90 @@ mod tests {
 
     fn current_crds() -> Vec<CustomResourceDefinition> {
         definitions()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a Kubernetes cluster (KUBECONFIG); replaces the User CRD"]
+    async fn only_new_users_must_match_their_username() {
+        let mut suffix = [0_u8; 4];
+        aws_lc_rs::rand::fill(&mut suffix).unwrap();
+        let namespace = format!("user-upgrade-{:08x}", u32::from_be_bytes(suffix));
+        kubectl(&["create", "namespace", &namespace], "");
+        let users: Api<UserObject> =
+            Api::namespaced(Client::try_default().await.unwrap(), &namespace);
+        let current = UserObject::crd();
+        let mut old = current.clone();
+        let schema = old.spec.versions[0].schema.as_mut().unwrap();
+        schema
+            .open_api_v3_schema
+            .as_mut()
+            .unwrap()
+            .x_kubernetes_validations = None;
+        apply(&old);
+        kubectl(
+            &[
+                "wait",
+                "--for=condition=Established",
+                "crd/users.identity.zeabur.com",
+            ],
+            "",
+        );
+
+        // The API server can still serve the previous schema just after each apply.
+        let pp = PostParams::default();
+        let legacy = UserObject::new(
+            "old",
+            UserSpec {
+                username: "alice".into(),
+                ..UserSpec::default()
+            },
+        );
+        let created = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match users.create(&pp, &legacy).await {
+                    Ok(user) => break user,
+                    Err(kube::Error::Api(status)) if status.code == 422 => {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        })
+        .await;
+        apply(&current);
+        let mut stored = created.expect("the previous schema must admit the old User");
+        let probe = UserObject::new("new", legacy.spec);
+        let dry_run = PostParams {
+            dry_run: true,
+            ..PostParams::default()
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match users.create(&dry_run, &probe).await {
+                    Err(kube::Error::Api(status)) if status.code == 422 => {
+                        assert!(
+                            status
+                                .message
+                                .contains("metadata.name must be the same as spec.username"),
+                            "{status:?}"
+                        );
+                        break;
+                    }
+                    Ok(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        })
+        .await
+        .expect("the new schema must refuse a mismatched User");
+
+        stored.spec.disabled = true;
+        stored.labels_mut().insert("team".into(), "ops".into());
+        let updated = users.replace("old", &pp, &stored).await.unwrap();
+        assert!(updated.spec.disabled);
+        assert_eq!(updated.labels()["team"], "ops");
+        assert_eq!(updated.spec.username, "alice");
+        kubectl(&["delete", "namespace", &namespace, "--wait=false"], "");
     }
 
     fn external(issuer: &str, subject: &str) -> ExternalId {

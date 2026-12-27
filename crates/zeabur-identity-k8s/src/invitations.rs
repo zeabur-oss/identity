@@ -16,12 +16,14 @@ use zeabur_identity_core::crypto::{hex, random};
 use zeabur_identity_core::protocol::SETUP_PATH;
 
 use super::MANAGED_BY;
-use super::setup::{LinkError, check_valid_for, issued_note, prepare_enrolment, record_issued};
+use super::setup::{
+    LinkError, check_valid_for, create_user, issued_note, prepare_enrolment, record_issued,
+};
 
 /// Who to invite.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invitee {
-    /// Login name; also the `User` object name.
+    /// The `User` object name. For a new user, this is also the login name.
     pub username: String,
     /// Display name, for a new user.
     pub display_name: Option<String>,
@@ -68,6 +70,7 @@ pub fn link(issuer: &BaseUrl, token: &str) -> String {
 ///
 /// # Errors
 ///
+/// [`LinkError::UsernameTaken`] if a new user's username belongs to another `User`.
 /// [`LinkError`] if `valid_for` is longer than [`MAX_VALID_FOR`](crate::setup::MAX_VALID_FOR), an
 /// API call fails, the user already has credentials and `reset` is false, or the user does not
 /// exist and `reset` is true. Records an `InvitationIssued` `Event` on the `User`.
@@ -100,7 +103,7 @@ pub async fn invite(
                 ..UserSpec::default()
             },
         );
-        (users.create(&pp, &user).await?, true)
+        (create_user(&users, &user).await?, true)
     };
     prepare_enrolment(&client, namespace, &user, reset).await?;
 

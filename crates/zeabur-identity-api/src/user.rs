@@ -35,6 +35,9 @@ pub const MAX_USERNAME: usize = 63;
         type_ = "date",
         json_path = ".metadata.creationTimestamp"
     ),
+    validation = Rule::new("oldSelf.hasValue() || self.metadata.name == self.spec.username")
+        .optional_old_self(true)
+        .message("metadata.name must be the same as spec.username"),
     doc = "A person who can sign in to Zeabur Identity."
 )]
 #[serde(rename_all = "camelCase")]
@@ -42,8 +45,8 @@ pub struct UserSpec {
     /// Login name: a lowercase DNS subdomain of at most 63 characters. Kubernetes sees
     /// `zeabur:<username>`. The length limit keeps the username usable as the
     /// `identity.zeabur.com/user` label value on invitations, credentials and grants.
-    /// Use the username as the object name so object-name uniqueness also prevents duplicate
-    /// usernames. Immutable because RBAC bindings and audit logs refer to it.
+    /// On a new `User`, `metadata.name` must equal `spec.username`. The username is immutable
+    /// because RBAC bindings and audit logs refer to it.
     #[schemars(
         length(min = 1, max = MAX_USERNAME),
         regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$")

@@ -47,8 +47,8 @@ trap end EXIT
 CLUSTER="$cluster" K3S_IMAGE="$k3s_image" ./scripts/k3d-up.sh "$work"
 export KUBECONFIG="$work/kubeconfig"
 cargo nextest run --locked --run-ignored only -E 'binary(kubernetes)'
-# Replaces the Credential CRD, so it runs alone.
-cargo nextest run --locked --run-ignored only -E 'binary(upgrade)'
+# Both upgrade tests apply CRDs, so run them one at a time.
+cargo nextest run --locked --test-threads 1 --run-ignored only -E 'binary(upgrade)'
 ./scripts/build-image.sh zeabur-identity:e2e
 image=$(k3d_push zeabur-identity:e2e "$cluster" "zeabur-identity:e2e-${work##*.}")
 export ZEABUR_IDENTITY_E2E_IMAGE="$image"

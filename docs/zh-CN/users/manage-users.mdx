@@ -32,7 +32,9 @@ Zeabur Identity 将用户、通行密钥和会话存储为 Kubernetes 对象，�
 | `Invitation` | `zbinvite` | 一个尚未使用的一次性链接 | `zeabur-identityctl invite`；Zeabur Identity 会在链接使用后或到期时删除 |
 | `Grant` | `zbgrant` | 一个已登录的会话：应用使用 `g-…`，账号页面使用 `s-…` | Zeabur Identity，在每次登录时创建 |
 
-`Credential`、`Invitation` 和 `Grant` 都带有标签 `identity.zeabur.com/user=<username>`。使用 `-l identity.zeabur.com/user=alice`，就能选出属于 `alice` 的这些对象。
+创建 `User` 时，`metadata.name` 必须与 `spec.username` 相同。
+
+`Credential`、`Invitation` 和 `Grant` 都带有标签 `identity.zeabur.com/user=<metadata.name>`。使用 `-l identity.zeabur.com/user=alice`，就能选出属于 `alice` 的这些对象。
 
 普通账号的令牌默认有效期为 10 分钟，管理员账号则为 5 分钟。会话配置请参阅[管理员账号与会话](./admin-sessions.mdx)。
 
@@ -55,6 +57,8 @@ link=$(zeabur-identityctl invite --username "$USER_NAME" --display-name "$DISPLA
 这个命令会创建用户 `alice`，将她加入 `dev` 群组，并输出一次性设置链接。要加入多个群组，重复指定 `--group`。
 
 链接有效期为 7 天，不能延长。要缩短有效期，可以指定 `--valid-for 24h`。
+
+如果已有 `User` 的对象名称与用户名不同，请在 `invite` 和 `setup-link` 命令中指定对象名称。
 
 `--group`、`--admin` 和 `--display-name` 只会设置新用户。现有用户可以在登录策略允许的范围内，通过邀请添加通行密钥、设置密码或关联外部账号。邀请不会更改群组或显示名称。
 
