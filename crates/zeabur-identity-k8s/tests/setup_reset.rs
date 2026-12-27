@@ -531,14 +531,15 @@ mod tests {
         let case = case(true, None).await;
         let mut replacement = alice();
         replacement.metadata.uid = Some("new-alice".into());
+        let owner = replacement.owner_ref(&()).unwrap();
         {
             let mut state = case.state.lock().await;
-            let owner = replacement.owner_ref(&()).unwrap();
             state.invitation.as_mut().unwrap().metadata.owner_references =
                 Some(vec![owner.clone()]);
             let grant = state.grant.as_mut().unwrap();
             grant.spec.subject = Some(owner.uid.clone());
             grant.metadata.owner_references = Some(vec![owner]);
+            drop(state);
         }
         issue_setup_link(
             case.client,
@@ -554,6 +555,7 @@ mod tests {
         let state = case.state.lock().await;
         assert_eq!(state.deletes, ["credentials"]);
         assert!(state.invitation.is_some() && state.grant.is_some());
+        drop(state);
         case.task.abort();
     }
 
