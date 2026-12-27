@@ -332,6 +332,14 @@ pub enum LinkError {
         /// How many credentials exist.
         count: usize,
     },
+    /// A disabled user cannot redeem the new link.
+    #[error(
+        "user {user} is disabled, so nothing was reset. Check the account before enabling it and trying again."
+    )]
+    Disabled {
+        /// User object name.
+        user: String,
+    },
     /// A reset of a user who does not exist.
     #[error(
         "no user has the name {user}, so nothing was reset; check the name, or run the command without --reset to create the user (setup-link creates an administrator)"
@@ -463,6 +471,9 @@ pub(crate) async fn prepare_enrolment(
                 count,
             })
         };
+    }
+    if user.spec.disabled {
+        return Err(LinkError::Disabled { user: username });
     }
     // Pending links first: each could enrol a passkey into the recovered account.
     delete_setup_secret(client, namespace, &subject).await?;

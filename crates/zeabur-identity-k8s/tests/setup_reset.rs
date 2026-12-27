@@ -27,7 +27,7 @@ mod tests {
     use zeabur_identity_api::invitation::{Invitation, InvitationSpec};
     use zeabur_identity_api::user::{AccountType as UserAccountType, User as UserObject, UserSpec};
     use zeabur_identity_core::account::AccountType;
-    use zeabur_identity_core::clock::{Clock as _, SystemClock};
+    use zeabur_identity_core::clock::{Clock, UnixTime};
     use zeabur_identity_core::config::BaseUrl;
     use zeabur_identity_core::crypto::Sealer;
     use zeabur_identity_k8s::grants::KubeGrantStore;
@@ -39,9 +39,21 @@ mod tests {
     use zeabur_identity_oauth::endpoints::router;
     use zeabur_identity_oauth::refresh::RefreshToken;
     use zeabur_identity_oauth::{AuthorizationServer, Lifetimes, OneTimeIds};
-    use zeabur_identity_store::{Client, Consume, MemoryDirectory, SetupStore as _, User};
+    use zeabur_identity_store::{
+        Client, Consume, GrantStore as _, MemoryDirectory, MemorySetupStore, SetupStore, User,
+    };
+
+    #[derive(Clone, Copy)]
+    struct FixedClock;
+
+    impl Clock for FixedClock {
+        fn now(&self) -> UnixTime {
+            UnixTime::from_secs(1_800_000_000)
+        }
+    }
 
     struct Backend {
+        user: UserObject,
         credentials: bool,
         /// Reading a credential by name fails.
         unreadable: bool,
@@ -51,8 +63,7 @@ mod tests {
         fail: Option<&'static str>,
         /// What was deleted, by collection, in order.
         deletes: Vec<&'static str>,
-        secret_writes: usize,
-        secret: Secret,
+        secret: Option<Secret>,
     }
 
     fn ok<T: Serialize>(value: &T) -> Response {
@@ -120,6 +131,36 @@ mod tests {
         object
     }
 
+    fn delete(state: &mut Backend, target: &str, bytes: &[u8]) -> Response {
+        let (collection, uid) = match target {
+            "invite" => ("invitations", "uid-invite"),
+            "old" => ("credentials", "uid-old"),
+            name if Some(name)
+                == state
+                    .grant
+                    .as_ref()
+                    .and_then(|g| g.metadata.name.as_deref()) =>
+            {
+                ("grants", "uid-grant")
+            }
+            _ => panic!("unexpected deletion: {target}"),
+        };
+        let options: k8s_openapi::apimachinery::pkg::apis::meta::v1::DeleteOptions =
+            serde_json::from_slice(bytes).unwrap();
+        assert_eq!(options.preconditions.unwrap().uid.as_deref(), Some(uid));
+        state.deletes.push(collection);
+        if state.fail == Some(collection) {
+            state.fail = None;
+            return status(StatusCode::INTERNAL_SERVER_ERROR, "InternalError");
+        }
+        match collection {
+            "invitations" => state.invitation = None,
+            "credentials" => state.credentials = false,
+            _ => state.grant = None,
+        }
+        ok(&status_body(Status::success()))
+    }
+
     async fn kubernetes(
         State(state): State<Arc<Mutex<Backend>>>,
         request: Request<Body>,
@@ -137,8 +178,26 @@ mod tests {
             assert!(query.contains("labelSelector=identity.zeabur.com%2Fuser%3Dalice"));
         }
         match (method, target) {
-            (Method::DELETE, "zeabur-identity-setup") => ok(&status_body(Status::success())),
-            (Method::GET, "alice") => ok(&alice()),
+            (Method::DELETE, "zeabur-identity-setup") => {
+                let Some(secret) = &state.secret else {
+                    return status(StatusCode::NOT_FOUND, "NotFound");
+                };
+                let options: k8s_openapi::apimachinery::pkg::apis::meta::v1::DeleteOptions =
+                    serde_json::from_slice(&bytes).unwrap();
+                let guard = options.preconditions.unwrap();
+                if guard.uid != secret.metadata.uid
+                    || guard.resource_version != secret.metadata.resource_version
+                {
+                    return status(StatusCode::CONFLICT, "Conflict");
+                }
+                state.secret = None;
+                ok(&status_body(Status::success()))
+            }
+            (Method::GET, "invite") => state
+                .invitation
+                .as_ref()
+                .map_or_else(|| status(StatusCode::NOT_FOUND, "NotFound"), ok),
+            (Method::GET, "alice") => ok(&state.user),
             (Method::GET, "credentials") => ok(&ObjectList {
                 types: TypeMeta {
                     api_version: "identity.zeabur.com/v1alpha1".into(),
@@ -161,45 +220,21 @@ mod tests {
                 metadata: ListMeta::default(),
                 items: state.grant.iter().cloned().collect(),
             }),
-            (Method::DELETE, target) => {
-                let (collection, uid) = match target {
-                    "invite" => ("invitations", "uid-invite"),
-                    "old" => ("credentials", "uid-old"),
-                    name if Some(name)
-                        == state
-                            .grant
-                            .as_ref()
-                            .and_then(|g| g.metadata.name.as_deref()) =>
-                    {
-                        ("grants", "uid-grant")
-                    }
-                    _ => panic!("unexpected deletion: {path}"),
-                };
-                let options: k8s_openapi::apimachinery::pkg::apis::meta::v1::DeleteOptions =
-                    serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(options.preconditions.unwrap().uid.as_deref(), Some(uid));
-                state.deletes.push(collection);
-                if state.fail == Some(collection) {
-                    state.fail = None;
-                    return status(StatusCode::INTERNAL_SERVER_ERROR, "InternalError");
-                }
-                match collection {
-                    "invitations" => state.invitation = None,
-                    "credentials" => state.credentials = false,
-                    _ => state.grant = None,
-                }
-                ok(&status_body(Status::success()))
-            }
+            (Method::DELETE, target) => delete(&mut state, target, &bytes),
             (Method::GET, "old") if state.unreadable => {
                 status(StatusCode::INTERNAL_SERVER_ERROR, "InternalError")
             }
             (Method::GET, "old") if state.credentials => ok(&old_credential()),
             (Method::GET, "old") => status(StatusCode::NOT_FOUND, "NotFound"),
-            (Method::GET, "zeabur-identity-setup") => ok(&state.secret),
-            (Method::PUT, "zeabur-identity-setup") => {
-                state.secret_writes += 1;
-                state.secret = serde_json::from_slice(&bytes).unwrap();
-                state.secret.metadata.uid = Some("uid-setup".into());
+            (Method::GET, "zeabur-identity-setup") => state
+                .secret
+                .as_ref()
+                .map_or_else(|| status(StatusCode::NOT_FOUND, "NotFound"), ok),
+            (Method::PUT, "zeabur-identity-setup") | (Method::POST, "secrets") => {
+                let mut secret: Secret = serde_json::from_slice(&bytes).unwrap();
+                secret.metadata.uid = Some("uid-setup".into());
+                secret.metadata.resource_version = Some("2".into());
+                state.secret = Some(secret);
                 ok(&state.secret)
             }
             // The event is echoed as sent.
@@ -280,7 +315,7 @@ mod tests {
         });
         let keys = KeyManager::new(
             MemoryKeyStore::default(),
-            SystemClock,
+            FixedClock,
             RotationPolicy::DEFAULT,
         );
         keys.reconcile().await.unwrap();
@@ -292,7 +327,7 @@ mod tests {
                 Api::namespaced(client.clone(), "test"),
                 Api::namespaced(client, "test"),
             ),
-            clock: SystemClock,
+            clock: FixedClock,
             keys: keys.subscribe(),
             sealer: Sealer::ephemeral().unwrap(),
             used_codes: OneTimeIds::default(),
@@ -330,11 +365,10 @@ mod tests {
     }
 
     struct Case {
-        now: zeabur_identity_core::clock::UnixTime,
+        now: UnixTime,
         token: RefreshToken,
         original_secret: Secret,
         state: Arc<Mutex<Backend>>,
-        task: tokio::task::JoinHandle<()>,
         client: kube::Client,
         issuer: BaseUrl,
         app: Router,
@@ -342,9 +376,9 @@ mod tests {
 
     /// A signed-in user on the token endpoint, over the simulated API.
     async fn case(credentials: bool, fail: Option<&'static str>) -> Case {
-        let now = SystemClock.now();
+        let now = FixedClock.now();
         let name = format!("g-{}", "a".repeat(64));
-        let token = RefreshToken::generate(&name).unwrap();
+        let token = RefreshToken::parse(&format!("{name}.{0}.{0}", "A".repeat(43))).unwrap();
         let original_secret = Secret {
             metadata: ObjectMeta {
                 name: Some("zeabur-identity-setup".into()),
@@ -363,7 +397,7 @@ mod tests {
             "invite",
             InvitationSpec {
                 user: "alice".into(),
-                token_hash: "sha256:00".into(),
+                token_hash: zeabur_identity_api::token_hash(b"invite.secret"),
                 expires_at: 1_800_003_600,
             },
         );
@@ -371,25 +405,19 @@ mod tests {
         invitation.metadata.resource_version = Some("1".into());
         invitation.metadata.owner_references = Some(vec![alice().owner_ref(&()).unwrap()]);
         let state = Arc::new(Mutex::new(Backend {
+            user: alice(),
             credentials,
             unreadable: false,
             invitation: Some(invitation),
             fail,
             deletes: Vec::new(),
-            secret_writes: 0,
-            secret: original_secret.clone(),
+            secret: Some(original_secret.clone()),
             grant: Some(grant),
         }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
         let mock = Router::new()
             .fallback(kubernetes)
             .with_state(Arc::clone(&state));
-        let task = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
-        let client = kube::Client::try_from(kube::Config::new(
-            format!("http://{address}").parse().unwrap(),
-        ))
-        .unwrap();
+        let client = kube::Client::new(mock, "test");
         let issuer = BaseUrl::parse("issuer", "https://login.example.com").unwrap();
         let app = oauth_app(client.clone(), issuer.clone()).await;
         Case {
@@ -397,7 +425,6 @@ mod tests {
             token,
             original_secret,
             state,
-            task,
             client,
             issuer,
             app,
@@ -419,11 +446,12 @@ mod tests {
             token,
             original_secret,
             state,
-            task,
             client,
             issuer,
             app,
         } = case(credentials, fail).await;
+        let store = setup_store(&client);
+        let open = store.load("invite.secret").await.unwrap().unwrap();
         let (status, body) = refresh(&app, &token.encode()).await;
         // Without its credential the session is over before the reset, which still deletes it.
         let current = if credentials {
@@ -453,8 +481,7 @@ mod tests {
             let reached = order.iter().position(|c| *c == failing).unwrap() + 1;
             assert_eq!(backend.deletes, order[..reached]);
             assert_eq!(backend.credentials, failing != "grants" && credentials);
-            assert_eq!(backend.secret_writes, 0);
-            assert_eq!(backend.secret, original_secret);
+            assert_eq!(backend.secret, Some(original_secret));
         }
         let link = issue_setup_link(
             client,
@@ -489,15 +516,116 @@ mod tests {
         };
         assert_eq!(backend.deletes[first..], *expected);
         assert!(backend.invitation.is_none() && !backend.credentials);
-        assert_eq!(backend.secret_writes, 1);
-        task.abort();
+        drop(backend);
+        assert_eq!(store.consume(&open).await.unwrap(), Consume::AlreadyUsed);
+        let presented = link.url.split_once("#token=").unwrap().1;
+        let setup = store.load(presented).await.unwrap().unwrap();
+        assert_eq!(setup.user_subject.as_deref(), Some("uid-alice"));
+        assert_eq!(
+            setup.token_hash,
+            zeabur_identity_api::token_hash(presented.as_bytes())
+        );
+        assert_eq!(
+            setup.expires_at,
+            now.saturating_add(Duration::from_secs(600))
+        );
+        assert_eq!(store.consume(&setup).await.unwrap(), Consume::Consumed);
+        assert_eq!(store.load(presented).await.unwrap(), None);
+    }
+
+    async fn replaced_link(store: &impl SetupStore, presented: &str, replace: impl AsyncFnOnce()) {
+        let old = store.load(presented).await.unwrap().unwrap();
+        if presented == "setup" {
+            assert_eq!(store.consume(&old).await.unwrap(), Consume::Consumed);
+        }
+        replace().await;
+        let fresh = store.load(presented).await.unwrap().unwrap();
+        assert_eq!(store.consume(&old).await.unwrap(), Consume::AlreadyUsed);
+        assert_eq!(store.load(presented).await.unwrap(), Some(fresh.clone()));
+        assert_eq!(store.consume(&fresh).await.unwrap(), Consume::Consumed);
+        assert_eq!(store.load(presented).await.unwrap(), None);
+    }
+
+    fn setup_store(client: &kube::Client) -> KubeSetupStore {
+        KubeSetupStore::new(Api::namespaced(client.clone(), "test"))
+            .with_invitations(Api::namespaced(client.clone(), "test"))
+    }
+
+    fn owner() -> User {
+        User {
+            name: "alice".into(),
+            subject: "uid-alice".into(),
+            ..User::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reissued_setup_link_has_its_own_version() {
+        let case = case(false, None).await;
+        let kube = setup_store(&case.client);
+        let hash = zeabur_identity_api::token_hash(b"setup");
+        let ttl = Duration::from_mins(10);
+        let expires = zeabur_identity_k8s::setup::store_setup_token(
+            case.client,
+            "test",
+            "alice",
+            &hash,
+            ttl,
+            false,
+            case.now,
+        )
+        .await
+        .unwrap();
+        let mut replacement = case.state.lock().await.secret.clone().unwrap();
+        replacement.metadata.uid = Some("replacement".into());
+        replaced_link(&kube, "setup", async || {
+            case.state.lock().await.secret = Some(replacement);
+        })
+        .await;
+
+        let memory = MemorySetupStore::default();
+        let put = || memory.put(&owner(), &hash, expires);
+        put();
+        replaced_link(&memory, "setup", async || {
+            put();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_replaced_invitation_has_its_own_version() {
+        let case = case(false, None).await;
+        let kube = setup_store(&case.client);
+        let presented = "invite.secret";
+        replaced_link(&kube, presented, async || {
+            let mut backend = case.state.lock().await;
+            let invitation = backend.invitation.as_mut().unwrap();
+            invitation.metadata.resource_version = Some("2".into());
+            drop(backend);
+        })
+        .await;
+
+        let memory = MemorySetupStore::default();
+        let hash = zeabur_identity_api::token_hash(presented.as_bytes());
+        let put = || {
+            memory.put_invitation(
+                "invite",
+                &owner(),
+                &hash,
+                UnixTime::from_secs(1_800_003_600),
+            );
+        };
+        put();
+        replaced_link(&memory, presented, async || {
+            put();
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn redeeming_a_setup_link_keeps_a_replacement_users_invitation() {
         let case = case(false, None).await;
-        let store = KubeSetupStore::new(Api::namespaced(case.client.clone(), "test"))
-            .with_invitations(Api::namespaced(case.client.clone(), "test"));
+        let store = setup_store(&case.client);
         let link = issue_setup_link(
             case.client,
             "test",
@@ -523,7 +651,6 @@ mod tests {
         let setup = store.load(token).await.unwrap().unwrap();
         assert_eq!(store.consume(&setup).await.unwrap(), Consume::Consumed);
         assert!(case.state.lock().await.invitation.is_some());
-        case.task.abort();
     }
 
     #[tokio::test]
@@ -556,7 +683,29 @@ mod tests {
         assert_eq!(state.deletes, ["credentials"]);
         assert!(state.invitation.is_some() && state.grant.is_some());
         drop(state);
-        case.task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_disabled_account_cannot_use_a_reset_link() {
+        let case = case(true, None).await;
+        case.state.lock().await.user.spec.disabled = true;
+        let reset = issue_setup_link(
+            case.client,
+            "test",
+            &case.issuer,
+            "alice",
+            Duration::from_mins(10),
+            true,
+            case.now,
+        )
+        .await;
+        assert!(matches!(
+            reset,
+            Err(zeabur_identity_k8s::setup::LinkError::Disabled { .. })
+        ));
+        let state = case.state.lock().await;
+        assert!(state.credentials && state.invitation.is_some() && state.grant.is_some());
+        assert_eq!(state.secret, Some(case.original_secret));
     }
 
     #[tokio::test]
@@ -603,6 +752,11 @@ mod tests {
         case.state.lock().await.unreadable = false;
         let (status, _) = refresh(&case.app, &case.token.encode()).await;
         assert_eq!(status, StatusCode::OK);
-        case.task.abort();
+        let grants = KubeGrantStore::new(
+            Api::namespaced(case.client.clone(), "test"),
+            Api::namespaced(case.client, "test"),
+        );
+        let stored = grants.get(case.token.grant()).await.unwrap().unwrap();
+        assert_eq!(stored.last_refreshed_at, Some(case.now));
     }
 }

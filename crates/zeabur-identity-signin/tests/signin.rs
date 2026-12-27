@@ -822,10 +822,10 @@ mod tests {
     ) -> (CreatedPublicKeyCredential, String) {
         let reply = post(&h.app, "/setup/options", &Token { token }, &[]).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-        let (user, subject) = if token == SETUP_TOKEN {
-            ("admin", ADMIN_UID)
-        } else {
+        let (user, subject) = if token.contains('.') {
             ("dana", DANA_UID)
+        } else {
+            ("admin", ADMIN_UID)
         };
         assert_eq!(reply.audit().fields["user"], user);
         assert_eq!(reply.audit().fields["subject"], subject);
@@ -1241,6 +1241,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reopening_setup_and_resending_confirmation_registers_only_the_retry() {
+        use zeabur_identity_store::passkey_credential_name;
+
+        let h = harness().await;
+        let mut browser = device();
+        let _abandoned = start_enrolment(&h, &mut browser, SETUP_TOKEN).await;
+        assert_eq!(account::passkeys(&h, "admin").await, Vec::<String>::new());
+        let (credential, ceremony) = start_enrolment(&h, &mut browser, SETUP_TOKEN).await;
+        let body = Enrol {
+            token: SETUP_TOKEN,
+            credential: &credential,
+            label: None,
+        };
+        let cookies = [(CEREMONY_COOKIE, ceremony.as_str())];
+        let confirm = || post(&h.app, "/setup", &body, &cookies);
+        assert_eq!(confirm().await.status, StatusCode::CREATED);
+        assert!(confirm().await.kind().ends_with(":setup-invalid"));
+        assert_eq!(
+            account::passkeys(&h, "admin").await,
+            [passkey_credential_name(&credential.raw_id)]
+        );
+        let login = sign_in(&h, &mut browser).await;
+        assert_eq!(exchange(&h, &login).await.claims().sub, ADMIN_UID);
+    }
+
+    #[tokio::test]
     async fn setup_token_is_single_use() {
         let h = harness().await;
         enrol(&h, &mut device()).await;
@@ -1323,8 +1349,8 @@ mod tests {
     #[tokio::test]
     async fn regenerating_the_link_invalidates_the_old_one() {
         let h = harness().await;
-        let mut device = device();
-        let (credential, ceremony) = start_enrolment(&h, &mut device, SETUP_TOKEN).await;
+        let mut original = device();
+        let (credential, ceremony) = start_enrolment(&h, &mut original, SETUP_TOKEN).await;
         h.service.setup.put(
             &User {
                 name: "admin".into(),
@@ -1346,6 +1372,30 @@ mod tests {
         )
         .await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(account::passkeys(&h, "admin").await, Vec::<String>::new());
+        let mut replacement = device();
+        let token = "a-newer-token";
+        let (credential, ceremony) = start_enrolment(&h, &mut replacement, token).await;
+        let reply = post(
+            &h.app,
+            "/setup",
+            &Enrol {
+                token,
+                credential: &credential,
+                label: None,
+            },
+            &[(CEREMONY_COOKIE, &ceremony)],
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::CREATED);
+        assert_eq!(
+            account::passkeys(&h, "admin").await,
+            [zeabur_identity_store::passkey_credential_name(
+                &credential.raw_id
+            )]
+        );
+        let login = sign_in(&h, &mut replacement).await;
+        assert_eq!(exchange(&h, &login).await.claims().sub, ADMIN_UID);
     }
 
     #[tokio::test]
@@ -3069,6 +3119,54 @@ mod tests {
             assert_eq!(amr(&h, &reply).await, ["pwd", "otp", "mfa"]);
             let reply = sign_in_with_code(&h, Some(&code), device).await;
             assert!(reply.kind().ends_with(":code-failed"), "replayed");
+        }
+
+        #[tokio::test]
+        async fn a_policy_change_between_password_and_code_applies_immediately() {
+            let h = harness().await;
+            let (secret, _, device) = admin_with_authenticator(&h).await;
+            next_step(&h);
+            let flow = flow(&h).await;
+            let cookies = [
+                (FLOW_COOKIE, flow.as_str()),
+                (DEVICE_COOKIE, device.as_str()),
+            ];
+            let mut body = PasswordLogin {
+                username: "admin",
+                password: GOOD,
+                code: None,
+            };
+            let reply = post(&h.app, "/login/password", &body, &cookies).await;
+            assert!(reply.kind().ends_with(":code-needed"));
+            require_device_bound_passkeys(&h);
+            let code = secret.code_at(now(&h));
+            body.code = Some(&code);
+            let refused = post(&h.app, "/login/password", &body, &cookies).await;
+            assert_eq!(refused.status, StatusCode::FORBIDDEN);
+            h.service.oauth.directory.put_settings(Settings::default());
+            let accepted = post(&h.app, "/login/password", &body, &cookies).await;
+            assert_eq!(amr(&h, &accepted).await, ["pwd", "otp", "mfa"]);
+        }
+
+        #[tokio::test]
+        async fn simultaneous_sign_ins_share_a_single_use_authenticator_code() {
+            let h = harness().await;
+            let (secret, _, device) = admin_with_authenticator(&h).await;
+            next_step(&h);
+            let code = secret.code_at(now(&h));
+            let attempt = || sign_in_with_code(&h, Some(&code), Some(&device));
+            let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::join!(attempt(), attempt())
+            })
+            .await
+            .unwrap();
+            let (accepted, refused) = if a.status == StatusCode::OK {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            assert_eq!(amr(&h, &accepted).await, ["pwd", "otp", "mfa"]);
+            assert!(refused.kind().ends_with(":code-failed"), "{}", refused.body);
         }
 
         #[tokio::test]
