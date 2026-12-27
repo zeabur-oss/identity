@@ -211,7 +211,17 @@ impl SetupStore for KubeSetupStore {
             // exactly one concurrent redemption succeeds, and a regenerated token is never
             // consumed by a redemption that read the old one.
             let own = name.strip_prefix(INVITATION_VERSION);
-            end_other_links(&api, invitations.as_ref(), &token, own).await?;
+            let others = other_links(&api, invitations.as_ref(), &token, own).await?;
+            // Read after the others. A reset deletes this link before it issues a new one, so if
+            // this link is still stored, no link issued by a later reset is among the others.
+            let stored = match (own, &invitations) {
+                (Some(name), Some(invitations)) => load_invitation(invitations, name).await?,
+                _ => load_setup(&api).await?,
+            };
+            if stored.is_none_or(|stored| stored.version != token.version) {
+                return Ok(Consume::AlreadyUsed);
+            }
+            others.delete(&api, invitations.as_ref()).await?;
             let outcome = match own {
                 Some(invitation) => {
                     let api = invitations.ok_or_else(malformed)?;
@@ -230,37 +240,67 @@ impl SetupStore for KubeSetupStore {
     }
 }
 
-/// Deletes the links of the user of `token` other than `token` itself, which is the invitation
+/// The links of one user other than the one being redeemed.
+struct OtherLinks {
+    setup: Option<Secret>,
+    invitations: Vec<Invitation>,
+}
+
+/// Reads the links of the user of `token` other than `token` itself, which is the invitation
 /// `own` or else the setup Secret.
-///
-/// This comes before the token is consumed. Thus of two links redeemed at the same time, at most
-/// one is consumed, and a failure here leaves the link in use for another try.
-async fn end_other_links(
+async fn other_links(
     secrets: &Api<Secret>,
     invitations: Option<&Api<Invitation>>,
     token: &SetupToken,
     own: Option<&str>,
-) -> Result<(), StoreError> {
+) -> Result<OtherLinks, StoreError> {
+    let mut others = OtherLinks {
+        setup: None,
+        invitations: Vec::new(),
+    };
+    if own.is_some() {
+        let secret = secrets.get_opt(SETUP_SECRET).await;
+        others.setup = secret.map_err(StoreError::backend)?.filter(|secret| {
+            let owner = user_owner_uid(&secret.metadata);
+            owner.is_some() && owner == token.user_subject.as_deref()
+        });
+    }
     if let Some(invitations) = invitations {
         let of_user = ListParams::default().fields(&format!("spec.user={}", token.user));
-        let links = list_all(invitations, of_user)
-            .await
-            .map_err(StoreError::backend)?;
-        for link in links
-            .iter()
-            .filter(|link| Some(link.name_any().as_str()) != own)
-        {
-            delete_same(invitations, link)
+        let links = list_all(invitations, of_user).await;
+        others.invitations = links.map_err(StoreError::backend)?;
+        others
+            .invitations
+            .retain(|link| Some(link.name_any().as_str()) != own);
+    }
+    Ok(others)
+}
+
+impl OtherLinks {
+    /// Deletes the links as they were read. A setup Secret that changed since then holds a newer
+    /// link, which stays.
+    ///
+    /// This comes before the redeemed link is consumed. Thus of two links redeemed at the same
+    /// time, at most one is consumed, and a failure here leaves the link in use for another try.
+    async fn delete(
+        self,
+        secrets: &Api<Secret>,
+        invitations: Option<&Api<Invitation>>,
+    ) -> Result<(), StoreError> {
+        if let Some(secret) = self.setup {
+            let uid = secret.uid().unwrap_or_default();
+            let version = secret.resource_version().unwrap_or_default();
+            delete_if_unchanged(secrets, SETUP_SECRET, &uid, &version)
                 .await
                 .map_err(StoreError::backend)?;
         }
+        if let Some(api) = invitations {
+            for link in &self.invitations {
+                delete_same(api, link).await.map_err(StoreError::backend)?;
+            }
+        }
+        Ok(())
     }
-    if let (Some(_), Some(subject)) = (own, &token.user_subject) {
-        delete_setup_secret(secrets, subject)
-            .await
-            .map_err(StoreError::backend)?;
-    }
-    Ok(())
 }
 
 /// Why a setup link or an invitation could not be issued.
@@ -342,7 +382,12 @@ pub(crate) fn issued_note(link: Option<&str>, expires_at: UnixTime, reset: bool)
 
 /// Deletes the setup Secret if it belongs to the `User` with UID `subject`. A Secret that changed
 /// since it was read can hold a new link of another user, so its owner is read again.
-async fn delete_setup_secret(secrets: &Api<Secret>, subject: &str) -> Result<(), LinkError> {
+async fn delete_setup_secret(
+    client: &Client,
+    namespace: &str,
+    subject: &str,
+) -> Result<(), LinkError> {
+    let secrets: Api<Secret> = Api::namespaced(client.clone(), namespace);
     retry_on_conflict(async || {
         let Some(secret) = secrets.get_opt(SETUP_SECRET).await? else {
             return Ok(Some(()));
@@ -352,7 +397,7 @@ async fn delete_setup_secret(secrets: &Api<Secret>, subject: &str) -> Result<(),
         }
         let uid = secret.metadata.uid.as_deref().unwrap_or_default();
         let version = secret.metadata.resource_version.as_deref();
-        match delete_if_unchanged(secrets, SETUP_SECRET, uid, version.unwrap_or_default()).await? {
+        match delete_if_unchanged(&secrets, SETUP_SECRET, uid, version.unwrap_or_default()).await? {
             DeleteOutcome::Deleted | DeleteOutcome::NotFound => Ok(Some(())),
             DeleteOutcome::Changed => Ok(None),
         }
@@ -397,8 +442,7 @@ pub(crate) async fn prepare_enrolment(
         };
     }
     // Pending links first: each could enrol a passkey into the recovered account.
-    let secrets: Api<Secret> = Api::namespaced(client.clone(), namespace);
-    delete_setup_secret(&secrets, &subject).await?;
+    delete_setup_secret(client, namespace, &subject).await?;
     let invitations: Api<Invitation> = Api::namespaced(client.clone(), namespace);
     invitations
         .delete_collection(&DeleteParams::default(), &selector)

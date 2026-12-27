@@ -1936,17 +1936,38 @@ mod tests {
             with_invitations.load(&tokens[1]).await.unwrap().is_some(),
             "eve's link stays"
         );
-        issue_setup_link(
+
+        // A link that a reset revoked can't end the link that the reset issued.
+        let revoked = zeabur_identity_k8s::invitations::invite(
             env.admin.clone(),
             &env.namespace,
             &issuer,
-            "root",
-            Duration::from_mins(60),
+            &pending("root"),
+            Duration::from_hours(1),
             false,
             t0,
         )
         .await
         .unwrap();
+        let revoked = revoked.url.split("#token=").nth(1).unwrap();
+        let revoked = with_invitations.load(revoked).await.unwrap().unwrap();
+        let fresh = issue_setup_link(
+            env.admin.clone(),
+            &env.namespace,
+            &issuer,
+            "root",
+            Duration::from_mins(60),
+            true,
+            t0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            with_invitations.consume(&revoked).await.unwrap(),
+            Consume::AlreadyUsed
+        );
+        let fresh = fresh.url.split("#token=").nth(1).unwrap();
+        assert!(with_invitations.load(fresh).await.unwrap().is_some());
 
         // root's setup link survives a reset of eve, and ends with one of root.
         for (username, stays) in [("eve", true), ("root", false)] {

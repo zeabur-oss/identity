@@ -1162,10 +1162,10 @@ pub trait SetupStore: Send + Sync + 'static {
         &self,
         presented: &str,
     ) -> impl Future<Output = Result<Option<SetupToken>, StoreError>> + Send;
-    /// Deletes the other tokens of the same user, then consumes `token` if it is still the stored
-    /// version. Exactly one concurrent caller wins, so two simultaneous redemptions cannot both
-    /// enrol a passkey. Pocket ID once let concurrent setup requests create several
-    /// administrators (GHSA-x6w5-6mr5-mxrx).
+    /// Consumes `token` if it is still the stored version, and first deletes the other tokens of
+    /// the same user. Exactly one concurrent caller wins, so two simultaneous redemptions cannot
+    /// both enrol a passkey. Pocket ID once let concurrent setup requests create several
+    /// administrators (GHSA-x6w5-6mr5-mxrx). A token that is no longer stored deletes nothing.
     fn consume(
         &self,
         token: &SetupToken,
@@ -1656,28 +1656,17 @@ impl SetupStore for MemorySetupStore {
             .invitations
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        invitations.retain(|name, other| other.user != token.user || own == Some(name.as_str()));
-        if let Some(name) = own {
-            let mut slot = self.token.lock().unwrap_or_else(PoisonError::into_inner);
-            slot.take_if(|setup| setup.user == token.user);
-            drop(slot);
-            let outcome = if invitations.remove(name).is_some() {
-                Consume::Consumed
-            } else {
-                Consume::AlreadyUsed
-            };
-            drop(invitations);
-            return future::ready(Ok(outcome));
-        }
-        drop(invitations);
         let mut slot = self.token.lock().unwrap_or_else(PoisonError::into_inner);
-        let outcome = if slot.as_ref().is_some_and(|t| t.version == token.version) {
-            *slot = None;
+        let stored = own.map_or(slot.as_ref(), |name| invitations.get(name));
+        let outcome = if stored.is_some_and(|stored| stored.version == token.version) {
+            invitations.retain(|_, link| link.user != token.user);
+            slot.take_if(|setup| setup.user == token.user);
             Consume::Consumed
         } else {
             Consume::AlreadyUsed
         };
         drop(slot);
+        drop(invitations);
         future::ready(Ok(outcome))
     }
 }
