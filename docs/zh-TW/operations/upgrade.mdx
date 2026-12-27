@@ -44,6 +44,51 @@ zeabur-identityctl crds | kubectl apply --server-side --force-conflicts -f -
 
 請由新到舊閱讀這次升級會跨過的各版須知。完成備份並記錄目前的部署後，再依照下方「升級」的指示執行指令。
 
+### 從 v0.3 或 v0.4.0 升級到使用 ES384 的版本
+
+1. 升級前，請讓會驗證存取權杖或預設 ID 權杖的應用程式同時接受 ES256 和 ES384。需要 RS256 的用戶端請保留原設定。
+2. 套用新版 CRD 前，請從用戶端的設定檔和叢集裡的物件移除 `idTokenSigningAlg: ES256`。
+
+```sh
+kubectl -n "$NS" get zbclient -o json |
+  jq -r '.items[] | select(.spec.idTokenSigningAlg == "ES256") | .metadata.name'
+CLIENT=my-app  # 把 my-app 換成上面查到的用戶端名稱，逐一執行。
+kubectl -n "$NS" patch zbclient "${CLIENT:?}" --type=merge -p '{"spec":{"idTokenSigningAlg":null}}'
+```
+
+3. 透過 Zeabur Identity 登入並從探索文件讀取設定的應用程式，請在升級後 24 小時內重新啟動。
+4. 等 `/jwks` 不再列出 ES256，再從應用程式的設定移除 ES256。
+
+#### 回復到 v0.3 或 v0.4.0
+
+先停止 Deployment，等 Pod 結束後再查看簽章演算法。
+
+```sh
+KEYS=zeabur-identity-signing-keys
+kubectl -n "$NS" scale deployment/zeabur-identity --replicas=0
+kubectl -n "$NS" wait --for=delete pod -l app.kubernetes.io/name=zeabur-identity --timeout=180s
+kubectl -n "$NS" get secret "$KEYS" -o json |
+  jq -r '.data["keyset.json"] | @base64d | fromjson | .keys[].alg'
+```
+
+**清單上還有 ES256** 時，只移除 ES384 金鑰。
+
+```sh
+kubectl -n "$NS" get secret "$KEYS" -o json |
+  jq '.data["keyset.json"] |= (@base64d | fromjson |
+      .keys |= map(select(.alg != "ES384")) | tojson | @base64)' |
+  kubectl -n "$NS" replace -f -
+```
+
+**清單上已經沒有 ES256** 時，請刪除簽章用的 Secret，再建立一個空的 Secret。舊版伺服器啟動時會產生新金鑰，但少了這個 Secret 就無法啟動。
+
+```sh
+kubectl -n "$NS" delete secret "$KEYS" &&
+  kubectl -n "$NS" create secret generic "$KEYS" --type=identity.zeabur.com/signing-keys
+```
+
+裝回舊版，再把副本數調回原來的值。工作階段和更新權杖仍然有效。驗證端重新載入金鑰後，先前用已移除的金鑰簽署的存取權杖就會失效，各應用程式都要換發這些權杖。
+
 ### v0.3.0 → v0.4.0
 
 v0.3.1 新增密碼登入功能，並以 `admin-sign-in` 取代 `admin-aal3`。從更早的版本升級時，請完成步驟 1 和 2。升級到 v0.4.0 都要完成步驟 3。

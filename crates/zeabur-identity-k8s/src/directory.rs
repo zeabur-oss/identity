@@ -332,7 +332,7 @@ fn client(object: OAuthClient) -> Option<Client> {
         redirect_uris: spec.redirect_uris,
         audiences: spec.audiences,
         secret_hash: spec.secret_hash,
-        id_token_alg: spec.id_token_signing_alg.unwrap_or(Algorithm::Es256),
+        id_token_alg: spec.id_token_signing_alg.unwrap_or(Algorithm::Es384),
         home_url: spec.home_url,
         grant_types: spec
             .grant_types

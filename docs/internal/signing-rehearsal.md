@@ -5,7 +5,7 @@ key and algorithm changes against kube-apiserver and one OIDC client, and the re
 
 Classes: **configured** is Zeabur Identity's own code or defaults. **Upstream-controlled** is the
 behaviour of a dependency or peer, read from its source at the cited tag. **Observed** is what the
-rehearsal saw. Code links point to commit
+rehearsal saw. Historical results refer to commit
 [`41145ac`](https://github.com/zeabur-oss/identity/tree/41145ac3266f3feafabc3ab09bd08caf69177068).
 
 ## Inventory
@@ -18,12 +18,12 @@ device codes and cookies are not JWTs. There is no logout token.
 | | Access token | ID token |
 |---|---|---|
 | Format | JWS compact, header `alg`, `kid`, `typ` ([jws.rs]) | the same |
-| `typ` | `at+jwt` ([tokens.rs#L110-L137]) | `JWT` ([tokens.rs#L147-L185]) |
-| Algorithm | always ES256 ([tokens.rs#L136]) | the client's `idTokenSigningAlg`: ES256 (default) or RS256 ([tokens.rs#L180], [directory.rs#L308]) |
+| `typ` | `at+jwt` ([tokens.rs]) | `JWT` ([tokens.rs]) |
+| Algorithm | ES384 after publish-ahead ([tokens.rs]) | the client's `idTokenSigningAlg`: ES384 (default) or RS256 ([tokens.rs], [directory.rs]) |
 | `iss` | `--issuer`, an https origin | the same |
-| `aud` | one value: the RFC 8707 `resource`, else the client's only audience, else the client ID ([authorize.rs#L141-L160]) | the client ID |
-| Lifetime | 10 min, 5 min for admins; 1 min to 1 h allowed ([cli.rs#L92-L115]) | the same as the access token |
-| Verified by | kube-apiserver; Zeabur Identity's UserInfo endpoint ([userinfo.rs#L96-L110]) | the OIDC client ([`OAuthClient`]) |
+| `aud` | one value: the RFC 8707 `resource`, else the client's only audience, else the client ID ([authorize.rs]) | the client ID |
+| Lifetime | 10 min, 5 min for admins; 1 min to 1 h allowed ([cli.rs]) | the same as the access token |
+| Verified by | kube-apiserver; Zeabur Identity's UserInfo endpoint ([userinfo.rs]) | the OIDC client ([`OAuthClient`]) |
 
 All values are configured.
 
@@ -31,14 +31,14 @@ All values are configured.
 
 | Item | Value | Class |
 |---|---|---|
-| Algorithms | the closed enum `Algorithm { Es256, Rs256 }` ([client.rs#L43-L77]). It sets the key rings, the JWK set, the discovery list, the stored keyset and the `OAuthClient` CRD | configured |
-| Keys | P-256 ECDSA and RSA-3072 from aws-lc-rs ([signing.rs#L86-L97]); one ring per algorithm, both always published | configured |
-| `kid` | RFC 7638 thumbprint; each JWK has `use: sig` and `alg` ([jwk.rs#L70-L95]) | configured |
-| Storage | Secret `zeabur-identity-signing-keys`, key `keyset.json`, compare-and-swap on `resourceVersion` ([keys.rs], [store.rs#L27-L52]) | configured |
-| Schedule | rotate every 7 days, publish 24 h before signing, keep 24 h after ([rotation.rs#L72-L76]) | configured, no flag |
-| JWK set and discovery | `Cache-Control: public, max-age=300`; the server refuses to start unless `max-age` is shorter than the publish-ahead time ([config.rs#L76-L81]) | configured |
-| Reconcile | every minute; other replicas load the Secret on their tick ([serve.rs#L56]) | configured |
-| Unknown algorithm in storage | the keyset decoder refuses the whole keyset ([store.rs#L104-L131]). An older binary cannot load a keyset that holds an algorithm it does not know | configured |
+| Algorithms | The client CRD offers ES384 and RS256. Discovery also lists ES256 while the JWK set includes it. The server still reads ES256 keys and registrations ([client.rs]). | configured |
+| Keys | P-384 ECDSA and RSA-3072 from aws-lc-rs ([signing.rs]). During the upgrade, P-256 keys share the EC schedule. | configured |
+| `kid` | RFC 7638 thumbprint; each JWK has `use: sig` and `alg` ([jwk.rs]) | configured |
+| Storage | Secret `zeabur-identity-signing-keys`, key `keyset.json`, compare-and-swap on `resourceVersion` ([keys.rs], [store.rs]) | configured |
+| Schedule | rotate every 7 days, publish 24 h before signing, keep 24 h after ([rotation.rs]) | configured, no flag |
+| JWK set and discovery | `Cache-Control: public, max-age=300`; the server refuses to start unless `max-age` is shorter than the publish-ahead time ([config.rs]) | configured |
+| Reconcile | every minute; other replicas load the Secret on their tick ([serve.rs]) | configured |
+| Unknown algorithm in storage | the keyset decoder refuses the whole keyset ([store.rs]). An older binary cannot load a keyset that holds an algorithm it does not know | configured |
 
 ### Trust relationships
 
@@ -48,7 +48,7 @@ All values are configured.
 | kube-apiserver 1.38 (rc.0 only) | adds `ML-DSA-44/65/87` ([oidc.go v1.38.0-rc.0#L262-L275]) | go-oidc v3: fetches the set on any unknown `kid` | upstream-controlled |
 | OIDC clients verify ID tokens | per client. go-oidc, openidconnect-rs and oauth2-proxy allow only RS256 when set up without discovery ([go-oidc v3 verify.go#L84-L89], [openidconnect-rs verification#L141-L150], [oauth2-proxy provider_verifier.go#L129-L197]) | go-oidc v3: fetches on any unknown `kid` ([go-oidc v3 jwks.go#L155-L189]) | upstream-controlled |
 | Zeabur | a confidential OAuth client; it verifies no token itself and reads the user from kube-apiserver ([zeabur-auth client.rs]) | none | configured (Zeabur) |
-| Upstream OIDC provider → Zeabur Identity | RS256 (2048 to 8192 bits) and ES256 only; other key types are skipped ([provider.rs#L636], [verify.rs#L158-L199]) | 1 h; on an unknown `kid` fetched again at most once a minute ([provider.rs#L707-L742]) | configured |
+| Upstream OIDC provider → Zeabur Identity | ES384, ES256 and RS256 (2048 to 8192 bits); other key types are skipped ([provider.rs], [verify.rs]) | 1 h; on an unknown `kid` fetched again at most once a minute ([provider.rs]) | configured |
 | Passkeys → Zeabur Identity | webauthn-rs 0.6.2 defaults: ES256, ES384, RS256 ([webauthn-rs-proto cose.rs#L45-L56]) | none | upstream-controlled |
 
 ### Open questions from the issue
@@ -77,19 +77,52 @@ discovery allows only RS256, and an `OAuthClient` for it needs `idTokenSigningAl
 (observed with oauth2-proxy below). Zeabur Identity keeps RS256 in the discovery list because
 [OIDC Discovery §3] requires it.
 
+## Upgrade rehearsal
+
+A new installation signs immediately with ES384. For an upgrade, [rotation.rs](../../crates/zeabur-identity-keys/src/rotation.rs)
+schedules the first ES384 key 24 hours ahead if an ES256 key is active. The Secret keeps the
+existing version 1 fields, including the actual algorithm of each key. Every replica reads
+the same activation time. [manager.rs](../../crates/zeabur-identity-keys/src/manager.rs)
+stops serving ES256 keys after the longest configured signed token lifetime from cutover,
+even if the next reconcile is late. The next successful reconcile removes them from storage.
+Keep token lifetimes unchanged during this window.
+
+On a disposable Linux host with Docker and Nix, run each command separately. The script
+deletes any cluster named `zeabur-identity-rehearsal`. The node needs access to the previous
+image. Use its verified digest if you have it.
+
+```sh
+nix develop -c env ZEABUR_IDENTITY_E2E_PREVIOUS_IMAGE=ghcr.io/zeabur-oss/identity:0.3.17 scripts/signing-rehearsal.sh
+nix develop -c env ZEABUR_IDENTITY_E2E_PREVIOUS_IMAGE=ghcr.io/zeabur-oss/identity:0.4.0 scripts/signing-rehearsal.sh
+```
+
+The test uses the current manifests with each previous server image. It enrols a passkey and
+runs `kubectl auth whoami` with an ES256 token to warm the cache. Only the Deployment changes.
+The old token and a new sign-in must work immediately after rollout. Check that both keys
+are public and the stored delay is 24 hours. The test then shortens the delay to seven
+minutes on this cluster, keeping the real five-minute cache. The first ES384 access token
+must work without a retry, alongside the last ES256 token. After ten minutes the old key must
+leave the JWK set and another sign-in must work. The normal rehearsal follows.
+
+These are expected results. The test does not cover replacing old CRDs or a
+24-hour soak. For a full upgrade, follow the [upgrade guide](../operations/upgrade.mdx)
+with the previous manifests and leave the Secret untouched. Repeat the same sign-in and
+`kubectl auth whoami` checks immediately after rollout, just before and after 24 hours,
+and after the longest signed token lifetime.
+
 ## Rehearsal
 
 `scripts/signing-rehearsal.sh` runs it: k3s with the CI's version, Zeabur Identity, kube-apiserver
 configured with `zeabur-identityctl kube-config --discovery internal`, and oauth2-proxy v7.15.6 as
 the OIDC client, reading the JWK set from the same internal listener. The scenario is the test
-`signing_rehearsal` in `crates/zeabur-identity-e2e/tests/e2e.rs`; the test takes about 13 minutes
-and is not part of CI.
+`signing_rehearsal` in `crates/zeabur-identity-e2e/tests/e2e.rs`; the test takes about 13 minutes.
+CI runs it in the merge queue with an upgrade from each version in `ci.yml`.
 
 The schedule cannot be shortened by a flag, so the rehearsal edits the signing-key Secret, as an
 operator who restores a backup would: it adds keys with a near `activates_at`, moves
 `activates_at`, and removes keys. The server loads the Secret within a minute.
 
-Results, k3s `v1.37.3-k3s1`, 2026-12-06:
+Historical ES256 results before the ES384 change, k3s `v1.37.3-k3s1`, 2026-12-06:
 
 | Step | kube-apiserver (access tokens, ES256) | oauth2-proxy (ID tokens) |
 |---|---|---|
@@ -121,7 +154,7 @@ on the next token. To avoid the gap, restore the old keys with `activates_at` in
 any new key with `activates_at` at least 7 minutes ahead: the JWK set's `max-age`, plus up to a
 minute until every replica loads the Secret, plus a margin. The rehearsal uses 7 minutes.
 
-**Roll back a new key.** Set the old key's `activates_at` to now, so it is again the newest
+**Roll back a key within the same algorithm.** Set the old key's `activates_at` to now, so it is again the newest
 active key, and keep the new key in the keyset. Verifiers still hold the old key, so nothing
 waits. Keep the new key until the tokens it signed have expired (1 h at most).
 
@@ -136,32 +169,28 @@ kube-apiserver (k3s: the server node) and the clients to drop their copies at on
 fails until `idTokenSigningAlg` is set back. Tokens issued in between stay unusable; the user
 signs in again.
 
-**Downgrade after a new algorithm was stored.** An older Zeabur Identity cannot read the keyset
-and does not overwrite it. Remove the keys of the new algorithm from `keyset.json` first, then
-downgrade.
+**Downgrade after storing ES384.** Follow the [upgrade guide](../operations/upgrade.mdx)
+to stop the Deployment and remove ES384 keys. If no ES256 key remains, recreate the empty
+signing Secret before starting the earlier server. Its Role allows updates but no creation.
+Existing grants survive. Applications must refresh tokens signed by a removed key.
 
-[jws.rs]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-keys/src/jws.rs#L8-L39
-[tokens.rs#L110-L137]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-oauth/src/tokens.rs#L110-L137
-[tokens.rs#L136]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-oauth/src/tokens.rs#L136
-[tokens.rs#L147-L185]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-oauth/src/tokens.rs#L147-L185
-[tokens.rs#L180]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-oauth/src/tokens.rs#L180
-[directory.rs#L308]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-k8s/src/directory.rs#L308
-[authorize.rs#L141-L160]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-oauth/src/authorize.rs#L141-L160
-[cli.rs#L92-L115]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity/src/cli.rs#L92-L115
-[userinfo.rs#L96-L110]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-oauth/src/userinfo.rs#L96-L110
-[`OAuthClient`]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-api/src/client.rs#L190-L192
-[client.rs#L43-L77]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-api/src/client.rs#L43-L77
-[signing.rs#L86-L97]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-keys/src/signing.rs#L86-L97
-[jwk.rs#L70-L95]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-keys/src/jwk.rs#L70-L95
-[keys.rs]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-k8s/src/keys.rs#L1-L29
-[store.rs#L27-L52]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-keys/src/store.rs#L27-L52
-[store.rs#L104-L131]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-keys/src/store.rs#L104-L131
-[rotation.rs#L72-L76]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-keys/src/rotation.rs#L72-L76
-[config.rs#L76-L81]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity/src/config.rs#L76-L81
-[serve.rs#L56]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity/src/serve.rs#L56
-[provider.rs#L636]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-signin/src/upstream/provider.rs#L636
-[provider.rs#L707-L742]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-signin/src/upstream/provider.rs#L707-L742
-[verify.rs#L158-L199]: https://github.com/zeabur-oss/identity/blob/41145ac3266f3feafabc3ab09bd08caf69177068/crates/zeabur-identity-keys/src/verify.rs#L158-L199
+[jws.rs]: ../../crates/zeabur-identity-keys/src/jws.rs
+[tokens.rs]: ../../crates/zeabur-identity-oauth/src/tokens.rs
+[directory.rs]: ../../crates/zeabur-identity-k8s/src/directory.rs
+[authorize.rs]: ../../crates/zeabur-identity-oauth/src/authorize.rs
+[cli.rs]: ../../crates/zeabur-identity/src/cli.rs
+[userinfo.rs]: ../../crates/zeabur-identity-oauth/src/userinfo.rs
+[`OAuthClient`]: ../../crates/zeabur-identity-api/src/client.rs
+[client.rs]: ../../crates/zeabur-identity-api/src/client.rs
+[signing.rs]: ../../crates/zeabur-identity-keys/src/signing.rs
+[jwk.rs]: ../../crates/zeabur-identity-keys/src/jwk.rs
+[keys.rs]: ../../crates/zeabur-identity-k8s/src/keys.rs
+[store.rs]: ../../crates/zeabur-identity-keys/src/store.rs
+[rotation.rs]: ../../crates/zeabur-identity-keys/src/rotation.rs
+[config.rs]: ../../crates/zeabur-identity/src/config.rs
+[serve.rs]: ../../crates/zeabur-identity/src/serve.rs
+[provider.rs]: ../../crates/zeabur-identity-signin/src/upstream/provider.rs
+[verify.rs]: ../../crates/zeabur-identity-keys/src/verify.rs
 [authentication.go#L524-L527]: https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubeapiserver/options/authentication.go#L524-L527
 [oidc.go#L247-L257]: https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go#L247-L257
 [oidc.go v1.38.0-rc.0#L262-L275]: https://github.com/kubernetes/kubernetes/blob/v1.38.0-rc.0/staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go#L262-L275

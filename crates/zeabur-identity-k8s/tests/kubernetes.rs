@@ -34,7 +34,7 @@ mod tests {
     use zeabur_identity_api::upstream_provider::GitHub;
     use zeabur_identity_api::user::{AccountType, User, UserSpec};
     use zeabur_identity_api::{EXPIRES_AT_ANNOTATION, EXPIRY_BUCKET_LABEL, definitions};
-    use zeabur_identity_core::clock::SystemClock;
+    use zeabur_identity_core::clock::{Clock as _, SystemClock};
     use zeabur_identity_k8s::keys::SecretKeyStore;
     use zeabur_identity_k8s::manifest::Manifest;
     use zeabur_identity_k8s::objects::{
@@ -749,7 +749,8 @@ mod tests {
         let store = || SecretKeyStore::new(env.zeabur_identity_api(), KEY_SECRET);
         let kids = |manager: &KeyManager<SecretKeyStore, SystemClock>| {
             let published = manager.subscribe().borrow().clone().unwrap();
-            let set: Published = serde_json::from_slice(&published.jwks()).unwrap();
+            let set: Published =
+                serde_json::from_slice(&published.jwks(SystemClock.now())).unwrap();
             let mut kids: Vec<String> = set.keys.into_iter().map(|key| key.kid).collect();
             kids.sort();
             kids

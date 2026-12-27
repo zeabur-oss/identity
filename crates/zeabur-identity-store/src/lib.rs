@@ -1714,7 +1714,7 @@ mod tests {
             redirect_uris: vec![],
             audiences: vec![],
             secret_hash: None,
-            id_token_alg: zeabur_identity_keys::Algorithm::Es256,
+            id_token_alg: zeabur_identity_keys::Algorithm::Es384,
             home_url: home_url.map(Into::into),
             grant_types: GrantType::DEFAULT.to_vec(),
         }

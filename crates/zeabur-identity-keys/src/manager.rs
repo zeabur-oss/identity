@@ -49,16 +49,29 @@ pub enum ManagerError {
 pub struct Published {
     rings: Vec<KeyRing>,
     jwks: Bytes,
+    // A replica can miss the reconcile at the end of the upgrade.
+    without_legacy: Option<(UnixTime, Bytes)>,
 }
 
 impl Published {
-    /// The serialized JWK set.
+    /// Whether the JWK set still includes ES256 during an upgrade.
     #[must_use]
-    pub fn jwks(&self) -> Bytes {
-        self.jwks.clone()
+    pub fn publishes_es256(&self, now: UnixTime) -> bool {
+        self.without_legacy
+            .as_ref()
+            .is_some_and(|(expires, _)| now < *expires)
     }
 
-    /// The key that signs with `alg` at `now`.
+    /// The serialized JWK set.
+    #[must_use]
+    pub fn jwks(&self, now: UnixTime) -> Bytes {
+        match &self.without_legacy {
+            Some((_, keys)) if !self.publishes_es256(now) => keys.clone(),
+            _ => self.jwks.clone(),
+        }
+    }
+
+    /// The signer on this schedule. During publish-ahead the ES384 schedule still uses ES256.
     #[must_use]
     pub fn signer(&self, alg: Algorithm, now: UnixTime) -> Option<Arc<SigningKey>> {
         self.rings
@@ -70,28 +83,45 @@ impl Published {
 
     /// Every published key, for verifying tokens this issuer signed.
     #[must_use]
-    pub fn verification_keys(&self) -> Vec<VerificationKey> {
+    pub fn verification_keys(&self, now: UnixTime) -> Vec<VerificationKey> {
+        let es256 = self.publishes_es256(now);
         self.rings
             .iter()
             .flat_map(KeyRing::published)
+            .filter(|r| es256 || r.key.alg() != Algorithm::Es256)
             .map(|record| VerificationKey {
                 kid: Some(record.key.kid().to_owned()),
-                alg: record.key.alg(),
                 key: record.key.public().clone(),
             })
             .collect()
     }
 
-    fn new(rings: Vec<KeyRing>) -> Result<Self, ManagerError> {
-        let keys = rings
-            .iter()
-            .flat_map(KeyRing::published)
-            .map(|record| record.key.jwk())
-            .collect();
-        let jwks = serde_json::to_vec(&JwkSet { keys }).map_err(ManagerError::Serialize)?;
+    fn new(rings: Vec<KeyRing>, token_lifetime: Duration) -> Result<Self, ManagerError> {
+        let mut records = rings.iter().flat_map(KeyRing::published);
+        let mut set = JwkSet {
+            keys: records.clone().map(|record| record.key.jwk()).collect(),
+        };
+        let encode = |set: &JwkSet| {
+            serde_json::to_vec(set)
+                .map(Bytes::from)
+                .map_err(ManagerError::Serialize)
+        };
+        let jwks = encode(&set)?;
+        let without_legacy = if set.keys.iter().any(|key| key.alg == Algorithm::Es256)
+            && let Some(next) = records.find(|r| r.key.alg() == Algorithm::Es384)
+        {
+            set.keys.retain(|key| key.alg != Algorithm::Es256);
+            Some((
+                next.activates_at.saturating_add(token_lifetime),
+                encode(&set)?,
+            ))
+        } else {
+            None
+        };
         Ok(Self {
             rings,
-            jwks: Bytes::from(jwks),
+            jwks,
+            without_legacy,
         })
     }
 }
@@ -136,7 +166,7 @@ impl<S: KeyStore, C: Clock> KeyManager<S, C> {
         let loaded = self.store.load().await?;
         let (mut rings, revision) = match loaded {
             Some(loaded) => (store::decode(&loaded.keyset)?, Some(loaded.revision)),
-            None => (Algorithm::ALL.map(KeyRing::new).to_vec(), None),
+            None => (Algorithm::SIGNING.map(KeyRing::new).to_vec(), None),
         };
 
         let now = self.clock.now();
@@ -151,7 +181,7 @@ impl<S: KeyStore, C: Clock> KeyManager<S, C> {
             for ring in &rings {
                 for record in ring.published() {
                     tracing::debug!(
-                        alg = ring.alg().as_str(),
+                        alg = record.key.alg().as_str(),
                         kid = record.key.kid(),
                         activates_at = record.activates_at.as_secs(),
                         "published signing key"
@@ -164,7 +194,7 @@ impl<S: KeyStore, C: Clock> KeyManager<S, C> {
             );
         }
 
-        let published = Arc::new(Published::new(rings)?);
+        let published = Arc::new(Published::new(rings, self.policy.token_lifetime)?);
         self.sender.send_replace(Some(published));
         Ok(())
     }
@@ -214,8 +244,87 @@ pub(crate) mod tests {
         struct Set {
             keys: Vec<Key>,
         }
-        let set: Set = serde_json::from_slice(&published.jwks()).unwrap();
+        let set: Set = serde_json::from_slice(&published.jwks(UnixTime::default())).unwrap();
         set.keys.into_iter().map(|key| key.kid).collect()
+    }
+
+    #[test]
+    fn upgrade_survives_restarts_and_replica_clock_steps() {
+        use base64::Engine as _;
+        use serde_json::json;
+
+        use crate::jws::sign_compact;
+        use crate::verify::{parse_jwk_set, verify_compact};
+
+        let policy = RotationPolicy::DEFAULT;
+        let at = UnixTime::from_secs;
+        let start = 1_000_000;
+        let switch = start + policy.publish_ahead.as_secs();
+        let expiry = switch + 600;
+        let old = SigningKey::generate(Algorithm::Es256).unwrap();
+        let old_token = sign_compact(&old, "at+jwt", &json!({"sub":"alice"})).unwrap();
+        let rsa = SigningKey::generate(Algorithm::Rs256).unwrap();
+        let legacy: StoredKeyset = serde_json::from_value(json!({
+            "version": 1, "keys": [{
+                "alg": "ES256", "created_at": 1, "activates_at": 1,
+                "pkcs8": base64::engine::general_purpose::STANDARD.encode(old.to_pkcs8().unwrap())
+            }, {
+                "alg": "RS256", "created_at": start - 60, "activates_at": start - 60,
+                "pkcs8": base64::engine::general_purpose::STANDARD.encode(rsa.to_pkcs8().unwrap())
+            }]
+        }))
+        .unwrap();
+        let restart = |stored: &StoredKeyset, now| {
+            let mut rings = store::decode(stored).unwrap();
+            for ring in &mut rings {
+                ring.tick(at(now), &policy, SigningKey::generate).unwrap();
+            }
+            let saved = store::encode(&rings).unwrap();
+            (saved, Published::new(rings, policy.token_lifetime).unwrap())
+        };
+        let (saved, first) = restart(&legacy, start);
+        let signer =
+            |snapshot: &Published, now| snapshot.signer(Algorithm::Es384, at(now)).unwrap();
+        assert_eq!(signer(&first, start).kid(), old.kid());
+        let next = signer(&first, switch);
+        assert_eq!(next.alg(), Algorithm::Es384);
+        let published = parse_jwk_set(&first.jwks(at(start))).unwrap();
+        let new_token = sign_compact(&next, "at+jwt", &json!({"sub":"alice"})).unwrap();
+        verify_compact(&new_token, &published, &Algorithm::ALL).unwrap();
+
+        let (_, peer) = restart(&saved, start + 1);
+        for now in [
+            start - 1,
+            start,
+            start + 1,
+            switch - 1,
+            switch,
+            switch + 1,
+            switch - 1,
+            expiry - 1,
+        ] {
+            let (again, restarted) = restart(&saved, now);
+            assert_eq!(again, saved);
+            for replica in [&first, &peer, &restarted] {
+                let expected = if now < switch { old.kid() } else { next.kid() };
+                assert_eq!(signer(replica, now).kid(), expected);
+                let keys = parse_jwk_set(&replica.jwks(at(now))).unwrap();
+                verify_compact(&old_token, &keys, &Algorithm::ALL).unwrap();
+                verify_compact(&new_token, &keys, &Algorithm::ALL).unwrap();
+            }
+        }
+        let stale = parse_jwk_set(&peer.jwks(at(expiry))).unwrap();
+        assert!(verify_compact(&old_token, &stale, &Algorithm::ALL).is_err());
+        verify_compact(&new_token, &stale, &Algorithm::ALL).unwrap();
+        assert_eq!(peer.verification_keys(at(expiry)), stale);
+        let (retired, after) = restart(&saved, expiry);
+        assert!(!kids(&after).contains(&old.kid().to_owned()));
+        for now in [expiry - 1, expiry, expiry + 1] {
+            let (again, replica) = restart(&retired, now);
+            assert_eq!(again, retired);
+            assert_eq!(signer(&replica, now).kid(), next.kid());
+            assert!(!kids(&replica).contains(&old.kid().to_owned()));
+        }
     }
 
     #[tokio::test]
@@ -233,7 +342,7 @@ pub(crate) mod tests {
         manager.reconcile().await.unwrap();
         assert!(published.has_changed().unwrap());
         let first = published.borrow_and_update().clone().unwrap();
-        let signer = first.signer(Algorithm::Es256, clock.now()).unwrap();
+        let signer = first.signer(Algorithm::Es384, clock.now()).unwrap();
         assert!(kids(&first).contains(&signer.kid().to_owned()));
 
         // Reconciling again without time passing keeps the same keys.
@@ -241,7 +350,7 @@ pub(crate) mod tests {
         let again = published.borrow().clone().unwrap();
         assert_eq!(kids(&again), kids(&first));
         assert_eq!(
-            again.signer(Algorithm::Es256, clock.now()).unwrap().kid(),
+            again.signer(Algorithm::Es384, clock.now()).unwrap().kid(),
             signer.kid()
         );
     }
@@ -260,7 +369,7 @@ pub(crate) mod tests {
             .borrow()
             .clone()
             .unwrap()
-            .signer(Algorithm::Es256, clock.now())
+            .signer(Algorithm::Es384, clock.now())
             .unwrap();
 
         clock.0.store(6 * 86_400, Ordering::SeqCst);
@@ -268,13 +377,13 @@ pub(crate) mod tests {
         let snapshot = published.borrow().clone().unwrap();
         assert_eq!(
             snapshot
-                .signer(Algorithm::Es256, clock.now())
+                .signer(Algorithm::Es384, clock.now())
                 .unwrap()
                 .kid(),
             old.kid()
         );
         let successor = snapshot
-            .signer(Algorithm::Es256, UnixTime::from_secs(7 * 86_400))
+            .signer(Algorithm::Es384, UnixTime::from_secs(7 * 86_400))
             .unwrap();
         assert_ne!(
             successor.kid(),

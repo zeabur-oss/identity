@@ -31,11 +31,13 @@ and the `zeabur-identity` server.
 
 ## Key properties
 
-- **ES256 by default, RS256 because OpenID Connect requires it.** Every token is signed with
-  ES256 (P-256). An RS256 (RSA-3072) ring exists because [OIDC Discovery] §3 requires RS256 in
+- **ES384 by default.** Access tokens and default ID tokens use P-384 and SHA-384.
+  During an upgrade the EC ring keeps signing with ES256 until the first ES384 key activates.
+  The last ES256 key stays published for the longest signed token lifetime after the switch.
+  Clients can request RS256 (RSA-3072) for ID tokens. [OIDC Discovery] §3 requires RS256 in
   `id_token_signing_alg_values_supported`. EdDSA is not offered: kube-apiserver accepts only the
   RS, ES and PS families ([kube-apiserver OIDC]).
-- **Published 24 h before signing, retained 24 h after.** Each key signs for 7 days. The
+- **Routine rotation.** Each successor signs for 7 days, with 24 h of advance publication and 24 h of retention. The
   publish-ahead time must exceed every verifier's JWK set cache lifetime; the retention time
   must exceed the longest token lifetime ([OIDC Core] §10.1.1). See [`rotation`](crate::rotation).
 - **Stored before used.** A key is written to storage with compare-and-swap before it signs or

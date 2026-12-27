@@ -633,13 +633,12 @@ impl Provider {
         nonce: &str,
         now: UnixTime,
     ) -> Result<Subject, UpstreamError> {
-        const ALGORITHMS: [Algorithm; 2] = [Algorithm::Rs256, Algorithm::Es256];
         let keys = jwk_set(cache, http, jwks_uri, now, false).await?;
-        let verified = match verify_compact(id_token, &keys, &ALGORITHMS) {
+        let verified = match verify_compact(id_token, &keys, &Algorithm::ALL) {
             Err(VerifyError::UnknownKey) => {
                 // Keys rotate: fetch again once.
                 let keys = jwk_set(cache, http, jwks_uri, now, true).await?;
-                verify_compact(id_token, &keys, &ALGORITHMS)
+                verify_compact(id_token, &keys, &Algorithm::ALL)
             }
             other => other,
         };

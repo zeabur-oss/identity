@@ -16,7 +16,7 @@ Specification numbers are in the footnotes. Maintainers keep the row-by-row list
 kube-apiserver finds the signing keys in the discovery document, then uses them to verify every access token. The document and the keys must therefore be right.
 
 - The discovery document is served at both the OpenID Connect and the OAuth standard locations. The two documents are identical, and `issuer` matches[^discovery].
-- Tokens use only ES256 and RS256. A key is used for one algorithm. The server omits `jku` and `x5u` from issued tokens, ignores them when selecting verification keys and rejects the `none` algorithm[^jose].
+- Access tokens and default ID tokens use ES384. Clients can request RS256 for ID tokens. During an upgrade, the server signs with ES256 for 24 hours while it publishes the ES384 key. A key is used for one algorithm. The server omits `jku` and `x5u` from issued tokens, ignores them when selecting verification keys and rejects the `none` algorithm[^jose].
 - A new key is published for a while before it signs, and a retired key stays published for a while. A key change therefore does not break the kube-apiserver cache[^rotation].
 - Access tokens use the `at+jwt` type, with a separate `aud` for each resource[^jwt-at].
 - The Kubernetes CI job runs `kubectl auth whoami` on k3s. RKE2 v1.36.5+rke2r1 was checked by hand[^kep].
@@ -84,7 +84,7 @@ An upstream account signs in only to an account that is already linked. It never
 - One upstream account cannot link to two users.
 - Sign-in uses single-use `state` and S256 PKCE. The callback must match an unexpired request for the same provider and issuer. The optional `iss` parameter may appear only once and must match the original issuer exactly[^upstream].
   - GitHub sign-in uses the numeric account ID from the user API.
-  - For OpenID, the server verifies the ID token’s ES256 or RS256 signature, `iss` and `nonce`. For Google ID tokens only, `iss` may also be `accounts.google.com`. The client ID must be the sole audience in `aud` and match `azp` if present. The server checks `exp` for expiry and rejects a future `iat` if present. Both checks allow 60 seconds of clock skew. `sub` must contain 1–255 visible ASCII characters.
+  - For OpenID, the server verifies the ID token’s ES384, ES256 or RS256 signature, `iss` and `nonce`. For Google ID tokens only, `iss` may also be `accounts.google.com`. The client ID must be the sole audience in `aud` and match `azp` if present. The server checks `exp` for expiry and rejects a future `iat` if present. Both checks allow 60 seconds of clock skew. `sub` must contain 1–255 visible ASCII characters.
 - A new, changed or deleted provider, and a rotated client secret, apply at the next request with no restart. Deleting a provider does not delete the accounts linked through it.
 - The whole flow was checked with a real Keycloak. An unlinked account is refused, a linked account signs in, and an unlinked account is refused again.
 
