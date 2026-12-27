@@ -25,7 +25,11 @@ zeabur-identityctl setup-link --username alice --reset
 
 This command removes `alice`’s credentials, sessions and pending invitations. Only one setup link can be active in a namespace. Issuing this link invalidates the previous one, even for another user. To recover several accounts at once, use invitations if enabled. An enrollment already in progress can leave a new credential behind. After the reset, check for one with `kubectl -n zeabur-identity get zbcred -l identity.zeabur.com/user=alice`. Credentials include passkeys, passwords with their authenticator apps and recovery codes, and linked upstream accounts.
 
-The command outputs a new single-use setup link that expires in 1 hour. If the command reports an error instead, run it again to finish the reset.
+The command outputs a new single-use setup link that expires in 1 hour. If the reset stops partway through, run the command again to finish it.
+
+If the account is disabled, the reset stops before deleting anything. Check why the account was disabled before you enable it and run the reset again.
+
+If the browser closed during setup, try signing in with the new passkey. If that fails, reopen the original link. If an administrator reset the account while the page was open, close that page and use the new link instead.
 
 <Callout type="warn">
 

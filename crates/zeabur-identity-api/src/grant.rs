@@ -119,6 +119,10 @@ pub struct GrantStatus {
     #[serde(default)]
     #[schemars(range(min = 0))]
     pub idle_expires_at: i64,
+    /// Last successful refresh in Unix seconds. Older grants omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0))]
+    pub last_refreshed_at: Option<i64>,
     /// The latest re-authentication, for account sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reauth: Option<GrantReauth>,
