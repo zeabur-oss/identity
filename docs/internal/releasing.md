@@ -63,10 +63,12 @@ artifacts. Do not rebuild, re-sign, overwrite or publish anything. Fix the check
 on a Linux machine of each architecture, as shown below. It reads the image digest from the signed `digests.txt` and binds the image to it
 before pulling.
 
-If publication itself fails, inspect the logs and any partial draft or registry uploads before
-deciding how to recover. Do not blindly rerun publication or move an existing version tag. A
-version whose tag exists but which was never published is withdrawn, not reused: bump to the next
-patch version and note the withdrawn one in `CHANGELOG.md`, as 0.1.1 does for 0.1.0.
+If the `publish` job itself stops, read its log. After a network or registry error, select
+**Re-run failed jobs**: the job uses the saved image archives and chart, compares them by digest
+with what the registry has, and copies only what is missing. Do not re-run all jobs, because that
+packages the chart again with another digest. If the log says that a tag has other content, do not
+move or delete the tag. That version is withdrawn, not reused: bump to the next patch version and
+note the withdrawn one in `CHANGELOG.md`, as 0.1.1 does for 0.1.0.
 
 ## Try the artifacts on a test machine
 

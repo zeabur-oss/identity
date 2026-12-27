@@ -1,10 +1,11 @@
 name: Release
 
 # Tag vX.Y.Z or vX.Y.Z-<pre-release> on main: build and smoke the CLI and the image on both
-# architectures, push the image and the Helm chart by digest, sign it and attest its SBOMs, create the draft release
-# with the assets, and verify the draft on both architectures (docs/internal/releasing.md). The workflow then
-# publishes the verified release. Manual run: rehearse, which builds and smokes and publishes
-# nothing.
+# architectures, package the Helm chart, push the image and the chart by digest, sign them and
+# attest the SBOMs, create the draft release with the assets, and verify the draft on both
+# architectures (docs/internal/releasing.md). The workflow then publishes the verified release.
+# After an interruption, rerun the failed jobs: what is already published stays. Manual run:
+# rehearse, which builds, smokes and packages, and publishes nothing.
 on:
   push:
     tags: ["v[0-9]*"]
@@ -38,7 +39,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@04f6352ae505034516bbe14e08f1727367a897ec # main
+      - uses: zeabur-oss/.github/actions/ci-setup@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -68,7 +69,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@04f6352ae505034516bbe14e08f1727367a897ec # main
+      - uses: zeabur-oss/.github/actions/ci-setup@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
         with:
           nix-cache: false
       - name: Build the CLI and the image, and smoke them on k3s
@@ -80,10 +81,45 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  package:
+    name: Package the chart
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zeabur-oss/.github/actions/ci-setup@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+        with:
+          nix-cache: false
+      - name: Install the packages
+        run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: candidate-*
+          path: candidates
+      - name: Package the chart with the image pinned by digest
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}:${VERSION#v}
+          index=$(bun x zeabur-oss-release image-index "$image" \
+            linux/amd64=candidates/candidate-amd64/image.tar linux/arm64=candidates/candidate-arm64/image.tar)
+          cp -r deploy/chart/identity chart
+          bun x zeabur-oss-release pin-digest chart/values.yaml image "${index#*@}"
+          helm lint --strict chart --set global.domain=203.0.113.1.sslip.io
+          helm package chart --destination dist
+      # A rerun of the publish job takes this file. Helm writes the time into a new package.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chart
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Push images and chart
     if: github.event_name == 'push'
-    needs: build
+    needs: package
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -96,7 +132,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@04f6352ae505034516bbe14e08f1727367a897ec # main
+      - uses: zeabur-oss/.github/actions/ci-setup@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -105,24 +141,27 @@ jobs:
         with:
           pattern: candidate-*
           path: candidates
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chart
+          path: chart
       - id: publish
         name: Push the image and the chart by digest, sign them and attest the SBOMs
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_SOURCE_REPOSITORY: ${{ github.repository }}
+          RELEASE_SOURCE_REF: ${{ github.ref }}
         run: |
           owner=${GITHUB_REPOSITORY_OWNER,,}
           plain=${VERSION#v}
           image=ghcr.io/${GITHUB_REPOSITORY,,}:$plain
           bun x zeabur-oss-release unpublished "$VERSION"
           crane auth login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
-          bun x zeabur-oss-release absent "$image" "ghcr.io/$owner/charts/identity:$plain"
-          # The chart runs the image pinned to the index just pushed.
-          cp -r deploy/chart/identity chart
-          bun x zeabur-oss-release push-image --out published --pin chart/values.yaml:image "$image" \
-            linux/amd64=candidates/candidate-amd64/image.tar linux/arm64=candidates/candidate-arm64/image.tar
-          helm lint --strict chart --set global.domain=203.0.113.1.sslip.io
-          helm package chart --destination published
-          bun x zeabur-oss-release push-chart --out published "oci://ghcr.io/$owner/charts" "published/identity-$plain.tgz"
+          bun x zeabur-oss-release publish --out published \
+            image "" "$image" linux/amd64=candidates/candidate-amd64/image.tar \
+            linux/arm64=candidates/candidate-arm64/image.tar \
+            chart "oci://ghcr.io/$owner/charts" "chart/identity-$plain.tgz"
+          cp "chart/identity-$plain.tgz" published/
           # Each platform image carries its own SBOM; the index carries both. They go to Rekor v2,
           # as zeabur-oss-release signs.
           cosign signing-config create --with-default-rekor-v2 --out "$RUNNER_TEMP/signing-config.json"
@@ -173,7 +212,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@04f6352ae505034516bbe14e08f1727367a897ec # main
+      - uses: zeabur-oss/.github/actions/ci-setup@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -195,7 +234,7 @@ jobs:
             zeabur-identityctl >"$RUNNER_TEMP/zeabur-identityctl"
           chmod +x "$RUNNER_TEMP/zeabur-identityctl"
           "$RUNNER_TEMP/zeabur-identityctl" resources >assets/resources.json
-      - uses: zeabur-oss/.github/actions/release-draft@04f6352ae505034516bbe14e08f1727367a897ec # main
+      - uses: zeabur-oss/.github/actions/release-draft@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
         with:
           version: ${{ env.VERSION }}
           name: Zeabur Identity
@@ -217,7 +256,7 @@ jobs:
       contents: write
       attestations: read
     steps:
-      - uses: zeabur-oss/.github/actions/release-verify@04f6352ae505034516bbe14e08f1727367a897ec # main
+      - uses: zeabur-oss/.github/actions/release-verify@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
         with:
           version: ${{ env.VERSION }}
       - name: Verify the image and its SBOM, and smoke them
@@ -231,4 +270,4 @@ jobs:
     needs: verify
     permissions:
       contents: write
-    uses: zeabur-oss/.github/.github/workflows/publish-release.yml@04f6352ae505034516bbe14e08f1727367a897ec # main
+    uses: zeabur-oss/.github/.github/workflows/publish-release.yml@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
