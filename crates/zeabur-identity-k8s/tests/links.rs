@@ -565,7 +565,7 @@ mod tests {
         let error = issue(client, link, Duration::from_hours(1), false)
             .await
             .unwrap_err();
-        assert!(state.lock().unwrap().writes.is_empty());
+        assert_eq!(state.lock().unwrap().writes, []);
         assert!(matches!(error, LinkError::UsernameTaken { .. }));
         let message = error.to_string();
         assert!(
