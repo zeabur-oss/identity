@@ -551,6 +551,7 @@ async fn exchange_code<D: Directory, G: GrantStore, C: Clock>(
     }
 
     let approved = Approved {
+        code_id: Some(claims.id),
         grant_name,
         authentication: claims.authentication,
         grant_type: ClientGrant::AuthorizationCode,
@@ -563,6 +564,7 @@ async fn exchange_code<D: Directory, G: GrantStore, C: Clock>(
 
 /// What the user approved, ready to become a `Grant` and tokens.
 struct Approved {
+    code_id: Option<String>,
     grant_name: String,
     authentication: Authentication,
     grant_type: ClientGrant,
@@ -590,6 +592,7 @@ async fn redeem<D: Directory, G: GrantStore, C: Clock>(
 ) -> Result<TokenResponse, OAuthError> {
     let now = server.now();
     let Approved {
+        code_id,
         grant_name,
         authentication: auth,
         grant_type,
@@ -625,6 +628,16 @@ async fn redeem<D: Directory, G: GrantStore, C: Clock>(
         device_bound: auth.device_bound,
     };
     let idle = now.saturating_add(lifetimes.refresh_idle).min(absolute);
+    let tokens = issue_tokens(
+        server,
+        client,
+        &user,
+        &grant,
+        nonce.as_deref(),
+        Some((&refresh_token, idle)),
+        lifetimes.access_token,
+        now,
+    )?;
     match server
         .grants
         .create(&grant, idle)
@@ -642,16 +655,11 @@ async fn redeem<D: Directory, G: GrantStore, C: Clock>(
             return end_session(&server.grants, &grant.name, "code_reused").await;
         }
     }
-    let tokens = issue_tokens(
-        server,
-        client,
-        &user,
-        &grant,
-        nonce.as_deref(),
-        Some((&refresh_token, idle)),
-        lifetimes.access_token,
-        now,
-    )?;
+    // If a second exchange marked the code before this check, we revoke the grant here.
+    // If it marks the code later, the grant already exists for it to revoke.
+    if code_id.is_some_and(|id| server.used_codes.was_reused(&id)) {
+        return end_session(&server.grants, &grant.name, "code_reused").await;
+    }
     tracing::info!(
         target: "zeabur_identity::audit",
         event,
@@ -710,6 +718,7 @@ async fn exchange_device_code<D: Directory, G: GrantStore, C: Clock>(
             .await
             .map_err(grant_error)?;
             let approved = Approved {
+                code_id: None,
                 grant_type: ClientGrant::DeviceCode,
                 grant_name: code::grant_name(&format!("device/{id}")),
                 authentication,
@@ -845,8 +854,6 @@ async fn refresh<D: Directory, G: GrantStore, C: Clock>(
         Err(Failure::Storage(error)) => return Err(store_error(error)),
         Err(Failure::Refused(reason)) => return end(reason).await,
     };
-    let scopes = refresh_scopes(params, &stored.spec.scopes)?;
-
     let lifetimes = server.lifetimes.for_account(user.account_type, settings);
     let absolute = stored.spec.expires_at.min(
         stored
@@ -854,30 +861,15 @@ async fn refresh<D: Directory, G: GrantStore, C: Clock>(
             .auth_time
             .saturating_add(lifetimes.refresh_absolute),
     );
+    if now >= absolute {
+        return end("expired").await;
+    }
+    let narrowed = NewGrant {
+        scopes: refresh_scopes(params, &stored.spec.scopes)?,
+        ..stored.spec
+    };
     let next = presented.rotate().map_err(|_crypto| OAuthError::server())?;
     let idle = now.saturating_add(lifetimes.refresh_idle).min(absolute);
-    let rotated = server
-        .grants
-        .rotate(
-            presented.grant(),
-            &hash,
-            &session_hash,
-            &next.hash(),
-            now,
-            idle,
-        )
-        .await
-        .map_err(store_error)?;
-    let grant = match rotated {
-        Rotation::Rotated(grant) => grant,
-        Rotation::Replay => return end("refresh_reused").await,
-        Rotation::Expired => return end("expired").await,
-        Rotation::Invalid | Rotation::NotFound => return Err(INVALID_GRANT),
-    };
-    let narrowed = NewGrant {
-        scopes,
-        ..grant.spec
-    };
     let tokens = issue_tokens(
         server,
         client,
@@ -888,6 +880,24 @@ async fn refresh<D: Directory, G: GrantStore, C: Clock>(
         lifetimes.access_token,
         now,
     )?;
+    match server
+        .grants
+        .rotate(
+            presented.grant(),
+            &hash,
+            &session_hash,
+            &next.hash(),
+            now,
+            idle,
+        )
+        .await
+        .map_err(store_error)?
+    {
+        Rotation::Rotated(_) => {}
+        Rotation::Replay => return end("refresh_reused").await,
+        Rotation::Expired => return end("expired").await,
+        Rotation::Invalid | Rotation::NotFound => return Err(INVALID_GRANT),
+    }
     tracing::info!(
         target: "zeabur_identity::audit",
         event = "oauth.refresh",

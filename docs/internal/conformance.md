@@ -142,7 +142,7 @@ Unless otherwise noted, tests are in `zeabur-identity-oauth/tests/oauth.rs`.
 | 6749 §3.1, §3.2 | Parameters not repeated | MUST | `params.rs` | `authorization_endpoint_errors` | Met |
 | 6749 §3.1.2.3; 9700 §2.1 | Exact redirect URI match (loopback port excepted) | MUST | `authorize.rs` | `zeabur-identity-oauth: authorize::tests::redirect_uri_rules` | Met |
 | 6749 §4.1.2.1 | No redirect for an invalid client or redirect URI, including at sign-in completion | MUST NOT | `endpoints.rs`, `standing.rs` | `authorization_endpoint_errors`, `an_open_sign_in_returns_only_to_a_registered_redirect_uri`; `zeabur-identity-signin/tests/pages.rs: untrusted_authorization_requests_show_an_error_page` | Met |
-| 6749 §4.1.2 | Codes short-lived and single use; reuse revokes issued tokens | MUST | `code.rs`, `endpoints.rs` | `code_is_single_use_and_reuse_revokes_what_it_issued`, `exactly_one_concurrent_redemption_succeeds` | Met |
+| 6749 §4.1.2 | Codes short-lived and single use; reuse revokes issued tokens | MUST | `code.rs`, `endpoints.rs` | `code_is_single_use_and_reuse_revokes_what_it_issued`, `at_most_one_concurrent_redemption_succeeds`, `reuse_before_the_grant_is_stored_refuses_both_exchanges` | Met |
 | 6749 §4.1.3 | Code bound to client name, UID and `redirect_uri` | MUST | `standing.rs`, `endpoints.rs` | `pkce_and_code_binding_are_enforced` | Met |
 | 6749 §2.3.1, §5.2 | Client authentication; `WWW-Authenticate` for Basic | MUST | `client_auth.rs` | `confidential_client_gets_rs256_id_tokens_and_must_authenticate` | Met |
 | 6749 §5.1 | `Cache-Control: no-store` | MUST | `error.rs` `no_store` | `code_flow_issues_tokens_kubernetes_can_use` | Met |

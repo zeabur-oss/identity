@@ -165,7 +165,7 @@ pub enum Use {
 /// successful redemptions within one code lifetime, and nothing is written to storage.
 #[derive(Debug, Default)]
 pub struct OneTimeIds {
-    seen: Mutex<HashMap<String, (UnixTime, String)>>,
+    seen: Mutex<HashMap<String, (UnixTime, String, bool)>>,
 }
 
 impl OneTimeIds {
@@ -173,12 +173,21 @@ impl OneTimeIds {
     /// first; they can no longer be presented because the sealed value has expired too.
     pub fn first_use(&self, id: &str, expires_at: UnixTime, note: &str, now: UnixTime) -> Use {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        seen.retain(|_, (expiry, _)| *expiry > now);
-        if let Some((_, recorded)) = seen.get(id) {
+        seen.retain(|_, (expiry, ..)| *expiry > now);
+        if let Some((_, recorded, reused)) = seen.get_mut(id) {
+            *reused = true;
             return Use::Again(recorded.clone());
         }
-        seen.insert(id.to_owned(), (expires_at, note.to_owned()));
+        seen.insert(id.to_owned(), (expires_at, note.to_owned(), false));
         Use::First
+    }
+
+    fn was_reused(&self, id: &str) -> bool {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .is_some_and(|(_, _, reused)| *reused)
     }
 }
 
@@ -251,12 +260,16 @@ mod tests {
         let ids = OneTimeIds::default();
         let t = UnixTime::from_secs;
         assert_eq!(ids.first_use("a", t(100), "grant-a", t(0)), Use::First);
+        assert!(!ids.was_reused("a"));
         assert_eq!(
             ids.first_use("a", t(100), "other", t(50)),
             Use::Again("grant-a".into())
         );
+        assert!(ids.was_reused("a"));
         assert_eq!(ids.first_use("b", t(100), "", t(50)), Use::First);
+        assert!(!ids.was_reused("b"));
         // After expiry the entry is forgotten; the sealed value it guarded has expired as well.
         assert_eq!(ids.first_use("a", t(200), "", t(100)), Use::First);
+        assert!(!ids.was_reused("a"));
     }
 }

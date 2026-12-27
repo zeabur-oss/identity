@@ -3,8 +3,9 @@
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, OnceLock};
+    use std::time::Duration;
 
     use axum::Router;
     use axum::body::Body;
@@ -70,6 +71,7 @@ mod tests {
     struct TestGrantStore {
         credentials: MemoryCredentialStore,
         memory: MemoryGrantStore,
+        create_gate: OnceLock<Barrier>,
         fail_revoke: AtomicBool,
     }
 
@@ -90,6 +92,7 @@ mod tests {
             Self {
                 memory: MemoryGrantStore::new(credentials.clone()),
                 credentials,
+                create_gate: OnceLock::new(),
                 fail_revoke: AtomicBool::new(false),
             }
         }
@@ -105,6 +108,10 @@ mod tests {
             grant: &NewGrant,
             idle: UnixTime,
         ) -> Result<CreateGrant, StoreError> {
+            if let Some(gate) = self.create_gate.get() {
+                gate.wait().await;
+                gate.wait().await;
+            }
             self.memory.create(grant, idle).await
         }
 
@@ -818,8 +825,31 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn reuse_before_the_grant_is_stored_refuses_both_exchanges() {
+        let h = harness().await;
+        let code = sign_in(&h, "alice", &kubectl_authorize(&[])).await;
+        let gate = h.server.grants.create_gate.get_or_init(|| Barrier::new(2));
+        let replies: [_; 2] = tokio::join!(exchange(&h, &code), async {
+            gate.wait().await;
+            let reply = exchange(&h, &code).await;
+            gate.wait().await;
+            reply
+        })
+        .into();
+        for reply in replies {
+            assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+            assert_eq!(reply.error(), "invalid_grant");
+        }
+        let user = stored_user(&h, "alice").await;
+        assert_eq!(h.server.grants.list(&user).await.unwrap(), []);
+        for event in audit_outcomes(&h, "oauth.code_exchange", &["failure", "failure"]) {
+            assert_eq!(event.field("reason"), Some("code_reused"));
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-    async fn exactly_one_concurrent_redemption_succeeds() {
+    async fn at_most_one_concurrent_redemption_succeeds() {
         let h = Arc::new(harness().await);
         let code = sign_in(&h, "alice", &kubectl_authorize(&[])).await;
         let barrier = Arc::new(Barrier::new(64));
@@ -838,7 +868,9 @@ mod tests {
                 ok += 1;
             }
         }
-        assert_eq!(ok, 1);
+        assert!(ok <= 1);
+        let user = stored_user(&h, "alice").await;
+        assert_eq!(h.server.grants.list(&user).await.unwrap(), []);
     }
 
     #[tokio::test]
@@ -1302,6 +1334,29 @@ mod tests {
         let code = sign_in(&h, "alice", &kubectl_authorize(&[])).await;
         change_audiences(&h, &[]).await;
         assert_eq!(exchange(&h, &code).await.error(), "invalid_grant");
+    }
+
+    #[tokio::test]
+    async fn refresh_enforces_a_shorter_absolute_lifetime() {
+        for age in [1799, 1800, 1801] {
+            let mut h = harness().await;
+            let tokens = sign_in_tokens(&h, "alice", PASSKEY, false).await;
+            drop(h.app);
+            let server = Arc::get_mut(&mut h.server).unwrap();
+            server.lifetimes.refresh_absolute = Duration::from_mins(30);
+            server.lifetimes.refresh_idle = Duration::from_mins(30);
+            h.app = router(Arc::clone(&h.server));
+
+            h.clock.advance(age);
+            let reply = refresh(&h, refresh_token(&tokens)).await;
+            if age < 1800 {
+                assert_eq!(tokens_of(&reply).refresh_expires_in, Some(1));
+            } else {
+                assert_eq!(reply.error(), "invalid_grant");
+                let user = stored_user(&h, "alice").await;
+                assert_eq!(h.server.grants.list(&user).await.unwrap(), []);
+            }
+        }
     }
 
     #[tokio::test]
@@ -2129,6 +2184,8 @@ mod tests {
                     "server_error"
                 };
                 assert_eq!(reply.error(), reason);
+                let user = stored_user(&h, user).await;
+                assert_eq!(h.server.grants.list(&user).await.unwrap(), []);
                 let events = audit_outcomes(&h, "oauth.code_exchange", &["failure"]);
                 assert_eq!(events[0].field("reason"), Some(reason));
                 assert_eq!(events[0].field("client"), Some("kubectl"));
@@ -2147,8 +2204,10 @@ mod tests {
                 assert_no_secrets(&h, &[&code]);
             }
         }
+    }
 
-        // Rotation still happens before signing; restoring keys cannot reuse the old token.
+    #[tokio::test]
+    async fn the_same_refresh_token_works_when_signing_keys_return() {
         let h = harness().await;
         let code = sign_in(&h, "alice", &kubectl_authorize(&[])).await;
         let issued = exchange(&h, &code).await.tokens();
@@ -2157,10 +2216,10 @@ mod tests {
         h.keys_sender.send(None).unwrap();
         assert_eq!(refresh(&h, token).await.error(), "temporarily_unavailable");
         h.keys_sender.send(keys).unwrap();
-        assert_eq!(refresh(&h, token).await.error(), "invalid_grant");
-        let events = audit_outcomes(&h, "oauth.refresh", &["failure", "failure"]);
+        let rotated = tokens_of(&refresh(&h, token).await);
+        assert_ne!(refresh_token(&rotated), token);
+        let events = audit_outcomes(&h, "oauth.refresh", &["failure", "success"]);
         assert_eq!(events[0].field("reason"), Some("temporarily_unavailable"));
-        assert_eq!(events[1].field("reason"), Some("refresh_reused"));
         assert_no_secrets(
             &h,
             &[

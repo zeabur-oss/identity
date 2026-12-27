@@ -150,6 +150,7 @@ fn start(
 mod tests {
     use std::net::{IpAddr, Ipv4Addr};
 
+    use k8s_openapi::ByteString;
     use rustls::pki_types::pem::PemObject as _;
     use rustls::pki_types::{CertificateDer, ServerName};
     use rustls::{ClientConfig, RootCertStore};
@@ -180,6 +181,57 @@ mod tests {
 
     fn load(issued: &Issued) -> Arc<rustls::sign::CertifiedKey> {
         certified_key(issued.cert_pem.as_bytes(), issued.key_pem.as_bytes()).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reload_keeps_the_working_certificate_when_the_key_does_not_match() {
+        let ca = Ca::new().unwrap();
+        let first = ca.issue(&["localhost"]).unwrap();
+        let renewed = ca.issue(&["localhost"]).unwrap();
+        let resolver = Arc::new(Resolver::default());
+        let original = load(&first);
+        resolver.set(Arc::clone(&original));
+
+        let secret = Secret {
+            data: Some(
+                [
+                    ("tls.crt".into(), ByteString(renewed.cert_pem.into_bytes())),
+                    ("tls.key".into(), ByteString(first.key_pem.into_bytes())),
+                ]
+                .into(),
+            ),
+            ..Secret::default()
+        };
+        let (read, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let api = axum::Router::new().fallback(move || {
+            read.send(()).unwrap();
+            std::future::ready(axum::Json(secret.clone()))
+        });
+        let secrets = Api::default_namespaced(kube::Client::new(api, "identity"));
+        let config = InternalConfig {
+            issuer: BaseUrl::parse("issuer", "https://login.example.com").unwrap(),
+            url: Some(internal_url(Ipv4Addr::LOCALHOST.into()).unwrap()),
+            max_age: Duration::from_mins(5),
+        };
+        let (metadata, _) = watch::channel(Bytes::new());
+        // The second read starts only after the first reload has finished.
+        tokio::select! {
+            _ = reload(Arc::clone(&resolver), config, secrets, metadata) => unreachable!(),
+            () = async {
+                reads.recv().await.unwrap();
+                reads.recv().await.unwrap();
+            } => {}
+        }
+
+        let acceptor = tokio_rustls::TlsAcceptor::from(server_config(resolver).unwrap());
+        let connector = client(ca.pem());
+        let (server, peer) = tokio::io::duplex(8192);
+        let (_, tls) = tokio::try_join!(
+            acceptor.accept(server),
+            connector.connect(ServerName::try_from("localhost").unwrap(), peer)
+        )
+        .unwrap();
+        assert_eq!(tls.get_ref().1.peer_certificates().unwrap(), original.cert);
     }
 
     /// Before a certificate is loaded, TLS is refused. Loading one enables discovery on the same
