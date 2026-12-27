@@ -31,7 +31,7 @@ Zeabur Identity has two roles. The types in this crate belong to one or both of 
   check the syntax and keep the bytes as they are.
 - **It is an OpenID provider for registered applications.** An `OAuthClient` registers an
   application, for example `kubectl`, Argo CD or Grafana. Zeabur Identity signs its ID tokens with
-  ES256, or with RS256 if the client sets `idTokenSigningAlg`. A `Grant` holds the refresh-token
+  ES384, or with RS256 if the client sets `idTokenSigningAlg: RS256`. A `Grant` holds the refresh-token
   family of one sign-in.
 
 ## What another program may write

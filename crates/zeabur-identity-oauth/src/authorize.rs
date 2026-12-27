@@ -401,7 +401,7 @@ mod tests {
             ],
             audiences: audiences.iter().map(|a| (*a).into()).collect(),
             secret_hash: None,
-            id_token_alg: zeabur_identity_keys::Algorithm::Es256,
+            id_token_alg: zeabur_identity_keys::Algorithm::Es384,
             home_url: None,
         }
     }

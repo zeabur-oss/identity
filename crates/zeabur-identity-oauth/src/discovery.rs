@@ -7,7 +7,7 @@
 //! Only implemented behaviour is advertised. Optional members whose default would claim
 //! something we do not support are set explicitly (for example `request_uri_parameter_supported`
 //! defaults to `true` in Discovery §3, and `response_modes_supported` defaults to include
-//! `fragment`). ID tokens are offered in ES256 and RS256, since Discovery §3 requires RS256.
+//! `fragment`). Discovery §3 requires RS256. ES256 stays listed while its keys are published.
 //!
 //! The issuer is an `https` origin with no path or trailing slash. OpenID Connect appends the
 //! well-known suffix to the issuer while RFC 8414 §3 inserts it before the path (RFC 8414 §5), so
@@ -35,7 +35,7 @@ use zeabur_identity_keys::Algorithm;
 use crate::endpoints::GrantType;
 
 /// The metadata document.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProviderMetadata {
     issuer: String,
     authorization_endpoint: String,
@@ -50,7 +50,7 @@ pub struct ProviderMetadata {
     response_modes_supported: &'static [&'static str],
     grant_types_supported: [&'static str; 3],
     subject_types_supported: &'static [&'static str],
-    id_token_signing_alg_values_supported: [&'static str; 2],
+    pub(crate) id_token_signing_alg_values_supported: Vec<Algorithm>,
     request_uri_parameter_supported: bool,
     require_pushed_authorization_requests: bool,
     code_challenge_methods_supported: &'static [&'static str],
@@ -80,7 +80,7 @@ impl ProviderMetadata {
             response_modes_supported: &["query"],
             grant_types_supported: GrantType::SUPPORTED.map(GrantType::as_str),
             subject_types_supported: &["public"],
-            id_token_signing_alg_values_supported: Algorithm::ALL.map(Algorithm::as_str),
+            id_token_signing_alg_values_supported: Algorithm::SIGNING.to_vec(),
             // Discovery §3 defaults this to true, meaning OIDC request objects by reference,
             // which are not supported. PAR request URIs are advertised separately.
             request_uri_parameter_supported: false,
@@ -181,13 +181,9 @@ mod tests {
         assert_eq!(doc.issuer, "https://login.example.com");
         assert_eq!(doc.jwks_uri, "https://login.example.com/jwks");
         // Discovery §3: "The algorithm RS256 MUST be included."
-        assert!(
-            doc.id_token_signing_alg_values_supported
-                .contains(&"RS256".to_owned())
-        );
-        assert!(
-            doc.id_token_signing_alg_values_supported
-                .contains(&"ES256".to_owned())
+        assert_eq!(
+            doc.id_token_signing_alg_values_supported,
+            ["ES384", "RS256"]
         );
         // Discovery §3: scopes_supported "MUST support the openid scope value".
         assert!(doc.scopes_supported.contains(&"openid".to_owned()));

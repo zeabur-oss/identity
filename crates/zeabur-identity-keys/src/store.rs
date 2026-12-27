@@ -87,7 +87,7 @@ pub fn encode(rings: &[KeyRing]) -> Result<StoredKeyset, KeyError> {
         .flat_map(|ring| {
             ring.published().iter().map(|record| {
                 Ok(StoredKey {
-                    alg: ring.alg(),
+                    alg: record.key.alg(),
                     created_at: record.created_at,
                     activates_at: record.activates_at,
                     pkcs8: base64::engine::general_purpose::STANDARD.encode(record.key.to_pkcs8()?),
@@ -101,7 +101,7 @@ pub fn encode(rings: &[KeyRing]) -> Result<StoredKeyset, KeyError> {
     })
 }
 
-/// Converts storage form back to one ring per algorithm in [`Algorithm::ALL`].
+/// Converts storage form back to one ring per algorithm in [`Algorithm::SIGNING`].
 ///
 /// # Errors
 ///
@@ -114,14 +114,18 @@ pub fn decode(stored: &StoredKeyset) -> Result<Vec<KeyRing>, DecodeError> {
         return Err(DecodeError::Version(stored.version));
     }
     let mut rings = Vec::new();
-    for alg in Algorithm::ALL {
+    for alg in Algorithm::SIGNING {
         let mut records = Vec::new();
-        for key in stored.keys.iter().filter(|key| key.alg == alg) {
+        for key in stored
+            .keys
+            .iter()
+            .filter(|key| KeyRing::accepts(alg, key.alg))
+        {
             let der = base64::engine::general_purpose::STANDARD
                 .decode(&key.pkcs8)
                 .map_err(DecodeError::Base64)?;
             records.push(KeyRecord {
-                key: Arc::new(SigningKey::from_pkcs8(alg, &der)?),
+                key: Arc::new(SigningKey::from_pkcs8(key.alg, &der)?),
                 created_at: key.created_at,
                 activates_at: key.activates_at,
             });
@@ -215,7 +219,7 @@ mod tests {
     use crate::rotation::RotationPolicy;
 
     fn rings() -> Vec<KeyRing> {
-        Algorithm::ALL
+        Algorithm::SIGNING
             .iter()
             .map(|&alg| {
                 let mut ring = KeyRing::new(alg);

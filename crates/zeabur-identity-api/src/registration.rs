@@ -31,6 +31,11 @@ pub const SECRET_BYTES: usize = 32;
 /// Why a client could not be registered.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ClientError {
+    /// ES256 is available only for the upgrade.
+    #[error(
+        "ES256 is no longer offered. Allow ES384 and remove idTokenSigningAlg, or select RS256."
+    )]
+    LegacyAlgorithm,
     /// The client ID is not a lowercase DNS subdomain of at most 63 characters.
     #[error(
         "client ID {0:?} must be a lowercase DNS subdomain (a-z, 0-9, '-', '.') of at most {MAX_CLIENT_ID} characters"
@@ -108,6 +113,9 @@ pub fn register(new: NewClient, namespace: &str) -> Result<ClientRegistration, C
         id_token_signing_alg: new.id_token_signing_alg,
         home_url: new.home_url,
     };
+    if new.id_token_signing_alg == Some(Algorithm::Es256) {
+        return Err(ClientError::LegacyAlgorithm);
+    }
     validate(&new.client_id, &spec)?;
     let secret = match new.kind {
         ClientType::Public => None,
@@ -277,6 +285,16 @@ mod tests {
             id_token_signing_alg: None,
             home_url: None,
         }
+    }
+
+    #[test]
+    fn registration_refuses_es256() {
+        let mut client = new_client(ClientType::Public);
+        client.id_token_signing_alg = Some(Algorithm::Es256);
+        assert!(matches!(
+            register(client, "test"),
+            Err(ClientError::LegacyAlgorithm)
+        ));
     }
 
     #[test]

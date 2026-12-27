@@ -30,7 +30,7 @@ All cryptography in Zeabur Identity's own code goes through [aws-lc-rs] (and rus
 provider for TLS); `ring`, OpenSSL and `native-tls` are banned in the dependency policy. One
 backend means one C library to track and one set of advisories. aws-lc-rs is the provider the
 rustls project recommends for its feature set and performance [rustls], and it covers every
-primitive Zeabur Identity needs: ES256 and RS256 signing (including RSA key generation), SHA-256, HMAC,
+primitive Zeabur Identity needs: ES384, legacy ES256 and RS256 signing (including RSA key generation), SHA-384, SHA-256, HMAC,
 HKDF, AES-GCM and AES-GCM-SIV, constant-time comparison and a CSPRNG. `ring` was not chosen
 because it depends on a single maintainer and, as of October 2026, has had no release since
 March 2025.

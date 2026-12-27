@@ -16,7 +16,7 @@ Zeabur Identity 還沒有取得 OpenID 認證。OpenID Foundation 的 `oidcc-bas
 kube-apiserver 從 Zeabur Identity 的探索文件找到簽章金鑰，再用金鑰驗證每一個 access token。所以這一段的重點是文件與金鑰一定要正確。
 
 - 探索文件同時放在 OpenID Connect 與 OAuth 兩個標準位置，內容相同，`issuer` 一致[^discovery]。
-- 簽章只用 ES256 與 RS256，每把金鑰只搭配一種演算法。伺服器簽發的 token 不含 `jku` 和 `x5u`，選擇驗證金鑰時也會忽略這兩個欄位，並拒絕 `none` 演算法[^jose]。
+- 存取權杖和 ID 權杖預設用 ES384 簽署。用戶端可以指定 ID 權杖用 RS256。升級時，伺服器會先公布 ES384 公鑰，24 小時後才從 ES256 切換到 ES384。每把金鑰只搭配一種演算法。伺服器簽發的 token 不含 `jku` 和 `x5u`，選擇驗證金鑰時也會忽略這兩個欄位，並拒絕 `none` 演算法[^jose]。
 - 換金鑰時，新金鑰會先公開一段時間才開始簽章，舊金鑰也會保留一段時間，所以 kube-apiserver 的快取不會因為換金鑰而驗證失敗[^rotation]。
 - access token 使用 `at+jwt` 格式，每個資源有自己的 `aud`[^jwt-at]。
 - CI 的 Kubernetes 工作會在 k3s 上執行 `kubectl auth whoami`；RKE2 v1.36.5+rke2r1 則由人工驗證過[^kep]。
@@ -84,7 +84,7 @@ kube-apiserver 從 Zeabur Identity 的探索文件找到簽章金鑰，再用金
 - 一個上游帳號不能同時連結給兩位使用者。
 - 登入時使用一次性的 `state` 和 S256 PKCE。回呼只能完成同一個瀏覽器原先發出的那次登入要求。這項要求必須還在有效期限內，提供者和 Issuer 也要相同。回呼可省略 `iss`。若有此參數，只能出現一次，且必須與原本的 Issuer 完全相符[^upstream]。
   - 使用 GitHub 登入時，伺服器會採用使用者 API 傳回的數字帳號 ID。
-  - 使用 OpenID 登入時，伺服器會驗證 ID 權杖的 ES256 或 RS256 簽章、`iss` 和 `nonce`。驗證 Google 的 ID 權杖時，伺服器也接受 `accounts.google.com` 作為 `iss`。`aud` 只能包含該用戶端 ID，若有 `azp` 也必須與該 ID 相符。伺服器會檢查 `exp` 是否已過期，以及選填的 `iat` 是否晚於目前時間。兩項檢查都容許 60 秒的時鐘誤差。`sub` 必須包含 1 到 255 個可見的 ASCII 字元。
+  - 使用 OpenID 登入時，伺服器會驗證 ID 權杖的 ES384、ES256 或 RS256 簽章、`iss` 和 `nonce`。驗證 Google 的 ID 權杖時，伺服器也接受 `accounts.google.com` 作為 `iss`。`aud` 只能包含該用戶端 ID，若有 `azp` 也必須與該 ID 相符。伺服器會檢查 `exp` 是否已過期，以及選填的 `iat` 是否晚於目前時間。兩項檢查都容許 60 秒的時鐘誤差。`sub` 必須包含 1 到 255 個可見的 ASCII 字元。
 - 提供者的新增、修改、刪除與 client secret 輪替，下一個請求就生效，不需要重啟。刪除提供者不會刪掉已連結的帳號。
 - 用真實的 Keycloak 驗證過完整流程：未連結的帳號被拒絕、連結後可登入、解除連結後再次被拒絕。
 

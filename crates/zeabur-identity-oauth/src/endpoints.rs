@@ -31,7 +31,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
-use zeabur_identity_api::client::GrantType as ClientGrant;
+use zeabur_identity_api::client::{Algorithm, GrantType as ClientGrant};
 use zeabur_identity_core::account::Settings;
 use zeabur_identity_core::clock::{Clock, UnixTime};
 use zeabur_identity_store::{
@@ -518,6 +518,13 @@ async fn token<D: Directory, G: GrantStore, C: Clock>(
             .map_or("oauth.token_request", GrantType::event);
         let authenticated = authenticate(&server.directory, &headers, &params).await?;
         let client = client.insert(authenticated);
+        if client.id_token_alg == Algorithm::Es256 {
+            return Err(AuthFailure {
+                error: OAuthError::new(ErrorCode::UnauthorizedClient,
+                    "ES256 is no longer offered. Allow ES384 and remove idTokenSigningAlg, or select RS256."),
+                basic: false,
+            });
+        }
         match grant {
             Some(Some(GrantType::AuthorizationCode)) => {
                 exchange_code(&server, client, &params).await

@@ -116,6 +116,30 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Remove a version when upgrades from it are no longer supported.
+  signing-upgrade:
+    name: Signing key upgrade from ${{ matrix.from }}
+    if: github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        from: ["0.3.17", "0.4.0"]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Nix
+        uses: zeabur-oss/.github/actions/ci-setup@04f6352ae505034516bbe14e08f1727367a897ec # main
+        with:
+          rust-cache: true
+      - name: Upgrade and change the signing key
+        run: nix develop -c scripts/signing-rehearsal.sh
+        env:
+          ZEABUR_IDENTITY_E2E_PREVIOUS_IMAGE: ghcr.io/zeabur-oss/identity:${{ matrix.from }}
+
   docs:
     name: Documentation
     runs-on: ubuntu-26.04
@@ -128,7 +152,7 @@ jobs:
   ok:
     name: ci / ok
     if: always()
-    needs: [lint, test, ui, kubernetes, docs]
+    needs: [lint, test, ui, kubernetes, signing-upgrade, docs]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:

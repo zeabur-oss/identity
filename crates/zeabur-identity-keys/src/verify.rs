@@ -1,15 +1,16 @@
 //! Verifying JWS Compact Serialization (RFC 7515 §5.2): Zeabur Identity's own access tokens at the
 //! UserInfo endpoint, and ID tokens from upstream OpenID providers.
 //!
-//! Only RS256 and ES256 are accepted, each key is used with its own algorithm only, and a token
-//! that names a critical header extension is refused because none is understood
+//! Only ES384, RS256 and ES256 are accepted, each key is used with its own algorithm only, and a
+//! token that names a critical header extension is refused because none is understood
 //! (RFC 7515 §4.1.11; RFC 8725 §3.1). The caller validates the claims.
 //!
 //! This is not `jsonwebtoken`: version 12 binds a key to an algorithm family, not to one
 //! algorithm. The tests use it as an independent check.
 
 use aws_lc_rs::signature::{
-    ECDSA_P256_SHA256_FIXED, RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents, UnparsedPublicKey,
+    ECDSA_P256_SHA256_FIXED, ECDSA_P384_SHA384_FIXED, RSA_PKCS1_2048_8192_SHA256,
+    RsaPublicKeyComponents, UnparsedPublicKey,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -24,8 +25,6 @@ use super::jwk::PublicKey;
 pub struct VerificationKey {
     /// Key ID, if the key set gives one.
     pub kid: Option<String>,
-    /// The only algorithm the key is used with.
-    pub alg: Algorithm,
     /// The public key.
     pub key: PublicKey,
 }
@@ -34,7 +33,7 @@ pub struct VerificationKey {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct Header {
     /// Algorithm.
-    pub alg: String,
+    pub alg: Algorithm,
     /// Key ID.
     #[serde(default)]
     pub kid: Option<String>,
@@ -88,17 +87,12 @@ pub fn verify_compact(
     };
     let header: Header =
         serde_json::from_slice(&decode(header_b64)?).map_err(|_json| VerifyError::Malformed)?;
-    let alg = allowed
-        .iter()
-        .copied()
-        .find(|alg| alg.as_str() == header.alg)
-        .ok_or(VerifyError::Header)?;
-    if header.crit.is_some() {
+    if !allowed.contains(&header.alg) || header.crit.is_some() {
         return Err(VerifyError::Header);
     }
     let mut candidates = keys
         .iter()
-        .filter(|key| key.alg == alg)
+        .filter(|key| key.key.algorithm() == header.alg)
         .filter(|key| header.kid.is_none() || key.kid == header.kid);
     // Without a `kid`, more than one candidate is ambiguous.
     let ((Some(key), None, _) | (Some(key), Some(_), Some(_))) =
@@ -108,25 +102,28 @@ pub fn verify_compact(
     };
     let signature = decode(signature_b64)?;
     let message = format!("{header_b64}.{payload_b64}");
-    let verified = match &key.key {
-        PublicKey::Ec { x, y } if alg == Algorithm::Es256 => {
-            let mut point = Vec::with_capacity(65);
-            point.push(0x04);
-            point.extend_from_slice(x);
-            point.extend_from_slice(y);
-            UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
-                .verify(message.as_bytes(), &signature)
-                .is_ok()
-        }
-        PublicKey::Rsa { n, e } if alg == Algorithm::Rs256 => RsaPublicKeyComponents { n, e }
-            .verify(&RSA_PKCS1_2048_8192_SHA256, message.as_bytes(), &signature)
-            .is_ok(),
-        PublicKey::Ec { .. } | PublicKey::Rsa { .. } => false,
-    };
-    if !verified {
+    if !verify(&key.key, message.as_bytes(), &signature) {
         return Err(VerifyError::Signature);
     }
     Ok((header, decode(payload_b64)?))
+}
+
+pub(crate) fn verify(key: &PublicKey, message: &[u8], signature: &[u8]) -> bool {
+    let ec = |algorithm: &'static aws_lc_rs::signature::EcdsaVerificationAlgorithm,
+              x: &[u8],
+              y: &[u8]| {
+        let point = [&[0x04], x, y].concat();
+        UnparsedPublicKey::new(algorithm, point)
+            .verify(message, signature)
+            .is_ok()
+    };
+    match key {
+        PublicKey::P256 { x, y } => ec(&ECDSA_P256_SHA256_FIXED, x, y),
+        PublicKey::P384 { x, y } => ec(&ECDSA_P384_SHA384_FIXED, x, y),
+        PublicKey::Rsa { n, e } => RsaPublicKeyComponents { n, e }
+            .verify(&RSA_PKCS1_2048_8192_SHA256, message, signature)
+            .is_ok(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -160,35 +157,27 @@ fn convert(raw: RawJwk) -> Option<VerificationKey> {
         return None;
     }
     let bytes = |value: Option<String>| URL_SAFE_NO_PAD.decode(value?).ok();
-    let (alg, key) = match raw.kty.as_str() {
-        "RSA" => (
-            Algorithm::Rs256,
-            PublicKey::Rsa {
-                n: bytes(raw.n)?,
-                e: bytes(raw.e)?,
-            },
-        ),
-        "EC" if raw.crv.as_deref() == Some("P-256") => (
-            Algorithm::Es256,
-            PublicKey::Ec {
-                x: bytes(raw.x)?.try_into().ok()?,
-                y: bytes(raw.y)?.try_into().ok()?,
-            },
-        ),
+    let key = match raw.kty.as_str() {
+        "RSA" => PublicKey::Rsa {
+            n: bytes(raw.n)?,
+            e: bytes(raw.e)?,
+        },
+        "EC" => PublicKey::ec(&raw.crv?, &bytes(raw.x)?, &bytes(raw.y)?)?,
         _ => return None,
     };
     // A key that names another algorithm is not used with this one.
-    if raw.alg.as_deref().is_some_and(|a| a != alg.as_str()) {
+    if raw
+        .alg
+        .as_deref()
+        .is_some_and(|a| a != key.algorithm().as_str())
+    {
         return None;
     }
-    Some(VerificationKey {
-        kid: raw.kid,
-        alg,
-        key,
-    })
+    Some(VerificationKey { kid: raw.kid, key })
 }
 
-/// Parses a JWK set (RFC 7517 §5), keeping the RSA and P-256 signing keys and skipping others.
+/// Parses a JWK set (RFC 7517 §5), keeping the RSA, P-256 and P-384 signing keys and skipping
+/// others.
 ///
 /// # Errors
 ///
@@ -247,14 +236,13 @@ mod tests {
         let signing = SigningKey::generate(alg).unwrap();
         let verification = VerificationKey {
             kid: Some(signing.kid().to_owned()),
-            alg,
             key: signing.public().clone(),
         };
         (signing, verification)
     }
 
     #[test]
-    fn verifies_both_algorithms_and_returns_the_payload() {
+    fn verifies_supported_algorithms_and_returns_the_payload() {
         for alg in Algorithm::ALL {
             let (signing, verification) = key(alg);
             let token = sign_compact(&signing, "at+jwt", &Subject { sub: "a" }).unwrap();
@@ -298,14 +286,17 @@ mod tests {
 
         // `alg: none` and critical extensions are refused.
         let body = URL_SAFE_NO_PAD.encode(json!({ "sub": "a" }).to_string());
-        for header in [
-            json!({ "alg": "none" }),
-            json!({ "alg": "ES256", "crit": ["exp"] }),
+        for (header, error) in [
+            (json!({ "alg": "none" }), VerifyError::Malformed),
+            (
+                json!({ "alg": "ES256", "crit": ["exp"] }),
+                VerifyError::Header,
+            ),
         ] {
             let token = format!("{}.{body}.", URL_SAFE_NO_PAD.encode(header.to_string()));
             assert_eq!(
                 verify_compact(&token, std::slice::from_ref(&verification), &Algorithm::ALL),
-                Err(VerifyError::Header)
+                Err(error)
             );
         }
         for malformed in ["", "a.b", "a.b.c.d", "!!.!!.!!"] {
@@ -321,20 +312,52 @@ mod tests {
     }
 
     #[test]
-    fn an_rsa_key_never_verifies_an_es256_header() {
-        let (rsa, rsa_verification) = key(Algorithm::Rs256);
-        let token = sign_compact(
-            &rsa,
-            "JWT",
-            &std::collections::BTreeMap::<String, String>::new(),
-        )
-        .unwrap();
-        // Same key material advertised for ES256: the algorithm binding rejects it.
-        let mismatched = VerificationKey {
-            alg: Algorithm::Es256,
-            ..rsa_verification
-        };
-        assert!(verify_compact(&token, &[mismatched], &Algorithm::ALL).is_err());
+    fn header_must_match_the_signing_key() {
+        for alg in Algorithm::ALL {
+            let (signer, verification) = key(alg);
+            for other in Algorithm::ALL.into_iter().filter(|a| *a != alg) {
+                let header = json!({"alg": other, "kid": signer.kid()});
+                let input = format!("{}.e30", URL_SAFE_NO_PAD.encode(header.to_string()));
+                let sig = signer.sign(input.as_bytes()).unwrap();
+                let token = format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig));
+                assert_eq!(
+                    verify_compact(&token, std::slice::from_ref(&verification), &Algorithm::ALL),
+                    Err(VerifyError::UnknownKey)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn es384_requires_fixed_width_and_the_right_curve() {
+        let (signer, verification) = key(Algorithm::Es384);
+        let token = sign_compact(&signer, "JWT", &Subject { sub: "a" }).unwrap();
+        let (input, sig) = token.rsplit_once('.').unwrap();
+        let sig = URL_SAFE_NO_PAD.decode(sig).unwrap();
+        for len in [64, 95, 97] {
+            let mut wrong = sig.clone();
+            wrong.resize(len, 0);
+            let token = format!("{input}.{}", URL_SAFE_NO_PAD.encode(wrong));
+            assert_eq!(
+                verify_compact(&token, std::slice::from_ref(&verification), &Algorithm::ALL),
+                Err(VerifyError::Signature)
+            );
+        }
+        let coordinate = |n| URL_SAFE_NO_PAD.encode(vec![1; n]);
+        for (curve, x, y) in [
+            ("P-384", 47, 48),
+            ("P-384", 48, 49),
+            ("P-256", 48, 48),
+            ("P-256", 32, 32),
+            ("P-521", 48, 48),
+        ] {
+            let set = json!({"keys": [{"kty":"EC","crv":curve,"x":coordinate(x),
+                "y":coordinate(y),"alg":"ES384"}]});
+            assert_eq!(
+                parse_jwk_set(&serde_json::to_vec(&set).unwrap()).unwrap(),
+                Vec::<VerificationKey>::new()
+            );
+        }
     }
 
     #[test]

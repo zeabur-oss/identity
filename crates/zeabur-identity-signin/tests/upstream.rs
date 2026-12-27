@@ -531,7 +531,7 @@ mod tests {
             redirect_uris: vec!["http://127.0.0.1:8000/".into()],
             audiences: vec!["kubernetes".into()],
             secret_hash: None,
-            id_token_alg: Algorithm::Es256,
+            id_token_alg: Algorithm::Es384,
             home_url: None,
         });
         for (name, disabled) in [("alice", false), ("dana", false), ("zed", true)] {
@@ -1524,6 +1524,19 @@ mod tests {
             None,
             None,
         );
+    }
+
+    #[tokio::test]
+    async fn upstream_accepts_each_supported_signing_algorithm() {
+        for alg in Algorithm::ALL {
+            let h = harness().await;
+            link(&h, Kind::Google, GOOGLE_SUB, "alice").await;
+            let key = Arc::new(SigningKey::generate(alg).unwrap());
+            *h.fake.google_key.lock().unwrap() = Some(Arc::clone(&key));
+            *h.fake.published_key.lock().unwrap() = Some(key);
+            let reply = sign_in(&h, "google", "code").await;
+            assert_eq!(reply.status, StatusCode::SEE_OTHER, "{alg:?}");
+        }
     }
 
     #[tokio::test]

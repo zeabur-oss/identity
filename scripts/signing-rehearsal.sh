@@ -4,8 +4,9 @@
 # docs/internal/signing-rehearsal.md. Creates a k3d cluster, builds the image and pushes it to the
 # cluster's registry. The cluster and the temporary directory are deleted at the end;
 # ZEABUR_CI_KEEP=1 keeps them. K3S_IMAGE picks the k3s release.
-# Run inside `nix develop` on Linux with Docker. Not part of CI: it pulls the oauth2-proxy image and
-# waits out kube-apiserver's key cache, about 15 minutes in all.
+# Run inside `nix develop` on Linux with Docker. It pulls the oauth2-proxy image
+# and waits out kube-apiserver's key cache. ZEABUR_IDENTITY_E2E_PREVIOUS_IMAGE upgrades from that
+# image first; CI does so in the merge queue for each version in ci.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh

@@ -3,10 +3,11 @@
 //! The two kinds can be told apart from their claims alone, because kube-apiserver does not check
 //! the `typ` header and its CEL claim rules see only claims:
 //!
-//! - access tokens: `typ: at+jwt`, always ES256, `aud` is the requested resource (one value), carry
-//!   `client_id` (RFC 9068 §2.2), and always `preferred_username` and `groups`, which
-//!   kube-apiserver maps to a user, and `name` (OIDC Core §5.1) when the user has a display name;
-//! - ID tokens: `typ: JWT`, the client's algorithm (ES256, or RS256 for clients that need the OIDC
+//! - access tokens: `typ: at+jwt`, ES384 after the publish-ahead period, `aud` is the requested
+//!   resource (one value), carry `client_id` (RFC 9068 §2.2), and always `preferred_username` and
+//!   `groups`, which kube-apiserver maps to a user, and `name` (OIDC Core §5.1) when the user has a
+//!   display name;
+//! - ID tokens: `typ: JWT`, the client's algorithm (ES384, or RS256 for clients that need the OIDC
 //!   mandatory algorithm), `aud` is the client, carry `azp` but never `client_id`.
 //!
 //! The kube-apiserver configuration therefore requires `has(claims.client_id)`, so an ID token
@@ -109,7 +110,7 @@ fn signer(
     })
 }
 
-/// Signs an access token, `typ: at+jwt` (RFC 9068 §2.1), always ES256.
+/// Signs an access token, `typ: at+jwt` (RFC 9068 §2.1), ES384 after the publish-ahead period.
 ///
 /// # Errors
 ///
@@ -140,7 +141,7 @@ pub fn access_token(
             .filter(|name| !name.is_empty()),
         groups: &groups,
     };
-    let key = signer(keys, Algorithm::Es256, now)?;
+    let key = signer(keys, Algorithm::Es384, now)?;
     sign_compact(&key, "at+jwt", &claims).map_err(|error| {
         tracing::error!(
             %error,

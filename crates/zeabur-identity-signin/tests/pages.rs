@@ -186,7 +186,7 @@ mod tests {
             redirect_uris: vec!["https://dashboard.example.com/cb".into()],
             audiences: vec![],
             secret_hash: None,
-            id_token_alg: Algorithm::Es256,
+            id_token_alg: Algorithm::Es384,
             home_url: Some(HOME.into()),
         });
         let server = Arc::new(AuthorizationServer {

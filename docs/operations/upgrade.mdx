@@ -46,6 +46,51 @@ Helm wrote these fields when it installed the CRDs, so kubectl needs `--force-co
 
 Read the notes for every version you cross, newest first. Back up and record the current deployment first. Run the commands when prompted under **Upgrade**.
 
+### Upgrading from v0.3 or v0.4.0 to ES384
+
+1. Before upgrading, let applications that verify access tokens or default ID tokens accept both ES256 and ES384. Keep RS256 where needed.
+2. Before applying the new CRDs, remove `idTokenSigningAlg: ES256` from each client’s manifest and live object.
+
+```sh
+kubectl -n "$NS" get zbclient -o json |
+  jq -r '.items[] | select(.spec.idTokenSigningAlg == "ES256") | .metadata.name'
+CLIENT=my-app  # Replace my-app with each client name above.
+kubectl -n "$NS" patch zbclient "${CLIENT:?}" --type=merge -p '{"spec":{"idTokenSigningAlg":null}}'
+```
+
+3. Within 24 hours after the upgrade, restart applications that sign in through Zeabur Identity and read their settings from discovery.
+4. When ES256 disappears from `/jwks`, remove it from application settings.
+
+#### Roll back to v0.3 or v0.4.0
+
+Stop the Deployment, wait for the Pod to exit and check the signing algorithms.
+
+```sh
+KEYS=zeabur-identity-signing-keys
+kubectl -n "$NS" scale deployment/zeabur-identity --replicas=0
+kubectl -n "$NS" wait --for=delete pod -l app.kubernetes.io/name=zeabur-identity --timeout=180s
+kubectl -n "$NS" get secret "$KEYS" -o json |
+  jq -r '.data["keyset.json"] | @base64d | fromjson | .keys[].alg'
+```
+
+**If ES256 is listed**, remove only the ES384 keys.
+
+```sh
+kubectl -n "$NS" get secret "$KEYS" -o json |
+  jq '.data["keyset.json"] |= (@base64d | fromjson |
+      .keys |= map(select(.alg != "ES384")) | tojson | @base64)' |
+  kubectl -n "$NS" replace -f -
+```
+
+**If ES256 is gone**, delete the signing Secret and recreate it empty. The earlier server generates new keys at startup but can’t start without the Secret.
+
+```sh
+kubectl -n "$NS" delete secret "$KEYS" &&
+  kubectl -n "$NS" create secret generic "$KEYS" --type=identity.zeabur.com/signing-keys
+```
+
+Install the earlier version and restore the replica count. Sessions and refresh tokens survive. Access tokens signed by removed keys stop working once verifiers reload their keys. Each application must refresh those tokens.
+
 ### v0.3.0 → v0.4.0
 
 v0.3.1 added password sign-in and replaced `admin-aal3` with `admin-sign-in`. Complete steps 1 and 2 if you’re upgrading from any earlier release. Step 3 applies to every upgrade to v0.4.0.

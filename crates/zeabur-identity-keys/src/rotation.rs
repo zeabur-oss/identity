@@ -1,12 +1,12 @@
 //! The signing-key schedule.
 //!
-//! Each algorithm has a [`KeyRing`]. A key moves through three phases that derive from two
+//! Each signing algorithm has a [`KeyRing`]. A key moves through three phases that derive from two
 //! timestamps. No phase is stored.
 //!
 //! - **Pending:** published in the JWK set but not yet signing (`now < activates_at`).
 //! - **Active:** the newest key with `activates_at <= now`. It signs everything.
-//! - **Retired:** a newer key has become active. The key stays published until `retain_after` has
-//!   passed since it stopped signing, so tokens it signed keep verifying.
+//! - **Retired:** a newer key has become active. The old key stays published for `retain_after`, or
+//!   for the longest token lifetime if it is an ES256 key.
 //!
 //! A published successor takes over on schedule even if the reconcile loop runs late.
 //! [`KeyRing::tick`] is a pure function of the ring, the time and the policy (plus a key
@@ -22,7 +22,7 @@
 //! `max-age` (5 min). The server refuses to start unless `max-age` is shorter. A verifier that
 //! caches the JWK set for longer than the publish-ahead time fails after a rotation.
 //!
-//! Retired keys stay published for [`RotationPolicy::retain_after`], as [OIDC Core] §10.1.1
+//! Routine rotation keeps retired keys for [`RotationPolicy::retain_after`], as [OIDC Core] §10.1.1
 //! recommends ("retain recently decommissioned signing keys for a reasonable period of time").
 //!
 //! With the default policy the JWK set holds one or two keys per algorithm. A third key appears
@@ -30,7 +30,7 @@
 //!
 //! # Clock errors
 //!
-//! A clock that jumps forward advances the schedule. This is safe because keys are published ahead.
+//! A forward clock step can shorten the actual time a key is published before it signs.
 //! A clock that jumps backwards can leave no active key. [`KeyRing::tick`] then creates a key that
 //! is active at once, which a verifier may not have cached yet. Hosts must run NTP.
 //!
@@ -62,6 +62,8 @@ pub struct RotationPolicy {
     /// How long a key stays published after it stops signing. Must exceed the longest lifetime
     /// of any token it signed.
     pub retain_after: Duration,
+    /// Longest signed token lifetime, for retiring ES256 keys during an upgrade.
+    pub token_lifetime: Duration,
 }
 
 impl RotationPolicy {
@@ -73,6 +75,7 @@ impl RotationPolicy {
         rotation_period: Duration::from_hours(7 * 24),
         publish_ahead: Duration::from_hours(24),
         retain_after: Duration::from_hours(24),
+        token_lifetime: Duration::from_mins(10),
     };
 
     /// Checks that the timings are usable.
@@ -111,7 +114,7 @@ pub struct KeyRecord {
     pub activates_at: UnixTime,
 }
 
-/// All keys of one algorithm.
+/// An ordered schedule of signing keys.
 #[derive(Debug, Clone)]
 pub struct KeyRing {
     alg: Algorithm,
@@ -128,15 +131,20 @@ impl KeyRing {
         }
     }
 
-    /// A ring holding `keys`, which must all be keys for `alg`.
+    // Put ES256 keys from v0.3 and v0.4.0 on the ES384 schedule.
+    pub(crate) fn accepts(alg: Algorithm, key: Algorithm) -> bool {
+        key == alg || (alg == Algorithm::Es384 && key == Algorithm::Es256)
+    }
+
+    /// A ring holding the keys for this schedule.
     #[must_use]
     pub fn from_records(alg: Algorithm, mut keys: Vec<KeyRecord>) -> Self {
-        keys.retain(|record| record.key.alg() == alg);
+        keys.retain(|record| Self::accepts(alg, record.key.alg()));
         keys.sort_by_key(|record| record.activates_at);
         Self { alg, keys }
     }
 
-    /// The algorithm.
+    /// The algorithm for new keys.
     #[must_use]
     pub const fn alg(&self) -> Algorithm {
         self.alg
@@ -179,30 +187,34 @@ impl KeyRing {
             self.push(generate(self.alg)?, now, now);
             return Ok(true);
         };
-        let active_since = active.activates_at;
-
-        // Schedule a successor once the active key's period minus the publish-ahead time has
-        // elapsed. If we are late (the service was down), the successor still gets the full
-        // publish-ahead time and the current key signs a little longer.
-        let has_pending = self.keys.iter().any(|record| record.activates_at > now);
-        let rotate_at = active_since.saturating_add(policy.rotation_period);
-        if !has_pending && now.saturating_add(policy.publish_ahead) >= rotate_at {
-            let activates_at = rotate_at.max(now.saturating_add(policy.publish_ahead));
-            self.push(generate(self.alg)?, now, activates_at);
+        let next = now.saturating_add(policy.publish_ahead);
+        let schedule = if active.key.alg() == self.alg {
+            // A late rotation still gets the full publish-ahead time.
+            let rotate_at = active.activates_at.saturating_add(policy.rotation_period);
+            next >= rotate_at && !self.keys.iter().any(|r| r.activates_at > now)
+        } else {
+            // An ES256 key may have a pending ES256 successor.
+            !self.keys.iter().any(|r| r.key.alg() == self.alg)
+        };
+        if schedule {
+            self.push(generate(self.alg)?, now, next);
             changed = true;
         }
 
-        // A key stopped signing when the next key became active. Drop it once `retain_after`
-        // has passed since then. The active key and pending keys have no active successor.
+        // Retention starts when the next key takes over.
         let before = self.keys.len();
         let activations: Vec<UnixTime> = self.keys.iter().map(|r| r.activates_at).collect();
         let mut index = 0;
-        self.keys.retain(|_| {
+        self.keys.retain(|record| {
             let stopped_signing = activations.get(index + 1).copied();
             index += 1;
-            stopped_signing.is_none_or(|stopped| {
-                stopped > now || stopped.saturating_add(policy.retain_after) > now
-            })
+            let retention = if record.key.alg() == Algorithm::Es256 {
+                policy.token_lifetime
+            } else {
+                policy.retain_after
+            };
+            stopped_signing
+                .is_none_or(|stopped| stopped > now || stopped.saturating_add(retention) > now)
         });
         changed |= self.keys.len() != before;
 
@@ -210,6 +222,9 @@ impl KeyRing {
     }
 
     fn push(&mut self, key: SigningKey, created_at: UnixTime, activates_at: UnixTime) {
+        // A pending ES256 key must never take over from ES384.
+        self.keys
+            .retain(|record| record.key.alg() == self.alg || record.activates_at < activates_at);
         self.keys.push(KeyRecord {
             key: Arc::new(key),
             created_at,
@@ -234,22 +249,22 @@ mod tests {
         RotationPolicy::DEFAULT
     }
 
-    /// Generating real keys in property tests is slow; P-256 generation is cheap enough.
-    fn generate(_: Algorithm) -> Result<SigningKey, KeyError> {
-        SigningKey::generate(Algorithm::Es256)
-    }
-
     fn at(secs: u64) -> UnixTime {
         UnixTime::from_secs(secs)
     }
 
     #[test]
     fn bootstraps_with_an_immediately_active_key() {
-        let mut ring = KeyRing::new(Algorithm::Es256);
-        assert!(ring.tick(at(1_000), &policy(), generate).unwrap());
+        let mut ring = KeyRing::new(Algorithm::Es384);
+        assert!(
+            ring.tick(at(1_000), &policy(), SigningKey::generate)
+                .unwrap()
+        );
         assert_eq!(ring.active(at(1_000)).unwrap().activates_at, at(1_000));
         assert!(
-            !ring.tick(at(1_001), &policy(), generate).unwrap(),
+            !ring
+                .tick(at(1_001), &policy(), SigningKey::generate)
+                .unwrap(),
             "idempotent"
         );
     }
@@ -257,12 +272,12 @@ mod tests {
     #[test]
     fn follows_the_schedule() {
         let p = policy();
-        let mut ring = KeyRing::new(Algorithm::Es256);
-        ring.tick(at(0), &p, generate).unwrap();
+        let mut ring = KeyRing::new(Algorithm::Es384);
+        ring.tick(at(0), &p, SigningKey::generate).unwrap();
         let first = ring.active(at(0)).unwrap().key.kid().to_owned();
 
         // Six days in: successor published, activating at day 7.
-        ring.tick(at(6 * DAY), &p, generate).unwrap();
+        ring.tick(at(6 * DAY), &p, SigningKey::generate).unwrap();
         let next = ring.published().last().unwrap();
         assert_ne!(next.key.kid(), first);
         assert_eq!(next.activates_at, at(7 * DAY));
@@ -270,27 +285,84 @@ mod tests {
         assert_ne!(ring.active(at(7 * DAY)).unwrap().key.kid(), first);
 
         // The first key stays published for a day after it stopped signing.
-        ring.tick(at(8 * DAY - 1), &p, generate).unwrap();
+        ring.tick(at(8 * DAY - 1), &p, SigningKey::generate)
+            .unwrap();
         assert!(ring.published().iter().any(|r| r.key.kid() == first));
-        ring.tick(at(8 * DAY), &p, generate).unwrap();
+        ring.tick(at(8 * DAY), &p, SigningKey::generate).unwrap();
         assert!(ring.published().iter().all(|r| r.key.kid() != first));
     }
 
     #[test]
     fn late_rotation_still_publishes_ahead() {
         let p = policy();
-        let mut ring = KeyRing::new(Algorithm::Es256);
-        ring.tick(at(0), &p, generate).unwrap();
+        let mut ring = KeyRing::new(Algorithm::Es384);
+        ring.tick(at(0), &p, SigningKey::generate).unwrap();
         // Down for 30 days, then back.
-        ring.tick(at(30 * DAY), &p, generate).unwrap();
+        ring.tick(at(30 * DAY), &p, SigningKey::generate).unwrap();
         let next = ring.published().last().unwrap();
         assert_eq!(next.activates_at, at(31 * DAY));
         assert_eq!(ring.active(at(30 * DAY)).unwrap().activates_at, at(0));
     }
 
     #[test]
+    fn pending_es256_rotation_never_delays_the_upgrade() {
+        let policy = RotationPolicy {
+            token_lifetime: Duration::from_mins(5),
+            ..policy()
+        };
+        let record = |secs| KeyRecord {
+            key: Arc::new(SigningKey::generate(Algorithm::Es256).unwrap()),
+            created_at: at(0),
+            activates_at: at(secs),
+        };
+        let old = record(0);
+        let switch = DAY + 1;
+        for pending in [switch - 1, switch, switch + 1] {
+            let mut ring =
+                KeyRing::from_records(Algorithm::Es384, vec![old.clone(), record(pending)]);
+            ring.tick(at(1), &policy, SigningKey::generate).unwrap();
+            assert_eq!(ring.active(at(1)).unwrap().key.kid(), old.key.kid());
+            assert_eq!(
+                ring.active(at(switch - 1)).unwrap().key.alg(),
+                Algorithm::Es256
+            );
+            let next = &ring.active(at(switch)).unwrap().key;
+            assert_eq!(next.alg(), Algorithm::Es384);
+            assert_eq!(ring.active(at(switch + 1)).unwrap().key.kid(), next.kid());
+            ring.tick(at(switch + 299), &policy, SigningKey::generate)
+                .unwrap();
+            assert!(
+                ring.published()
+                    .iter()
+                    .any(|r| r.key.alg() == Algorithm::Es256)
+            );
+            ring.tick(at(switch + 300), &policy, SigningKey::generate)
+                .unwrap();
+            assert!(
+                ring.published()
+                    .iter()
+                    .all(|r| r.key.alg() == Algorithm::Es384)
+            );
+        }
+    }
+
+    #[test]
+    fn a_future_legacy_key_cannot_replace_an_active_es384_key() {
+        let pending = KeyRecord {
+            key: Arc::new(SigningKey::generate(Algorithm::Es256).unwrap()),
+            created_at: at(0),
+            activates_at: at(DAY),
+        };
+        let mut ring = KeyRing::from_records(Algorithm::Es384, vec![pending]);
+        ring.tick(at(1), &policy(), SigningKey::generate).unwrap();
+        let first = ring.active(at(1)).unwrap();
+        assert_eq!(first.key.alg(), Algorithm::Es384);
+        assert_eq!(ring.active(at(DAY)).unwrap().key.kid(), first.key.kid());
+    }
+
+    #[test]
     fn generator_failure_leaves_ring_unchanged() {
-        let mut ring = KeyRing::new(Algorithm::Es256);
+        let mut ring = KeyRing::new(Algorithm::Es384);
         let error = ring
             .tick(at(0), &policy(), |_| {
                 Err(KeyError::Generate(aws_lc_rs::error::Unspecified))
@@ -327,10 +399,11 @@ mod tests {
                 rotation_period: Duration::from_secs(rotation_days * DAY),
                 publish_ahead: Duration::from_secs(ahead_hours * HOUR),
                 retain_after: Duration::from_secs(retain_hours * HOUR),
+                ..RotationPolicy::DEFAULT
             };
             prop_assume!(p.validate().is_ok());
 
-            let mut ring = KeyRing::new(Algorithm::Es256);
+            let mut ring = KeyRing::new(Algorithm::Es384);
             let mut now = 1_000_000_u64;
             let mut first_seen: HashMap<String, u64> = HashMap::new();
             // kid -> last time it was the active key.
@@ -338,7 +411,7 @@ mod tests {
             let mut bootstrap_kid: Option<String> = None;
 
             for gap in gaps {
-                ring.tick(at(now), &p, generate).unwrap();
+                ring.tick(at(now), &p, SigningKey::generate).unwrap();
 
                 let kids: Vec<&str> = ring.published().iter().map(|r| r.key.kid()).collect();
                 let unique: HashSet<&str> = kids.iter().copied().collect();

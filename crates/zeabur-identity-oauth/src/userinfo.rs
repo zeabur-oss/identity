@@ -8,8 +8,8 @@
 //!
 //! - `GET` and `POST` are both served, as §5.3 requires. The token is read only from the header;
 //!   form-body and query tokens are not accepted.
-//! - Only ES256 tokens with `typ: at+jwt`, this issuer's `iss`, a `client_id` and an unexpired
-//!   `exp` are accepted, so an ID token cannot be used here. Any audience is accepted.
+//! - Only ES384 or legacy ES256 tokens with `typ: at+jwt`, this issuer's `iss`, a `client_id` and
+//!   an unexpired `exp` are accepted, so an ID token cannot be used here. Any audience is accepted.
 //! - A token without the `openid` scope gets `403 insufficient_scope`; a missing token gets a bare
 //!   `Bearer` challenge, and a bad one `invalid_token` (RFC 6750 §3).
 //! - Responses carry `Cache-Control: no-store`.
@@ -93,9 +93,12 @@ pub async fn userinfo<D: Directory, G: GrantStore, C: Clock>(
     let Some(keys) = server.keys.borrow().clone() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Ok((header, payload)) =
-        verify_compact(token, &keys.verification_keys(), &[Algorithm::Es256])
-    else {
+    let now = server.now();
+    let Ok((header, payload)) = verify_compact(
+        token,
+        &keys.verification_keys(now),
+        &[Algorithm::Es384, Algorithm::Es256],
+    ) else {
         return invalid();
     };
     let Ok(claims) = serde_json::from_slice::<AccessClaims>(&payload) else {
@@ -104,7 +107,7 @@ pub async fn userinfo<D: Directory, G: GrantStore, C: Clock>(
     // Only access tokens (RFC 9068 §2.1 `typ`), from this issuer, not expired.
     if header.typ.as_deref() != Some("at+jwt")
         || claims.iss != server.issuer.as_str()
-        || claims.exp <= server.now().as_secs()
+        || claims.exp <= now.as_secs()
         || claims.client_id.is_empty()
     {
         return invalid();

@@ -7,7 +7,8 @@ use aws_lc_rs::error::{KeyRejected, Unspecified};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::{
-    ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _, RSA_PKCS1_SHA256, RsaKeyPair,
+    ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _,
+    RSA_PKCS1_SHA256, RsaKeyPair,
 };
 use thiserror::Error;
 
@@ -55,7 +56,7 @@ const fn parse_error(alg: Algorithm) -> impl FnOnce(KeyRejected) -> KeyError {
 }
 
 enum Inner {
-    Es256(EcdsaKeyPair),
+    Ec(EcdsaKeyPair),
     Rs256(RsaKeyPair),
 }
 
@@ -85,7 +86,11 @@ impl SigningKey {
     /// Returns [`KeyError::Generate`] if the library fails to generate a key.
     pub fn generate(alg: Algorithm) -> Result<Self, KeyError> {
         let inner = match alg {
-            Algorithm::Es256 => Inner::Es256(
+            Algorithm::Es384 => Inner::Ec(
+                EcdsaKeyPair::generate(&ECDSA_P384_SHA384_FIXED_SIGNING)
+                    .map_err(KeyError::Generate)?,
+            ),
+            Algorithm::Es256 => Inner::Ec(
                 EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING)
                     .map_err(KeyError::Generate)?,
             ),
@@ -103,7 +108,11 @@ impl SigningKey {
     /// Returns [`KeyError::Parse`] if `der` is not a valid key for `alg`.
     pub fn from_pkcs8(alg: Algorithm, der: &[u8]) -> Result<Self, KeyError> {
         let inner = match alg {
-            Algorithm::Es256 => Inner::Es256(
+            Algorithm::Es384 => Inner::Ec(
+                EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, der)
+                    .map_err(parse_error(alg))?,
+            ),
+            Algorithm::Es256 => Inner::Ec(
                 EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, der)
                     .map_err(parse_error(alg))?,
             ),
@@ -121,17 +130,18 @@ impl SigningKey {
 
     fn from_inner(alg: Algorithm, inner: Inner) -> Option<Self> {
         let public = match &inner {
-            Inner::Es256(key) => {
+            Inner::Ec(key) => {
                 // Uncompressed SEC 1 point: 0x04 || X || Y.
                 let point = key.public_key().as_ref();
                 let (tag, coords) = point.split_first()?;
-                if *tag != 0x04 || coords.len() != 64 {
+                if *tag != 0x04 {
                     return None;
                 }
-                let (x, y) = coords.split_at(32);
-                PublicKey::Ec {
-                    x: x.try_into().ok()?,
-                    y: y.try_into().ok()?,
+                let (x, y) = coords.split_at(coords.len() / 2);
+                match alg {
+                    Algorithm::Es256 => PublicKey::ec("P-256", x, y)?,
+                    Algorithm::Es384 => PublicKey::ec("P-384", x, y)?,
+                    Algorithm::Rs256 => return None,
                 }
             }
             Inner::Rs256(key) => {
@@ -158,7 +168,7 @@ impl SigningKey {
     /// Returns [`KeyError::Export`] if the library fails to encode the key.
     pub fn to_pkcs8(&self) -> Result<Vec<u8>, KeyError> {
         match &self.inner {
-            Inner::Es256(key) => key
+            Inner::Ec(key) => key
                 .to_pkcs8v1()
                 .map(|doc| doc.as_ref().to_vec())
                 .map_err(KeyError::Export),
@@ -190,11 +200,11 @@ impl SigningKey {
     /// The public JWK.
     #[must_use]
     pub fn jwk(&self) -> Jwk {
-        self.public.to_jwk(self.alg)
+        self.public.to_jwk()
     }
 
-    /// Signs `message` and returns the JWS signature value: `R || S` for ES256 (RFC 7518 §3.4),
-    /// the PKCS #1 v1.5 signature for RS256 (RFC 7518 §3.3).
+    /// Signs `message` and returns the JWS signature value: `R || S` for ES384 and ES256 (RFC 7518
+    /// §3.4), the PKCS #1 v1.5 signature for RS256 (RFC 7518 §3.3).
     ///
     /// # Errors
     ///
@@ -202,7 +212,7 @@ impl SigningKey {
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, KeyError> {
         let rng = SystemRandom::new();
         match &self.inner {
-            Inner::Es256(key) => key
+            Inner::Ec(key) => key
                 .sign(&rng, message)
                 .map(|sig| sig.as_ref().to_vec())
                 .map_err(KeyError::Sign),
@@ -218,36 +228,21 @@ impl SigningKey {
 
 #[cfg(test)]
 mod tests {
-    use aws_lc_rs::signature::{
-        ECDSA_P256_SHA256_FIXED, RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents,
-        UnparsedPublicKey,
-    };
-
     use super::*;
-
-    fn verify(key: &SigningKey, message: &[u8], signature: &[u8]) -> bool {
-        match key.public() {
-            PublicKey::Ec { x, y } => {
-                let mut point = vec![0x04];
-                point.extend_from_slice(x);
-                point.extend_from_slice(y);
-                UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
-                    .verify(message, signature)
-                    .is_ok()
-            }
-            PublicKey::Rsa { n, e } => RsaPublicKeyComponents { n, e }
-                .verify(&RSA_PKCS1_2048_8192_SHA256, message, signature)
-                .is_ok(),
-        }
-    }
 
     #[test]
     fn generate_sign_verify_and_round_trip() {
+        use crate::verify::verify;
+
         for alg in Algorithm::ALL {
             let key = SigningKey::generate(alg).unwrap();
             let signature = key.sign(b"message").unwrap();
-            assert!(verify(&key, b"message", &signature), "{alg:?}");
-            assert!(!verify(&key, b"other", &signature), "{alg:?}");
+            assert_eq!(key.public().algorithm(), alg);
+            assert!(verify(key.public(), b"message", &signature), "{alg:?}");
+            assert!(!verify(key.public(), b"other", &signature), "{alg:?}");
+            if alg == Algorithm::Es384 {
+                assert_eq!(signature.len(), 96);
+            }
 
             let reloaded = SigningKey::from_pkcs8(alg, &key.to_pkcs8().unwrap()).unwrap();
             assert_eq!(reloaded.kid(), key.kid());
@@ -278,6 +273,7 @@ mod tests {
                 ..
             }
         ));
+        assert!(SigningKey::from_pkcs8(Algorithm::Es384, &es).is_err());
         assert!(SigningKey::from_pkcs8(Algorithm::Es256, b"garbage").is_err());
     }
 

@@ -115,7 +115,7 @@ pub(crate) struct ClientCreateArgs {
     /// labelled with the display name, for anyone who reaches it with nothing to sign in to.
     #[arg(long)]
     pub home_url: Option<String>,
-    /// ID token signing algorithm, for a client that cannot verify `ES256`.
+    /// ID token signing algorithm, for a client that cannot verify `ES384`.
     #[arg(long, value_enum)]
     pub id_token_signing_alg: Option<SigningAlg>,
     /// Namespace Zeabur Identity runs in.
@@ -146,9 +146,9 @@ pub(crate) enum ClientGrantType {
 /// ID token signing algorithm.
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum SigningAlg {
-    /// ECDSA P-256 (the default).
-    #[value(name = "ES256")]
-    Es256,
+    /// ECDSA P-384 (the default).
+    #[value(name = "ES384")]
+    Es384,
     /// RSA PKCS #1 v1.5.
     #[value(name = "RS256")]
     Rs256,
