@@ -77,6 +77,8 @@ const USER_CODE_LENGTH: usize = 8;
 pub struct DeviceRequest {
     /// `client_id`.
     pub client_id: String,
+    /// UID of the client at the start of the request.
+    pub client_uid: String,
     /// Recognised scopes, in request order, without duplicates.
     pub scopes: Vec<String>,
     /// Access-token audience.
@@ -501,6 +503,7 @@ mod tests {
 
     fn request(client: &str) -> DeviceRequest {
         DeviceRequest {
+            client_uid: "uid-client".into(),
             client_id: client.into(),
             scopes: vec!["openid".into()],
             audience: "kubernetes".into(),

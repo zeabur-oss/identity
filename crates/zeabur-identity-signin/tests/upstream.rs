@@ -61,6 +61,7 @@ mod tests {
     const GITHUB_ID: u64 = 583_231;
     const GOOGLE_SUB: &str = "110169484474386276334";
     const INVITATION: &str = "inv-1.invitation-secret-with-plenty-of-entropy";
+    const OTHER_LINK: &str = "inv-2.another-link-for-the-same-person";
 
     const SECRET_ERROR: &str = "secret-bearing-upstream-http-error-sentinel";
     /// What the fake providers know about the current attempt.
@@ -517,6 +518,7 @@ mod tests {
         manager.reconcile().await.unwrap();
         let directory = MemoryDirectory::default();
         directory.put_client(Client {
+            uid: "uid-client".into(),
             grant_types: zeabur_identity_api::client::GrantType::DEFAULT.to_vec(),
             id: "kubectl".into(),
             display_name: None,
@@ -553,12 +555,14 @@ mod tests {
         });
         let setup = MemorySetupStore::default();
         let dana = oauth.directory.user("dana").await.unwrap().unwrap();
-        setup.put_invitation(
-            "inv-1",
-            &dana,
-            &token_hash(INVITATION.as_bytes()),
-            UnixTime::from_secs(SystemClock.now().as_secs() + 3600),
-        );
+        for (name, link) in [("inv-1", INVITATION), ("inv-2", OTHER_LINK)] {
+            setup.put_invitation(
+                name,
+                &dana,
+                &token_hash(link.as_bytes()),
+                UnixTime::from_secs(SystemClock.now().as_secs() + 3600),
+            );
+        }
         let mut providers = Vec::new();
         for id in configured {
             let provider = match *id {
@@ -1307,8 +1311,12 @@ mod tests {
             Some("dana")
         );
 
+        let warning = Lang::En.messages().only_way_title;
+        assert!(account_page(&h, &session).await.contains(warning));
+
         // Under `passkey`, the page offers nothing and the start is refused.
         set_level(&h, AdminSignIn::Passkey);
+        assert!(!account_page(&h, &session).await.contains(warning));
         let reply = account_post(
             &h,
             "/account/links/start",
@@ -1353,7 +1361,9 @@ mod tests {
                 .any(|event| event.reason == "InvitationRedeemed" && event.user == "dana"),
             "{events:?}"
         );
-        // The invitation is used up.
+        // The invitation is used up, and so is any other link of the same person.
+        let other = h.service.sign_in.setup.load(OTHER_LINK).await.unwrap();
+        assert!(other.is_none());
         let again = start(&h, "google", &Token { token: INVITATION }, "").await;
         assert_eq!(again.status, StatusCode::UNAUTHORIZED);
 
@@ -1659,7 +1669,7 @@ mod tests {
             created_at: at,
         };
         let credentials = &h.service.sign_in.credentials;
-        if credentials.stored(&passkey.name).is_none() {
+        if credentials.credential_version(&passkey.name).is_none() {
             credentials.create(&passkey).await.unwrap();
         }
         h.service
@@ -1671,6 +1681,9 @@ mod tests {
                     name: token.name().to_owned(),
                     user: user.into(),
                     client: ACCOUNT_CLIENT.into(),
+                    client_uid: None,
+                    grant_type: None,
+                    session_hash: token.hash(),
                     audience: ISSUER.into(),
                     scopes: vec![],
                     auth_time: at,
@@ -1678,7 +1691,7 @@ mod tests {
                     expires_at,
                     initial_hash: token.hash(),
                     subject: Some(format!("uid-{user}")),
-                    credential_version: credentials.stored(&passkey.name).map(|c| c.version),
+                    credential_version: credentials.credential_version(&passkey.name),
                     credential: Some(passkey.name),
                     user_verified: true,
                     device_bound: false,
@@ -2603,6 +2616,21 @@ mod tests {
         assert!(!reply.body.contains("zeabur-identity-upstream"));
     }
 
+    #[tokio::test]
+    async fn the_page_suggests_a_second_way_when_one_of_two_providers_is_removed() {
+        let h = harness().await;
+        link(&h, Kind::Google, GOOGLE_SUB, "alice").await;
+        link(&h, Kind::GitHub, &GITHUB_ID.to_string(), "alice").await;
+        let session = account_session(&h, "alice", 0).await;
+        let m = Lang::En.messages();
+        assert!(!account_page(&h, &session).await.contains(m.only_way_title));
+
+        registry(&h).replace(vec![Arc::new(google_provider(GOOGLE_ISSUER))]);
+        let page = account_page(&h, &session).await;
+        assert!(page.contains(">GitHub</h3>"));
+        assert!(page.contains(m.only_way_body));
+    }
+
     /// Deleting a provider deletes no linked account: the account page still lists it and can
     /// unlink it, and any provider with the same issuer signs it in again.
     #[tokio::test]
@@ -2618,6 +2646,7 @@ mod tests {
         let page = account_page(&h, &session).await;
         // With no provider left, the row names Google by its issuer.
         assert!(page.contains(">Google</h3>"));
+        assert!(!page.contains(Lang::En.messages().only_way_title));
 
         registry(&h).replace(vec![Arc::new(openid_provider(
             "workspace",

@@ -22,8 +22,8 @@
 <div id="ended" hidden>{{ ui::app_links(apps, m) }}</div>
 <div id="request" class="flex flex-col gap-5">
   {{ ui::status() }}
-  <noscript>{% call ui::alert(m.noscript_title) %}{{ m.noscript_body }}{% endcall %}</noscript>
-  <form id="sign-in" method="post" class="flex flex-col gap-5" novalidate
+  <noscript>{% call ui::alert(m.noscript_title, live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
+  <form id="sign-in" method="post" class="noscript:hidden flex flex-col gap-5" novalidate
         data-msg-failed="{{ m.passkey_failed }}" data-msg-cancelled="{{ m.passkey_cancelled }}"
         data-msg-working="{{ m.working }}" data-msg-error="{{ m.generic_error }}"
         data-msg-password-missing="{{ m.password_missing }}"
@@ -31,9 +31,10 @@
     {{ password::steps(m, login_hint.unwrap_or_default()) }}
     <button type="submit" class="{{ ds::button("default") }} w-full">{{ m.login_submit }}</button>
   </form>
-  <div id="alternatives" class="flex flex-col gap-5">
+  <div id="alternatives" class="noscript:hidden flex flex-col gap-5">
     {{ ui::field_separator(m.upstream_or) }}
     <div class="flex flex-col gap-3">
+      {{ ui::unsupported(m, m.passkey_unavailable_body) }}
       <button type="button" id="passkey" class="{{ ds::button("secondary") }} w-full">{{ icons::icon("Fingerprint") }}{{ m.login_passkey }}</button>
       {{ upstream::buttons(providers, m) }}
     </div>

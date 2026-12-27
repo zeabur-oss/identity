@@ -135,6 +135,7 @@ mod tests {
         manager.reconcile().await.unwrap();
         let directory = MemoryDirectory::default();
         directory.put_client(Client {
+            uid: "uid-client".into(),
             grant_types: zeabur_identity_api::client::GrantType::DEFAULT.to_vec(),
             id: "dashboard".into(),
             display_name: Some("Cluster Dashboard".into()),
@@ -488,6 +489,19 @@ mod tests {
         assert!(font.headers.get(header::CONTENT_ENCODING).is_none());
     }
 
+    #[tokio::test]
+    async fn an_unusable_setup_link_has_its_own_heading_and_reason() {
+        let app = app().await;
+        for lang in zeabur_identity_ui::i18n::Lang::ALL {
+            let page = get(&app, &format!("/setup?lang={}", lang.tag()), &[]).await;
+            let heading = section(&page.body, r#"<div id="invalid-header" hidden"#, "</div>");
+            assert!(heading.contains(&format!(">{}</h1>", lang.messages().err_setup_link.title)));
+            assert!(heading.contains(r#"id="link-reason""#));
+            assert!(!heading.contains(lang.messages().setup_subtitle));
+            assert!(page.body.contains(lang.messages().new_link_body));
+        }
+    }
+
     /// A used or expired link leaves only the way to a new one: the script hides the form and the
     /// provider buttons and shows the new-link guidance, all found by these ids.
     #[tokio::test]
@@ -498,7 +512,13 @@ mod tests {
         let app = app_with(registry(&["github"])).await;
         let setup = get(&app, "/assets/setup.js", &[]).await.body;
         let page = get(&app, "/setup", &[]).await;
-        for id in ["setup", "upstream", "new-link"] {
+        for id in [
+            "setup",
+            "alternatives",
+            "invalid-header",
+            "link-reason",
+            "new-link",
+        ] {
             assert!(setup.contains(&format!("\"{id}\"")), "setup.js: {id}");
             assert!(page.body.contains(&format!("id=\"{id}\"")), "page: {id}");
         }
@@ -516,7 +536,8 @@ mod tests {
             "redirect_to",
             "\"reauth\"",
             "\"code\"",
-            "#notice=linked",
+            "#notice=",
+            "data-notice-",
             "data-link",
             "minLength",
         ] {

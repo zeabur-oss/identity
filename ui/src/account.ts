@@ -6,6 +6,8 @@ import {
   assertionJson,
   cancelled,
   creationOptions,
+  clearFieldError,
+  fieldError,
   explain,
   messages,
   next,
@@ -22,27 +24,21 @@ import {
 import { wireHelp } from "./help"
 import { codeStep, entered, longEnough, wireOtherAccount } from "./password"
 import { showEnrolment, showRecovery, totpAnswer } from "./totp"
-import type {
-  AccountChanged,
-  AccountRecoveryCodes,
-  PasswordSetupOptions,
-  TotpEnrolment,
-} from "./contract"
+import type { AccountRecoveryCodes, PasswordSetupOptions, TotpEnrolment } from "./contract"
 
 const root = document.getElementById("account")
 const text = messages(root)
 
-/** Where a task reports progress and failure: the page header, or a passkey's row. */
-type Place = { status: HTMLElement | null; error: HTMLElement | null }
+/** Where a task reports progress and failure: the page, a section or a dialog. */
+type Place = Document | HTMLElement
 
-const header: Place = {
-  status: document.getElementById("status"),
-  error: document.getElementById("error"),
+function status(place: Place, message: string): void {
+  write(place.querySelector("[data-status]"), message)
 }
 
 function fail(place: Place, message: string): void {
-  write(place.status, "")
-  write(place.error, message)
+  status(place, "")
+  write(place.querySelector("[data-error]"), message)
 }
 
 type Notice = { message: string; passkey: string }
@@ -52,168 +48,183 @@ type Notice = { message: string; passkey: string }
  * rides in the history entry, which survives the reload and which no link can set.
  */
 function refresh(message: string, passkey: string): void {
-  window.history.replaceState({ notice: { message, passkey } satisfies Notice }, "")
-  window.location.reload()
+  history.replaceState({ notice: { message, passkey } satisfies Notice }, "")
+  location.reload()
 }
 
 /** After `refresh`: shows its message on the passkey's row if it is still listed, else at the top. */
 function showNotice(): void {
-  const notice = (window.history.state as { notice?: Notice } | null)?.notice
+  const notice = (history.state as { notice?: Notice } | null)?.notice
   if (!notice) return
-  window.history.replaceState(null, "")
-  const row = [...document.querySelectorAll<HTMLElement>("[data-passkey]")].find(
-    (item) => item.dataset.passkey === notice.passkey,
-  )
-  write((row ? rowPlace(row) : header).error, notice.message)
+  history.replaceState(null, "")
+  const row = document.querySelector<HTMLElement>(`[data-passkey="${CSS.escape(notice.passkey)}"]`)
+  fail(row ?? document, notice.message)
 }
 
-/** Notices for a change that worked, set in the hash before a reload. */
-const done: Record<string, string> = {
-  "#notice=linked": "msgLinked",
-  "#notice=password-changed": "msgPasswordChanged",
-  "#notice=others-left": "msgOthersLeft",
-  "#notice=password-removed": "msgPasswordRemoved",
-  "#notice=password-added": "msgPasswordAdded",
-  "#notice=authenticator-replaced": "msgAuthenticatorReplaced",
-  "#notice=recovery-regenerated": "msgRecoveryRegenerated",
-}
-
-/** After a reload that follows a change that worked, or after the provider sends the person back. */
 function showDone(): void {
-  const key = done[window.location.hash]
-  if (!key) return
-  window.history.replaceState(null, "", window.location.pathname + window.location.search)
-  write(header.status, text(key))
+  const notice = location.hash.match(/^#notice=([a-z-]+)$/)?.[1]
+  const message = notice && root?.getAttribute(`data-notice-${notice}`)
+  if (!message) return
+  history.replaceState(null, "", location.pathname + location.search)
+  status(document, message)
 }
 
-function rowPlace(item: HTMLElement): Place {
-  return { status: item.querySelector("[data-status]"), error: item.querySelector("[data-error]") }
-}
-
-async function assertion(route: "sessionOptions" | "reauthOptions"): Promise<PublicKeyCredential> {
-  const started = await call(route, null)
-  if (!started.ok) throw started
+async function assertion(
+  options: "sessionOptions" | "reauthOptions",
+  route: "signIn" | "reauth",
+): Promise<Reply> {
+  const started = await call(options, null)
+  if (!started.ok) return started
   const credential = await navigator.credentials.get({ publicKey: requestOptions(started.body) })
   if (!(credential instanceof PublicKeyCredential))
     throw new DOMException("no credential", "NotAllowedError")
-  return credential
-}
-
-async function reauthenticate(place: Place): Promise<Reply> {
-  write(place.status, text("msgConfirm"))
-  const credential = await assertion("reauthOptions")
-  return call("reauth", { credential: assertionJson(credential) })
+  return call(route, { credential: assertionJson(credential) })
 }
 
 /** Runs `action`; if the server wants a fresh confirmation, gets one and runs it again. */
 async function fresh(place: Place, action: () => Promise<Reply>): Promise<Reply> {
   const first = await action()
   if (next(first) !== "reauth") return first
-  const confirmed = await reauthenticate(place)
-  return confirmed.ok ? action() : confirmed
+  status(place, text("msgConfirm"))
+  const confirmed = await assertion("reauthOptions", "reauth")
+  if (!confirmed.ok) return confirmed
+  status(place, text("msgWorking"))
+  return action()
 }
 
 /** Set while a task runs, so a second press does not send the same change twice. */
 let running = false
 
-const isReply = (value: unknown): value is Reply =>
-  typeof value === "object" && value !== null && "status" in value
-
-/**
- * Wraps a click or submit handler: status while working, then reload or explain at `place`.
- * `passkey` names the row's passkey, so a stale-list refusal can point back at it.
- */
-function run(task: () => Promise<Reply | null>, place: Place = header, passkey = ""): void {
+async function run(
+  task: () => Promise<Reply | null>,
+  place: Place = document,
+  passkey = "",
+): Promise<void> {
   if (running) return
   running = true
-  for (const p of new Set([header, place])) write(p.error, "")
-  write(place.status, text("msgWorking"))
-  task()
-    .then((reply) => reply && settle(reply, place, passkey))
-    .catch((error: unknown) => {
-      if (isReply(error)) refused(error, place, passkey)
-      else fail(place, text(cancelled(error) ? "msgCancelled" : "msgFailed"))
-    })
-    .finally(() => {
-      running = false
-    })
+  fail(document, "")
+  fail(place, "")
+  status(place, text("msgWorking"))
+  try {
+    const reply = await task()
+    if (reply) await settle(reply, place, passkey)
+  } catch (error) {
+    fail(place, text(failure(error)))
+  } finally {
+    running = false
+  }
+}
+
+/** Only a passkey prompt throws a DOMException; anything else is a request that failed. */
+function failure(error: unknown): string {
+  if (cancelled(error)) return "msgCancelled"
+  return error instanceof DOMException ? "msgFailed" : "msgError"
 }
 
 /** A finished task: reload to show the change, or explain why there is none. */
 async function settle(reply: Reply, place: Place, passkey: string): Promise<void> {
   if (!reply.ok) return refused(reply, place, passkey)
   await signal(reply.body)
-  window.location.reload()
+  location.reload()
 }
 
 function refused(reply: Reply, place: Place, passkey: string): void {
-  if (stale(reply)) refresh(explain(reply, text), passkey)
-  else fail(place, explain(reply, text))
+  const message = explain(reply, text)
+  if (stale(reply)) refresh(message, passkey)
+  else fail(place, fieldError(reply.body) ? "" : message)
 }
 
 function signInWithPassword(event: SubmitEvent): void {
   event.preventDefault()
   const { username, password, code } = entered()
-  if (!username || !password) return fail(header, text("msgPasswordMissing"))
+  if (!username || !password) return fail(document, text("msgPasswordMissing"))
   run(async () => {
     const reply = await call("passwordSignIn", { username, password, code })
     if (next(reply) !== "code") return reply
-    write(header.status, "")
+    status(document, "")
     codeStep(true)
     return null
   })
 }
 
-function signIn(): void {
+function addPasskey(dialog: HTMLDialogElement): void {
+  const label = value(dialog, "label").trim()
   run(async () => {
-    const credential = await assertion("sessionOptions")
-    return call("signIn", { credential: assertionJson(credential) })
-  })
-}
-
-function addPasskey(label: string): void {
-  run(async () => {
-    const started = await fresh(header, () => call("addPasskeyOptions", null))
+    const started = await fresh(dialog, () => call("addPasskeyOptions", null))
     if (!started.ok) return started
-    write(header.status, text("msgWorking"))
     const credential = await navigator.credentials.create({
       publicKey: creationOptions(started.body),
     })
     if (!(credential instanceof PublicKeyCredential))
       throw new DOMException("no credential", "NotAllowedError")
     return call("addPasskey", { credential: registrationJson(credential), label: label || null })
-  })
+  }, dialog)
 }
 
 /**
- * Opens a dialog in `item` (`dialog[data-<name>]`) from its `data-opens` buttons. `confirmed` runs when
- * the dialog closes through its confirm button; cancel, Escape and the backdrop leave things as
- * they were.
+ * Safari on iOS draws its keyboard over the page and may push the page up, and `dvh` does not
+ * change. Keeps an open dialog in the part of the page that is still visible.
+ */
+function stayVisible(): void {
+  const view = window.visualViewport
+  if (!view || view.scale !== 1) return
+  const { style } = document.documentElement
+  style.setProperty("--view-top", `${view.offsetTop}px`)
+  style.setProperty("--view-height", `${view.height}px`)
+  document.querySelector("dialog[open] input:focus")?.scrollIntoView({ block: "nearest" })
+}
+
+/** Whether the new password in `dialog` is too short; says so at its field. */
+function tooShort(dialog: HTMLDialogElement): boolean {
+  const chosen = dialog.querySelector<HTMLInputElement>("[name=new]")
+  if (!chosen || longEnough(chosen)) return false
+  fail(dialog, "")
+  return fieldError({ field: "new-password", detail: text("msgTooShort") })
+}
+
+/**
+ * Opens a dialog in `item` (`dialog[data-<name>]`) from its `data-opens` buttons. It stays open
+ * while `submit` runs, so a refusal shows where it is corrected.
  */
 function wireDialog(
   item: HTMLElement,
   name: string,
-  confirmed: (dialog: HTMLDialogElement) => void,
+  submit: (dialog: HTMLDialogElement) => void,
   open: (dialog: HTMLDialogElement) => void = (dialog) => dialog.showModal(),
 ): void {
   const dialog = item.querySelector<HTMLDialogElement>(`dialog[data-${name}]`)
-  if (!dialog) return
+  const form = dialog?.querySelector("form")
+  if (!dialog || !form) return
   for (const opener of item.querySelectorAll(`[data-opens=${name}]`))
     opener.addEventListener("click", () => {
-      dialog.returnValue = ""
-      open(dialog)
+      if (!running) open(dialog)
     })
-  dialog.querySelector("[data-close]")?.addEventListener("click", () => dialog.close())
+  dialog.querySelector("[data-close]")?.addEventListener("click", () => {
+    if (!running) dialog.close()
+  })
+  dialog.addEventListener("cancel", (event) => {
+    if (running) event.preventDefault()
+  })
+  // A browser may close the dialog on a second Escape although `cancel` was prevented.
+  dialog.addEventListener("keydown", (event) => {
+    if (running && event.key === "Escape") event.preventDefault()
+  })
   dialog.addEventListener("close", () => {
-    if (dialog.returnValue === "confirm") confirmed(dialog)
+    clearFieldError()
+    fail(dialog, "")
+    form.reset()
+  })
+  dialog.addEventListener("submit", (event) => {
+    event.preventDefault()
+    if (running) return
+    if (!tooShort(dialog) && form.reportValidity()) submit(dialog)
   })
 }
 
 /** Wires a row's remove confirmation. `passkey` names the row's passkey, if any. */
 function wireRemove(item: HTMLElement, remove: () => Promise<Reply>, passkey: string): void {
-  wireDialog(item, "confirm", () => {
-    const place = rowPlace(item)
-    run(() => fresh(place, remove), place, passkey)
+  wireDialog(item, "confirm", (dialog) => {
+    run(() => fresh(dialog, remove), dialog, passkey)
   })
 }
 
@@ -221,8 +232,8 @@ function wirePasskey(item: HTMLElement): void {
   const name = item.dataset.passkey ?? ""
   wireRemove(item, () => call("removePasskey", null, { name }), name)
   wireDialog(item, "rename", (dialog) => {
-    const label = dialog.querySelector("input")?.value.trim() ?? ""
-    if (label) run(() => call("renamePasskey", { label }, { name }), rowPlace(item), name)
+    const label = value(dialog, "label").trim()
+    if (label) run(() => call("renamePasskey", { label }, { name }), dialog, name)
   })
 }
 
@@ -230,45 +241,27 @@ function wirePasskey(item: HTMLElement): void {
 function link(button: HTMLElement): void {
   const provider = button.dataset.link ?? ""
   run(async () => {
-    const reply = await fresh(header, () => call("link", { provider }))
+    const reply = await fresh(document, () => call("link", { provider }))
     const to = redirect(reply)
     if (!to) return reply
-    window.location.assign(to)
+    location.assign(to)
     return null
   })
 }
 
-/** Has the next load show `notice`, or that some other sessions are left if `reply` says so. */
-function announce(reply: Reply, notice: string): void {
-  const left = (reply.body as AccountChanged | AccountRecoveryCodes).others_left
-  window.location.hash = `notice=${left ? "others-left" : notice}`
-}
-
-/** Sends a password change or removal; on success, the reload shows `notice`. */
-async function password(send: () => Promise<Reply>, notice: string): Promise<Reply> {
-  const reply = await send()
-  if (reply.ok) announce(reply, notice)
-  return reply
-}
-
-/**
- * After a change that worked: shows the recovery codes it made, if any, until the person says they
- * saved them; the reload then shows `notice`.
- */
-function keepCodes(reply: Reply, notice: string, place: Place): Reply | null {
-  if (!reply.ok) return reply
-  announce(reply, notice)
-  const codes = (reply.body as AccountRecoveryCodes).recovery_codes
-  if (!codes) return reply
-  write(place.status, "")
-  showRecovery(codes)
-  document.getElementById("recovery")?.focus()
-  return null
-}
-
-/** Sends a change that may make recovery codes, confirmed with a passkey when the server asks. */
-function sendForCodes(place: Place, send: () => Promise<Reply>, notice: string): void {
-  run(async () => keepCodes(await fresh(place, send), notice, place), place)
+/** Show any recovery codes before reloading with the notice. */
+function change(dialog: HTMLDialogElement, send: () => Promise<Reply>, notice: string): void {
+  run(async () => {
+    const reply = await fresh(dialog, send)
+    if (!reply.ok) return reply
+    const { others_left, recovery_codes } = reply.body as AccountRecoveryCodes
+    location.hash = `notice=${others_left ? "others-left" : notice}`
+    if (!recovery_codes) return reply
+    dialog.close()
+    showRecovery(recovery_codes)
+    document.getElementById("recovery")?.focus()
+    return null
+  }, dialog)
 }
 
 /** Runs `options` and opens `dialog` with what it answers, or explains at `place` why not. */
@@ -282,37 +275,36 @@ function openWith(
     const reply = await options()
     if (!reply.ok) return reply
     shown(reply.body)
-    write(place.status, "")
+    status(place, "")
     dialog.showModal()
     return null
   }, place)
 }
 
+function value(dialog: HTMLDialogElement, name: string): string {
+  return dialog.querySelector<HTMLInputElement>(`[name=${name}]`)?.value ?? ""
+}
+
 /** The current password and code typed in `dialog`, or nulls to confirm with a passkey. */
 function confirmation(dialog: HTMLDialogElement): { current: string | null; code: string | null } {
-  const field = (name: string) =>
-    dialog.querySelector<HTMLInputElement>(`[name=${name}]`)?.value ?? ""
-  return { current: field("current") || null, code: field("code").trim() || null }
+  return { current: value(dialog, "current") || null, code: value(dialog, "code").trim() || null }
 }
 
 /** Adding a password: after a passkey confirmation, with an authenticator when one is needed. */
 function wireAdd(section: HTMLElement): void {
-  const place = rowPlace(section)
   let sealed: string | null = null
   wireDialog(
     section,
     "add-password",
     (dialog) => {
-      const chosen = dialog.querySelector<HTMLInputElement>("[name=new]")
-      if (!longEnough(chosen)) return fail(place, text("msgTooShort"))
-      const body = { password: chosen.value, totp: totpAnswer(sealed) }
-      sendForCodes(place, () => call("addPassword", body), "password-added")
+      const body = { password: value(dialog, "new"), totp: totpAnswer(sealed) }
+      change(dialog, () => call("addPassword", body), "password-added")
     },
     (dialog) =>
       openWith(
         dialog,
-        place,
-        () => fresh(place, () => call("addPasswordOptions", null)),
+        section,
+        () => fresh(section, () => call("addPasswordOptions", null)),
         (body) => {
           const { totp } = body as PasswordSetupOptions
           sealed = totp ? showEnrolment(totp) : null
@@ -323,7 +315,6 @@ function wireAdd(section: HTMLElement): void {
 
 /** Replacing the authenticator or its recovery codes, confirmed in the dialog or with a passkey. */
 function wireAuthenticator(section: HTMLElement): void {
-  const place = rowPlace(section)
   let sealed: string | null = null
   wireDialog(
     section,
@@ -332,12 +323,12 @@ function wireAuthenticator(section: HTMLElement): void {
       const totp = totpAnswer(sealed)
       if (!totp) return
       const body = { ...confirmation(dialog), totp }
-      sendForCodes(place, () => call("replaceAuthenticator", body), "authenticator-replaced")
+      change(dialog, () => call("replaceAuthenticator", body), "authenticator-replaced")
     },
     (dialog) =>
       openWith(
         dialog,
-        place,
+        section,
         () => call("authenticatorOptions", null),
         (body) => {
           sealed = showEnrolment(body as TotpEnrolment)
@@ -346,26 +337,20 @@ function wireAuthenticator(section: HTMLElement): void {
   )
   wireDialog(section, "recovery", (dialog) => {
     const body = confirmation(dialog)
-    sendForCodes(place, () => call("regenerateRecoveryCodes", body), "recovery-regenerated")
+    change(dialog, () => call("regenerateRecoveryCodes", body), "recovery-regenerated")
   })
 }
 
 function wirePassword(section: HTMLElement): void {
   wireAdd(section)
   wireAuthenticator(section)
-  const place = rowPlace(section)
   wireDialog(section, "change", (dialog) => {
-    const current = dialog.querySelector<HTMLInputElement>("[name=current]")?.value
-    const chosen = dialog.querySelector<HTMLInputElement>("[name=new]")
-    if (!current) return
-    if (!longEnough(chosen)) return fail(place, text("msgTooShort"))
-    const body = { current, new: chosen.value }
-    run(() => password(() => call("changePassword", body), "password-changed"), place)
+    const body = { current: value(dialog, "current"), new: value(dialog, "new") }
+    change(dialog, () => call("changePassword", body), "password-changed")
   })
   wireDialog(section, "confirm", (dialog) => {
-    const current = dialog.querySelector("input")?.value ?? ""
-    if (current)
-      run(() => password(() => call("removePassword", { current }), "password-removed"), place)
+    const current = value(dialog, "current")
+    change(dialog, () => call("removePassword", { current }), "password-removed")
   })
 }
 
@@ -387,9 +372,7 @@ if (root) {
     ?.addEventListener("click", () => run(() => call("revokeOtherSessions", null)))
   const passwordSection = document.getElementById("password")
   if (passwordSection) wirePassword(passwordSection)
-  document
-    .getElementById("recovery-saved")
-    ?.addEventListener("click", () => window.location.reload())
+  document.getElementById("recovery-saved")?.addEventListener("click", () => location.reload())
   for (const item of document.querySelectorAll<HTMLElement>("[data-session]")) {
     const button = item.querySelector("[data-action=revoke]")
     button?.addEventListener("click", () => {
@@ -398,26 +381,28 @@ if (root) {
   }
   document.getElementById("sign-in")?.addEventListener("submit", signInWithPassword)
   wireHelp()
+  for (const event of ["resize", "scroll"])
+    window.visualViewport?.addEventListener(event, stayVisible)
   wireOtherAccount(() => {
-    fail(header, "")
+    clearFieldError()
+    fail(document, "")
     codeStep(false)
   })
-  const signInButton = document.getElementById("account-sign-in")
+  for (const item of document.querySelectorAll<HTMLElement>("[data-passkey]")) wirePasskey(item)
   if (!supported()) {
     document.getElementById("unsupported")?.removeAttribute("hidden")
-    document.getElementById("passkey-sign-in")?.setAttribute("hidden", "")
-    for (const add of document.querySelectorAll("[data-opens=add]")) add.setAttribute("hidden", "")
+    for (const button of document.querySelectorAll<HTMLElement>("[data-needs-passkey]"))
+      button.hidden = true
   } else {
-    signInButton?.addEventListener("click", signIn)
-    wireDialog(root, "add", (dialog) => {
-      addPasskey(dialog.querySelector("input")?.value.trim() ?? "")
-    })
-    for (const item of document.querySelectorAll<HTMLElement>("[data-passkey]")) wirePasskey(item)
+    document
+      .getElementById("account-sign-in")
+      ?.addEventListener("click", () => run(() => assertion("sessionOptions", "signIn")))
+    wireDialog(root, "add", addPasskey)
     for (const item of document.querySelectorAll<HTMLElement>("[data-linked]"))
       wireRemove(item, () => call("unlink", null, { name: item.dataset.linked ?? "" }), "")
     for (const button of document.querySelectorAll<HTMLButtonElement>("button[data-link]"))
       button.addEventListener("click", () => link(button))
-    if (window.location.hash === "#add") document.getElementById("add")?.click()
+    if (location.hash === "#add") document.getElementById("add")?.click()
   }
   showNotice()
   showDone()

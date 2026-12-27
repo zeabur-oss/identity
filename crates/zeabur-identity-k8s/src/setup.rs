@@ -13,8 +13,8 @@
 //!
 //! Redeeming is a delete with `uid` and `resourceVersion` preconditions. Exactly one of any number
 //! of concurrent redemptions succeeds. Issuing a new link (which replaces the Secret) invalidates
-//! every earlier one. The token travels in the URL fragment, which browsers do not send to servers
-//! or proxies.
+//! every earlier one. Redeeming a link first deletes the user's other links. The token travels in
+//! the URL fragment, which browsers do not send to servers or proxies.
 //!
 //! A user who already has passkeys or linked accounts gets a setup link or an invitation only with
 //! `--reset`, which also deletes the user's credentials and grants. Otherwise the link's holder
@@ -201,15 +201,28 @@ impl SetupStore for KubeSetupStore {
     ) -> impl Future<Output = Result<Consume, StoreError>> + Send {
         let api = self.api.clone();
         let invitations = self.invitations.clone();
-        let version = token.version.clone();
+        let token = token.clone();
         async move {
+            let version = &token.version;
             let malformed = || StoreError::Backend("malformed enrolment token version".to_owned());
             let (name, rest) = version.split_once('/').ok_or_else(malformed)?;
             let (uid, rv) = rest.split_once('/').ok_or_else(malformed)?;
             // The delete is the single-use gate: with uid and resourceVersion preconditions,
             // exactly one concurrent redemption succeeds, and a regenerated token is never
             // consumed by a redemption that read the old one.
-            let outcome = match name.strip_prefix(INVITATION_VERSION) {
+            let own = name.strip_prefix(INVITATION_VERSION);
+            let others = other_links(&api, invitations.as_ref(), &token, own).await?;
+            // Read after the others. A reset deletes this link before it issues a new one, so if
+            // this link is still stored, no link issued by a later reset is among the others.
+            let stored = match (own, &invitations) {
+                (Some(name), Some(invitations)) => load_invitation(invitations, name).await?,
+                _ => load_setup(&api).await?,
+            };
+            if stored.is_none_or(|stored| stored.version != token.version) {
+                return Ok(Consume::AlreadyUsed);
+            }
+            others.delete(&api, invitations.as_ref()).await?;
+            let outcome = match own {
                 Some(invitation) => {
                     let api = invitations.ok_or_else(malformed)?;
                     delete_if_unchanged(&api, invitation, uid, rv).await
@@ -224,6 +237,69 @@ impl SetupStore for KubeSetupStore {
                 DeleteOutcome::Changed | DeleteOutcome::NotFound => Ok(Consume::AlreadyUsed),
             }
         }
+    }
+}
+
+/// The links of one user other than the one being redeemed.
+struct OtherLinks {
+    setup: Option<Secret>,
+    invitations: Vec<Invitation>,
+}
+
+/// Reads the links of the user of `token` other than `token` itself, which is the invitation
+/// `own` or else the setup Secret.
+async fn other_links(
+    secrets: &Api<Secret>,
+    invitations: Option<&Api<Invitation>>,
+    token: &SetupToken,
+    own: Option<&str>,
+) -> Result<OtherLinks, StoreError> {
+    let mut others = OtherLinks {
+        setup: None,
+        invitations: Vec::new(),
+    };
+    if own.is_some() {
+        let secret = secrets.get_opt(SETUP_SECRET).await;
+        others.setup = secret.map_err(StoreError::backend)?.filter(|secret| {
+            let owner = user_owner_uid(&secret.metadata);
+            owner.is_some() && owner == token.user_subject.as_deref()
+        });
+    }
+    if let Some(invitations) = invitations {
+        let of_user = ListParams::default().fields(&format!("spec.user={}", token.user));
+        let links = list_all(invitations, of_user).await;
+        others.invitations = links.map_err(StoreError::backend)?;
+        others
+            .invitations
+            .retain(|link| Some(link.name_any().as_str()) != own);
+    }
+    Ok(others)
+}
+
+impl OtherLinks {
+    /// Deletes the links as they were read. A setup Secret that changed since then holds a newer
+    /// link, which stays.
+    ///
+    /// This comes before the redeemed link is consumed. Thus of two links redeemed at the same
+    /// time, at most one is consumed, and a failure here leaves the link in use for another try.
+    async fn delete(
+        self,
+        secrets: &Api<Secret>,
+        invitations: Option<&Api<Invitation>>,
+    ) -> Result<(), StoreError> {
+        if let Some(secret) = self.setup {
+            let uid = secret.uid().unwrap_or_default();
+            let version = secret.resource_version().unwrap_or_default();
+            delete_if_unchanged(secrets, SETUP_SECRET, &uid, &version)
+                .await
+                .map_err(StoreError::backend)?;
+        }
+        if let Some(api) = invitations {
+            for link in &self.invitations {
+                delete_same(api, link).await.map_err(StoreError::backend)?;
+            }
+        }
+        Ok(())
     }
 }
 

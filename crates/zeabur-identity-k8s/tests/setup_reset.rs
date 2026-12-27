@@ -230,6 +230,7 @@ mod tests {
     async fn oauth_app(client: kube::Client, issuer: BaseUrl) -> Router {
         let directory = MemoryDirectory::default();
         directory.put_client(Client {
+            uid: "uid-client".into(),
             grant_types: GrantType::DEFAULT.to_vec(),
             id: "kubectl".into(),
             display_name: None,
@@ -272,7 +273,7 @@ mod tests {
         }))
     }
 
-    fn stored_grant(name: &str, now: u64, initial_hash: String) -> Grant {
+    fn stored_grant(name: &str, now: u64, token: &RefreshToken) -> Grant {
         let secs = i64::try_from(now).unwrap();
         let mut grant = Grant::new(
             name,
@@ -285,7 +286,10 @@ mod tests {
                 amr: vec!["swk".into()],
                 expires_at: secs + 3600,
                 initial_idle_expires_at: secs + 3600,
-                initial_hash,
+                initial_hash: token.hash(),
+                session_hash: Some(token.session_hash()),
+                client_uid: Some("uid-client".into()),
+                grant_type: Some(GrantType::AuthorizationCode),
                 subject: Some("uid-alice".into()),
                 credential: Some("old".into()),
                 credential_version: Some("uid-old/1".into()),
@@ -325,7 +329,7 @@ mod tests {
             )])),
             ..Secret::default()
         };
-        let grant = stored_grant(&name, now.as_secs(), token.hash());
+        let grant = stored_grant(&name, now.as_secs(), &token);
         let state = Arc::new(Mutex::new(Backend {
             credentials,
             unreadable: false,

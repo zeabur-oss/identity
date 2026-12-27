@@ -47,14 +47,15 @@ use zeabur_identity_core::crypto::{CryptoError, hex, random};
 use zeabur_identity_core::protocol::ACCOUNT_PATH;
 use zeabur_identity_oauth::Use;
 use zeabur_identity_oauth::authorize::Authentication;
+use zeabur_identity_oauth::standing::{self, Failure, SignIn as Recorded};
 use zeabur_identity_store::{
     AccountEvent, Classification, CreateCredential, CreateGrant, CredentialStore, Directory, Grant,
-    GrantStore, LinkedSummary, NewGrant, PasskeySummary, Removal, Rename, Unlink, User,
-    Verification, classify,
+    GrantStore, LinkedSummary, NewGrant, PasskeySummary, Removal, Rename, StoredPassword, Unlink,
+    User, Verification, classify,
 };
 use zeabur_identity_ui::pages::{
     AccountView, ErrorReason, LinkedRow, PasskeyRow, PasswordView, ProviderButton, SessionRow,
-    Storage, account_page, error_page, page_lang,
+    Storage, WorkingMethod, account_page, error_page, page_lang,
 };
 
 use crate::audit::Record;
@@ -74,8 +75,7 @@ use crate::{
 /// `/account` from another site still shows the signed-in page; changes are refused unless
 /// same-origin).
 pub const SESSION_COOKIE: &str = "__Host-zeabur-identity-session";
-/// `spec.client` of account sessions. Not a valid object name, so no `OAuthClient` has it.
-pub const ACCOUNT_CLIENT: &str = "zeabur_identity";
+pub use zeabur_identity_store::ACCOUNT_CLIENT;
 /// How long an account session lasts. It is not extended.
 pub const SESSION_LIFETIME: Duration = Duration::from_hours(1);
 /// How recent a passkey confirmation must be to add or remove a passkey.
@@ -251,6 +251,7 @@ impl SessionToken {
 
 /// A signed-in request.
 pub(crate) struct Account {
+    settings: Settings,
     pub(crate) user: User,
     pub(crate) session: Grant,
     pub(crate) token: SessionToken,
@@ -264,7 +265,7 @@ impl Account {
 }
 
 /// The account session the request carries, if it is valid: current secret, not expired, an
-/// account session, and its user enabled with the UID recorded at sign-in.
+/// account session, and its sign-in still holds. One that no longer holds ends here.
 pub(crate) async fn current<B: Backend>(
     service: &SignIn<B>,
     headers: &HeaderMap,
@@ -282,28 +283,33 @@ pub(crate) async fn current<B: Backend>(
     else {
         return Ok(None);
     };
-    match classify(&session, &token.hash(), now) {
-        Classification::Current => {}
-        Classification::Expired | Classification::Previous | Classification::Unknown => {
+    let hash = token.hash();
+    if session.spec.client != ACCOUNT_CLIENT
+        || classify(&session, &hash, &hash, now) != Classification::Current
+    {
+        return Ok(None);
+    }
+    let (user, settings) = match standing::check(
+        &service.oauth.directory,
+        Recorded::Session(&session.spec),
+        None,
+    )
+    .await
+    {
+        Ok(checked) => checked,
+        Err(Failure::Storage(error)) => return Err(Problem::internal(error)),
+        Err(Failure::Refused(_)) => {
+            service
+                .oauth
+                .grants
+                .revoke(&session.spec.name)
+                .await
+                .map_err(Problem::internal)?;
             return Ok(None);
         }
-    }
-    if session.spec.client != ACCOUNT_CLIENT {
-        return Ok(None);
-    }
-    let Some(user) = service
-        .oauth
-        .directory
-        .user(&session.spec.user)
-        .await
-        .map_err(Problem::internal)?
-    else {
-        return Ok(None);
     };
-    if user.disabled || !session.belongs_to(&user) {
-        return Ok(None);
-    }
     Ok(Some(Account {
+        settings,
         user,
         session,
         token,
@@ -568,6 +574,42 @@ const fn password_allowed(account: &Account, settings: Settings) -> bool {
     allows(account.user.account_type, settings, method).is_ok()
 }
 
+fn working_methods<'a>(
+    account: &Account,
+    passkeys: &[(&'a PasskeySummary, Option<BackupFlags>)],
+    linked: &'a [LinkedSummary],
+    password: Option<&StoredPassword>,
+    providers: &[Descriptor],
+) -> Vec<WorkingMethod<'a>> {
+    let allowed = |method| standing::check_method(&account.user, account.settings, method).is_ok();
+    let mut working = Vec::new();
+    for (passkey, flags) in passkeys {
+        if let Some(flags) = flags
+            && allowed(Method::Passkey {
+                device_bound: !flags.eligible,
+            })
+        {
+            working.push(WorkingMethod::Passkey(&passkey.name));
+        }
+    }
+    for link in linked {
+        if providers
+            .iter()
+            .any(|p| p.issuer == link.issuer && allowed(p.method))
+        {
+            working.push(WorkingMethod::Linked(&link.name));
+        }
+    }
+    if let Some(password) = password
+        && allowed(Method::Password {
+            second_factor: password.totp.is_some(),
+        })
+    {
+        working.push(WorkingMethod::Password);
+    }
+    working
+}
+
 async fn page<B: Backend>(
     State(service): State<Shared<B>>,
     RawQuery(query): RawQuery,
@@ -596,20 +638,13 @@ async fn page<B: Backend>(
             .map_err(Problem::internal)?;
         let (sessions, apps) =
             live_sessions(&service, &account.user, &account.session.spec.name, now).await?;
-        let settings = service
-            .oauth
-            .directory
-            .settings()
-            .await
-            .map_err(Problem::internal)?;
-        Ok(Some((
-            account, passkeys, linked, password, sessions, apps, settings,
-        )))
+        Ok(Some((account, passkeys, linked, password, sessions, apps)))
     }
     .await;
     match loaded {
         Ok(None) => account_page(lang, None),
-        Ok(Some((account, passkeys, linked, password, sessions, apps, settings))) => {
+        Ok(Some((account, passkeys, linked, password, sessions, apps))) => {
+            let settings = account.settings;
             let this_device = account.session.verification().credential;
             let label = |name: &str| {
                 passkeys
@@ -617,9 +652,10 @@ async fn page<B: Backend>(
                     .find(|p| p.name == name)
                     .and_then(|p| p.label.as_deref())
             };
-            let rows: Vec<PasskeyRow<'_>> = passkeys
+            let keys: Vec<_> = passkeys.iter().map(|p| (p, passkey_flags(p))).collect();
+            let rows: Vec<PasskeyRow<'_>> = keys
                 .iter()
-                .map(|p| passkey_row(p, this_device.as_deref()))
+                .map(|&(p, flags)| passkey_row(p, flags, this_device.as_deref()))
                 .collect();
             let session_rows: Vec<SessionRow<'_>> = sessions
                 .iter()
@@ -635,6 +671,8 @@ async fn page<B: Backend>(
                 })
                 .collect();
             let descriptors = service.providers.descriptors();
+            let password = password.as_ref();
+            let working = working_methods(&account, &keys, &linked, password, &descriptors);
             let shown: Vec<_> = linked
                 .iter()
                 .map(|account| shown_provider(account, &descriptors))
@@ -653,12 +691,14 @@ async fn page<B: Backend>(
                 lang,
                 Some(AccountView {
                     username: &account.user.username,
+                    working_methods: &working,
                     passkeys: &rows,
                     linked: &linked_rows,
                     providers: &providers,
                     providers_held_back: providers.len() < unlinked.len(),
-                    password: password.as_ref().map(|p| PasswordView {
+                    password: password.map(|p| PasswordView {
                         authenticator: p.totp.is_some(),
+                        ends_session: account.proved_with(&p.name),
                     }),
                     password_addable: password.is_none() && password_allowed(&account, settings),
                     passkey_confirms: !passkeys.is_empty() || is_fresh(&account.session, now),
@@ -670,19 +710,22 @@ async fn page<B: Backend>(
     }
 }
 
-fn passkey_row<'a>(passkey: &'a PasskeySummary, this_device: Option<&str>) -> PasskeyRow<'a> {
-    let flags = serde_json::from_str::<Passkey>(&passkey.record).map(|p| backup_flags(&p));
+fn passkey_flags(passkey: &PasskeySummary) -> Option<BackupFlags> {
+    let key = serde_json::from_str::<Passkey>(&passkey.record).ok()?;
+    Some(backup_flags(&key))
+}
+
+fn passkey_row<'a>(
+    passkey: &'a PasskeySummary,
+    flags: Option<BackupFlags>,
+    this_device: Option<&str>,
+) -> PasskeyRow<'a> {
     let storage = match flags {
-        Ok(BackupFlags { state: true, .. }) => Storage::Synced,
-        Ok(BackupFlags {
-            eligible: false,
-            state: false,
+        Some(BackupFlags { state: true, .. }) => Storage::Synced,
+        Some(BackupFlags {
+            eligible: false, ..
         }) => Storage::OneDevice,
-        Ok(BackupFlags {
-            eligible: true,
-            state: false,
-        })
-        | Err(_) => Storage::Unknown,
+        Some(BackupFlags { eligible: true, .. }) | None => Storage::Unknown,
     };
     PasskeyRow {
         name: &passkey.name,
@@ -766,16 +809,20 @@ pub(crate) async fn start_session<B: Backend>(
 ) -> Result<SessionToken, Problem> {
     let token = SessionToken::generate().map_err(Problem::internal)?;
     let expires_at = authentication.auth_time.saturating_add(SESSION_LIFETIME);
+    let hash = token.hash();
     let grant = NewGrant {
         name: token.name.clone(),
         user: authentication.user.clone(),
         client: ACCOUNT_CLIENT.to_owned(),
+        client_uid: None,
+        grant_type: None,
+        session_hash: hash.clone(),
         audience: service.oauth.issuer.as_str().to_owned(),
         scopes: Vec::new(),
         auth_time: authentication.auth_time,
         amr: authentication.amr.clone(),
         expires_at,
-        initial_hash: token.hash(),
+        initial_hash: hash,
         subject: Some(authentication.subject.clone()),
         credential: authentication.credential.clone(),
         credential_version: authentication.credential_version.clone(),

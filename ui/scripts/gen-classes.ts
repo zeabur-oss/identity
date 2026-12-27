@@ -31,7 +31,6 @@ import {
 import { emptyLineVariants } from "@zeabur-oss/design-system/variants/empty"
 import {
   fieldDescriptionVariants,
-  fieldErrorVariants,
   fieldLabelVariants,
   fieldVariants,
 } from "@zeabur-oss/design-system/variants/field"
@@ -95,13 +94,14 @@ const classes = {
   field: fieldVariants(),
   field_label: fieldLabelVariants(),
   field_description: fieldDescriptionVariants(),
-  field_error: fieldErrorVariants(),
   separator: separatorVariants(),
-  // The browser centres a native dialog with margins and paints its ::backdrop.
+  // Centre a native dialog in the visible viewport, above the on-screen keyboard (account.ts).
   dialog: cn(
     dialogContentVariants(),
     on("backdrop", dialogBackdropVariants()),
-    "inset-0 m-auto translate-x-0 translate-y-0",
+    "inset-x-0 m-auto translate-x-0 translate-y-0",
+    "top-[var(--view-top,0px)] bottom-[calc(100%-var(--view-top,0px)-var(--view-height,100%))]",
+    "[--max-height-dialog:calc(var(--view-height,100dvh)-2rem)]",
   ),
   dialog_header: dialogHeaderVariants(),
   dialog_title: dialogTitleVariants(),

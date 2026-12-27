@@ -51,7 +51,7 @@ kubectl -n zeabur-identity patch zbuser alice --type merge -p '{"spec":{"account
 kubectl -n zeabur-identity get zbuser            # the Type column shows the account type
 ```
 
-變更會在使用者下次登入或更新權杖時生效。已核發的存取權杖在到期前仍然有效，預設有效期依核發時的帳號類型而定，管理員為 5 分鐘，一般帳號為 10 分鐘，兩者都可設定為最長 1 小時。帳號升為管理員後，如果工作階段記錄的登入方式不符合管理員登入政策，下次更新權杖時就會結束。依預設政策，這包括未記錄多因素驗證的外部帳號登入。
+變更會在下次登入、更新權杖或向帳號頁發出請求時生效。已核發的存取權杖在到期前仍然有效，預設有效期依核發時的帳號類型而定，管理員為 5 分鐘，一般帳號為 10 分鐘，兩者都可設定為最長 1 小時。帳號升為管理員後，如果工作階段記錄的登入方式不符合管理員登入政策，下次更新權杖時就會結束。依預設政策，這包括未記錄多因素驗證的外部帳號登入。
 
 目錄同步不會變更帳號的管理員身分，詳見[從目錄同步使用者](./provisioning.mdx)。
 
@@ -123,7 +123,7 @@ kubectl -n zeabur-identity create configmap zeabur-identity-settings --from-lite
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"teams":"single"}}'
 ```
 
-Zeabur 開源版的 **Settings** 頁面也會將設定寫入同一個 ConfigMap。Zeabur Identity 每次登入與更新權杖時都會讀取設定，不需要重新啟動。
+Zeabur 開源版的 **Settings** 頁面也會將設定寫入同一個 ConfigMap。Zeabur Identity 每次登入、更新權杖或收到帳號頁的請求時都會讀取設定，不需要重新啟動。
 
 如果 ConfigMap 或設定鍵不存在，Zeabur Identity 會使用預設值。如果值不在可用值之內，Zeabur Identity 會採用較嚴格的設定：`teams` 用 `multiple`，`admin-sign-in` 用 `device-bound-passkey`。
 
@@ -144,7 +144,7 @@ Zeabur 開源版的 **Settings** 頁面也會將設定寫入同一個 ConfigMap�
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"admin-sign-in":"passkey"}}'
 ```
 
-Zeabur Identity 會在下次登入或更新權杖時套用設定，不需要重新啟動。新設定不允許的工作階段，會在下次更新權杖時結束。
+設定從下次登入開始生效，不需要重新啟動。如果新規則不再允許管理員當初使用的登入方式，應用程式的工作階段會在下次更新權杖時結束。已開啟的帳號頁會在下次發出請求時要求管理員重新登入，儲存變更時也一樣。
 
 ### 用密碼加驗證器 App 登入
 
@@ -200,7 +200,7 @@ zeabur-identityctl setup-link --username "${ADMIN_USER:?}" --reset
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"admin-sign-in":"device-bound-passkey"}}'
 ```
 
-Zeabur Identity 會在下次登入或更新權杖時套用限制，不需要重新啟動。
+Zeabur Identity 在登入、更新權杖及每次收到帳號頁的請求時都會檢查這項限制，不需要重新啟動。
 
 </Step>
 

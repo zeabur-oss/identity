@@ -138,16 +138,12 @@ w-fit type-body font-medium text-main data-disabled:opacity-50
 type-body text-secondary
 {%- endmacro -%}
 
-{%- macro field_error() -%}
-text-xs leading-4 text-destructive
-{%- endmacro -%}
-
 {%- macro separator() -%}
 shrink-0 bg-rule data-[orientation=horizontal]:h-px data-[orientation=horizontal]:w-full data-[orientation=vertical]:w-px data-[orientation=vertical]:self-stretch
 {%- endmacro -%}
 
 {%- macro dialog() -%}
-fixed z-popup flex flex-col overflow-hidden border-border bg-popover text-popover-foreground shadow-xl outline-none w-dialog max-w-md rounded-lg border dialog-motion max-h-dialog [&:is(dialog):not([open])]:hidden [&>form]:flex [&>form]:min-h-0 [&>form]:flex-col backdrop:fixed backdrop:inset-0 backdrop:z-popup backdrop:bg-overlay backdrop:overlay-motion inset-0 m-auto translate-x-0 translate-y-0
+fixed z-popup flex flex-col overflow-hidden border-border bg-popover text-popover-foreground shadow-xl outline-none w-dialog max-w-md rounded-lg border dialog-motion max-h-dialog [&:is(dialog):not([open])]:hidden [&>form]:flex [&>form]:min-h-0 [&>form]:flex-col backdrop:fixed backdrop:inset-0 backdrop:z-popup backdrop:bg-overlay backdrop:overlay-motion inset-x-0 m-auto translate-x-0 translate-y-0 top-[var(--view-top,0px)] bottom-[calc(100%-var(--view-top,0px)-var(--view-height,100%))] [--max-height-dialog:calc(var(--view-height,100dvh)-2rem)]
 {%- endmacro -%}
 
 {%- macro dialog_header() -%}

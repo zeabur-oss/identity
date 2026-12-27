@@ -35,6 +35,7 @@ use super::device::{Decision, DeviceRequest, Lookup, NotPending, PendingGrant, S
 use super::endpoints::{FLOW_PURPOSE, NOT_FORM, auth_failure, is_form};
 use super::error::{ErrorCode, OAuthError, no_store};
 use super::params::Params;
+use super::standing::{self, Failure, SignIn};
 
 /// Associated data for sealed approval tickets.
 pub const APPROVAL_PURPOSE: &str = "zeabur-identity/device-approval/v1";
@@ -87,6 +88,7 @@ pub async fn device_authorization<D: Directory, G: GrantStore, C: Clock>(
     };
     let request = DeviceRequest {
         client_id: client.id.clone(),
+        client_uid: client.uid.clone(),
         scopes: authorize::scopes(&params),
         audience,
     };
@@ -242,13 +244,36 @@ pub fn open<D: Directory, G: GrantStore, C: Clock>(
 /// # Errors
 ///
 /// [`NotPending`] when the ticket is forged or expired, or the grant is no longer pending.
-pub fn decide<D: Directory, G: GrantStore, C: Clock>(
+pub async fn decide<D: Directory, G: GrantStore, C: Clock>(
     server: &AuthorizationServer<D, G, C>,
     sealed: &str,
     approve: bool,
 ) -> Result<Approval, NotPending> {
-    let (approval, _grant) = open(server, sealed).ok_or(NotPending)?;
+    let (approval, grant) = open(server, sealed).ok_or(NotPending)?;
     let decision = if approve {
+        standing::check(
+            &server.directory,
+            SignIn::Device(&approval.authentication, &grant.request),
+            None,
+        )
+        .await
+        .map_err(|failure| {
+            let reason = match failure {
+                Failure::Refused(reason) => reason,
+                Failure::Storage(error) => {
+                    tracing::error!(%error, reason = "storage_failed", "device approval failed");
+                    "storage_failed"
+                }
+            };
+            tracing::warn!(
+                target: "zeabur_identity::audit",
+                event = "oauth.device_decision",
+                outcome = "failure",
+                reason,
+                "device approval failed"
+            );
+            NotPending
+        })?;
         Decision::Approve(approval.authentication.clone())
     } else {
         Decision::Deny

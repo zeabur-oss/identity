@@ -28,7 +28,7 @@ Browsers use the authorization code flow, with several extra restrictions. A cli
 - PKCE is required, and only S256 is accepted[^pkce].
 - A redirect URI must match exactly. Only `http://127.0.0.1` and `http://[::1]` may use a different port. The host, path and query must still match. If the client or redirect URI cannot be trusted, the server shows an error page without redirecting. Other authorization errors can redirect to the validated URI[^redirect].
 - An authorization code works once. When the server detects code reuse, it revokes the associated refresh grant. Previously issued access and ID tokens remain valid until they expire[^code].
-- A refresh token is replaced at each use. Reusing the immediately previous token revokes the whole refresh family. Concurrent refreshes can trigger this too. Older tokens are rejected without revoking an active family[^refresh].
+- Each refresh replaces the refresh token. If a refresh token that was already used is sent again, its session ends, however long ago it was used. This also happens when two requests use the same token at once[^refresh].
 - Authorization responses carry `iss`, which stops mix-up attacks[^iss].
 - Pushed authorization requests and token revocation are supported[^par].
 - Every authorization request asks for a new sign-in, because there is no SSO session. `max_age` and `prompt=login` are therefore always met[^core].
@@ -45,7 +45,9 @@ The sign-in page offers a passkey, a password and an upstream account. A regular
 - An unknown user, a wrong password and a blocked browser without a valid device cookie for that user get the same error. Browsers without a valid cookie share one counter per account. Browsers with a valid cookie have separate counters and receive HTTP 429 with `Retry-After` when blocked. The sign-in can ask for a code from an authenticator app. Each code and each recovery code works once[^totp].
 - The first admin can get a one-time setup link through `setup-link` or, when invitations are enabled, `invite --admin`. There is no "first visitor becomes admin". A link works once and expires.
 - An invitation works once and only for the invited user. The service account cannot create invitations.
+- After a user uses a setup link or an invitation, their other setup links and invitations stop working. A link adds a sign-in method and never replaces a password.
 - Setup links and invitations are bound to the user's UID. If a user is deleted and a new user gets the same name, the old links, codes and refresh tokens do not apply to the new user.
+- The server checks the client UID, audience and grant type at sign-in, when it issues tokens for a code or device approval, and at every refresh. A session that fails these checks ends at its next refresh.
 - The sign-in pages have no inline script or style, send headers against clickjacking, and never put tokens in browser storage[^csp].
 
 ## Accounts, admins and sessions
@@ -57,7 +59,7 @@ Accounts are either admin or regular. The `admin-sign-in` setting limits how adm
 - `passkey`: a passkey only.
 - `device-bound-passkey`: a device-bound passkey only. A synced passkey can neither sign in nor be enrolled.
 - Unless `admin-sign-in` is `any`, admins cannot sign in with or link a provider that is not marked `mfa: Enforced`, such as GitHub or Google. The mark is the operator's statement. Zeabur Identity does not read the `amr` that the provider reports.
-- The server checks the provider's MFA declaration at sign-in. At code exchange and every refresh, it checks the recorded sign-in method against the current account policy. A session that no longer qualifies ends at its next refresh.
+- The server checks the provider's MFA declaration at sign-in. At code exchange and every refresh, it checks the recorded sign-in method against the current account policy. A session that no longer qualifies ends at its next refresh. The account page checks the recorded sign-in method on every request.
 - Only admin tokens carry the `admins` group, and they are shorter (5 minutes, against 10 for a regular account). The CRD does not allow `admins` in `spec.groups`.
 - Account-page sessions last up to 1 hour. Refresh sessions have configurable limits. By default, they end after 1 hour of inactivity and no later than 12 hours after sign-in. The default idle limit for admins is 15 minutes when `teams: multiple` or `admin-sign-in: device-bound-passkey` applies. These limits follow NIST SP 800-63B-4 AAL2[^nist].
 - The first admin is bound to `cluster-admin` and needs no second sign-in. A refresh follows the account type, so a regular account keeps no admin rights.

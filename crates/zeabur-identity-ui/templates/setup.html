@@ -17,6 +17,10 @@ group {{ ds::plain_row() }} w-full text-left
 {%- block head %}<script type="module" src="{{ crate::assets::url("setup.js") }}"></script>{% endblock -%}
 {%- block heading %}
 <div id="setup-header">{{ ui::heading(m.setup_title, m.setup_subtitle) }}</div>
+<div id="invalid-header" hidden tabindex="-1" class="flex flex-col gap-2">
+  <h1 class="{{ ui::title() }}">{{ m.err_setup_link.title }}</h1>
+  <p id="link-reason" class="{{ ui::subtitle() }}"></p>
+</div>
 <div id="done-header" hidden tabindex="-1">
   {%- if client.is_some() %}{{ ui::heading(m.setup_done_title, m.setup_done_continue_body) }}
   {%- else if apps.is_empty() %}{{ ui::heading(m.setup_done_title) }}
@@ -27,9 +31,9 @@ group {{ ds::plain_row() }} w-full text-left
 {%- block content %}
 {{ ui::status() }}
 <div id="unsupported" hidden>
-  {% call ui::alert(m.passkey_unsupported_title) %}{{ m.passkey_unsupported_body }}{% endcall %}
+  {% call ui::alert(m.passkey_unsupported_title, live = "") %}{{ m.passkey_unsupported_body }}{% endcall %}
 </div>
-<noscript>{% call ui::alert(m.noscript_title) %}{{ m.noscript_body }}{% endcall %}</noscript>
+<noscript>{% call ui::alert(m.noscript_title, live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
 <div id="new-link" hidden>{{ ui::new_link(m, setup_link_command) }}</div>
 <div id="done" hidden class="flex flex-col gap-5">
   {#- First, so the codes are saved before anyone leaves the page. -#}
@@ -48,7 +52,7 @@ group {{ ds::plain_row() }} w-full text-left
     {{ ui::command(invite_command) }}
   </div>
 </div>
-<form id="setup" method="post" class="flex flex-col gap-4" novalidate
+<form id="setup" method="post" class="noscript:hidden flex flex-col gap-4" novalidate
       data-msg-failed="{{ m.passkey_failed }}" data-msg-cancelled="{{ m.passkey_cancelled }}"
       data-msg-working="{{ m.working }}" data-msg-error="{{ m.generic_error }}"
       data-msg-missing="{{ m.setup_missing_token }}">
@@ -64,7 +68,7 @@ group {{ ds::plain_row() }} w-full text-left
   </div>
   <button type="submit" class="{{ ds::button("default") }} w-full">{{ m.setup_create }}</button>
 </form>
-<div id="alternatives" class="flex flex-col gap-5">
+<div id="alternatives" class="noscript:hidden flex flex-col gap-5">
   {{ ui::field_separator(m.upstream_or) }}
   {%- if providers.is_empty() %}
   <button type="button" id="use-password" class="{{ ds::button("secondary") }} w-full">{{ icons::icon("Password") }}{{ m.setup_password_submit }}</button>
@@ -82,7 +86,7 @@ group {{ ds::plain_row() }} w-full text-left
 <form id="setup-password" method="post" hidden class="flex flex-col gap-5" novalidate
       data-msg-too-short="{{ m.too_short() }}">
   {% call ui::field("new-password", m.setup_password, m.password_hint()) %}
-  <input id="new-password" name="password" type="password" minlength="{{ zeabur_identity_core::password::MIN_CHARS }}" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}" class="{{ ds::input() }}"
+  <input id="new-password" name="password" data-field="new-password" type="password" minlength="{{ zeabur_identity_core::password::MIN_CHARS }}" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}" class="{{ ds::input() }}"
          autocomplete="new-password"
          {{- ui::field_describedby("new-password", m.password_hint()) }}>
   {% endcall %}

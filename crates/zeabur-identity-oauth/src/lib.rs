@@ -12,6 +12,7 @@ pub mod metadata;
 pub mod params;
 pub mod pkce;
 pub mod refresh;
+pub mod standing;
 pub mod tokens;
 pub mod userinfo;
 

@@ -127,6 +127,7 @@ mod tests {
         manager.reconcile().await.unwrap();
         let directory = MemoryDirectory::default();
         directory.put_client(Client {
+            uid: "uid-client".into(),
             grant_types: [
                 zeabur_identity_api::client::GrantType::DEFAULT.as_slice(),
                 &[zeabur_identity_api::client::GrantType::DeviceCode],
@@ -287,6 +288,7 @@ mod tests {
         #[serde(default)]
         refresh: bool,
         next: Option<String>,
+        field: Option<String>,
         weakness: Option<String>,
         unknown_credential: Option<UnknownCredential>,
     }
@@ -803,10 +805,10 @@ mod tests {
     ) -> (CreatedPublicKeyCredential, String) {
         let reply = post(&h.app, "/setup/options", &Token { token }, &[]).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-        let (user, subject) = if token == INVITATION {
-            ("dana", DANA_UID)
-        } else {
+        let (user, subject) = if token == SETUP_TOKEN {
             ("admin", ADMIN_UID)
+        } else {
+            ("dana", DANA_UID)
         };
         assert_eq!(reply.audit().fields["user"], user);
         assert_eq!(reply.audit().fields["subject"], subject);
@@ -1474,7 +1476,11 @@ mod tests {
             let response = h.app.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             let body: Problem = read_json(response).await;
-            assert_eq!(body.detail, messages.messages().setup_invalid, "{lang}");
+            assert_eq!(
+                body.detail,
+                messages.messages().err_setup_link.cause,
+                "{lang}"
+            );
             assert_eq!(body.next.as_deref(), Some("new-link"));
             assert!(!body.refresh);
         }
@@ -1607,7 +1613,7 @@ mod tests {
 
     #[tokio::test]
     async fn verified_passkey_does_not_succeed_with_invalid_or_expired_authorization() {
-        for expired in [false, true] {
+        for case in ["invalid", "expired", "removed"] {
             let h = harness().await;
             let mut device = device();
             enrol(&h, &mut device).await;
@@ -1618,7 +1624,13 @@ mod tests {
                 .await
                 .cookie(FLOW_COOKIE)
                 .unwrap();
-            let rejected_flow = if expired {
+            let rejected_flow = if case == "removed" {
+                let directory = &h.service.oauth.directory;
+                let mut client = directory.client("kubectl").await.unwrap().unwrap();
+                client.redirect_uris.clear();
+                directory.put_client(client);
+                flow
+            } else if case == "expired" {
                 h.clock
                     .0
                     .fetch_add(h.service.oauth.lifetimes.flow.as_secs(), Ordering::SeqCst);
@@ -2489,6 +2501,34 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_stricter_admin_rule_ends_an_open_account_session() {
+            let (h, mut device, session) = signed_in().await;
+            let other = sign_in_to_account(&h, &mut device).await;
+            let third = sign_in_to_account(&h, &mut device).await;
+            assert!(
+                !page(&h, Some(&session.cookie))
+                    .await
+                    .contains(SIGNED_OUT_MARK)
+            );
+            require_device_bound_passkeys(&h);
+            let signed_out = page(&h, Some(&session.cookie))
+                .await
+                .contains(SIGNED_OUT_MARK);
+            let remove = delete(&h.app, "/account/sessions", &other.cookies()).await;
+            let confirm = post(
+                &h.app,
+                "/account/reauth/options",
+                &Empty {},
+                &third.cookies(),
+            )
+            .await;
+            assert_eq!(
+                (signed_out, remove.status, confirm.status),
+                (true, StatusCode::UNAUTHORIZED, StatusCode::UNAUTHORIZED)
+            );
+        }
+
+        #[tokio::test]
         async fn sessions_end_after_an_hour_and_with_the_user() {
             let (h, _first, session) = signed_in().await;
             advance(&h, SESSION_LIFETIME);
@@ -2615,6 +2655,96 @@ mod tests {
             );
         }
 
+        const DEVICE_LINK: &str = "inv-2.another-link-for-the-same-person";
+
+        fn another_link(h: &Harness, name: &str, subject: &str) {
+            let user = User {
+                name: name.into(),
+                subject: subject.into(),
+                ..User::default()
+            };
+            let expires_at = UnixTime::from_secs(START + 3600);
+            let hash = token_hash(DEVICE_LINK.as_bytes());
+            h.service
+                .setup
+                .put_invitation("inv-2", &user, &hash, expires_at);
+        }
+
+        #[tokio::test]
+        async fn using_a_link_ends_the_persons_other_links() {
+            let h = harness().await;
+            another_link(&h, "dana", DANA_UID);
+            dana_with_password(&h).await;
+            let reply = set_password(&h, DEVICE_LINK, "another long pass phrase").await;
+            assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+            assert!(reply.kind().ends_with(":setup-invalid"));
+
+            let h = harness().await;
+            another_link(&h, "dana", DANA_UID);
+            account::enrol_dana(&h).await;
+            let reply = options(&h, DEVICE_LINK).await;
+            assert!(reply.kind().ends_with(":setup-invalid"));
+            // The link of another person still works.
+            assert_ne!(
+                options(&h, SETUP_TOKEN).await.status,
+                StatusCode::UNAUTHORIZED
+            );
+
+            // The setup link counts as one of the person's links too.
+            let h = harness().await;
+            another_link(&h, "admin", ADMIN_UID);
+            enrol(&h, &mut device()).await;
+            let reply = options(&h, DEVICE_LINK).await;
+            assert!(reply.kind().ends_with(":setup-invalid"));
+        }
+
+        #[tokio::test]
+        async fn a_link_adds_a_passkey_but_keeps_the_password() {
+            let h = harness().await;
+            let device_cookie = dana_with_password(&h).await;
+            another_link(&h, "dana", DANA_UID);
+            let reply = options(&h, DEVICE_LINK).await;
+            assert!(reply.kind().ends_with(":password-exists"), "{}", reply.body);
+            let reply = set_password(&h, DEVICE_LINK, "another long pass phrase").await;
+            assert_eq!(reply.status, StatusCode::CONFLICT);
+            assert!(reply.kind().ends_with(":password-exists"));
+            let reply = sign_in(&h, "dana", GOOD, Some(&device_cookie)).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+
+            // The refusal leaves the link usable for a passkey, and both then sign in.
+            let mut added = add_device(&h).await;
+            let reply = super::sign_in(&h, &mut added).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            let reply = sign_in(&h, "dana", GOOD, Some(&device_cookie)).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        }
+
+        /// Adds a passkey on another device with `DEVICE_LINK`.
+        async fn add_device(h: &Harness) -> Device {
+            let mut added = device();
+            let (credential, ceremony) = start_enrolment(h, &mut added, DEVICE_LINK).await;
+            let body = Enrol {
+                token: DEVICE_LINK,
+                credential: &credential,
+                label: None,
+            };
+            let reply = post(&h.app, "/setup", &body, &[(CEREMONY_COOKIE, &ceremony)]).await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+            added
+        }
+
+        #[tokio::test]
+        async fn a_link_adds_another_device_for_someone_who_can_sign_in() {
+            let h = harness().await;
+            let mut first = account::enrol_dana(&h).await;
+            another_link(&h, "dana", DANA_UID);
+            let mut added = add_device(&h).await;
+            for device in [&mut first, &mut added] {
+                let reply = super::sign_in(&h, device).await;
+                assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            }
+        }
+
         #[tokio::test]
         async fn weak_passwords_are_refused_and_leave_the_link_usable() {
             let h = harness().await;
@@ -2626,6 +2756,7 @@ mod tests {
             ] {
                 let reply = set_password(&h, INVITATION, password).await;
                 assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{password}");
+                assert_eq!(reply.problem().field.as_deref(), Some("new-password"));
                 assert_eq!(
                     reply.problem().weakness.as_deref(),
                     Some(weakness),
@@ -2729,6 +2860,7 @@ mod tests {
                 wrong.body
             );
             assert!(wrong.kind().ends_with(":code-failed"));
+            assert_eq!(wrong.problem().field.as_deref(), Some("new-code"));
             let reply = setup(secret.code_at(now(h))).await;
             assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
             let codes = reply.parse::<Enrolled>().recovery_codes.unwrap();
@@ -2773,6 +2905,7 @@ mod tests {
             let used = secret.code_at(now(&h));
             let reply = sign_in_with_code(&h, Some(&used), device).await;
             assert!(reply.kind().ends_with(":code-failed"), "{}", reply.body);
+            assert_eq!(reply.problem().field.as_deref(), Some("code"));
             next_step(&h);
             let code = secret.code_at(now(&h));
             let reply = sign_in_with_code(&h, Some(&code), device).await;
@@ -2915,6 +3048,7 @@ mod tests {
             assert!(response.headers().contains_key(header::RETRY_AFTER));
             let body: Problem = read_json(response).await;
             assert_eq!(body.detail, Lang::ZhTw.messages().password_held);
+            assert!(body.field.is_none());
         }
 
         #[tokio::test]
@@ -2952,6 +3086,40 @@ mod tests {
 
         /// Only a user with a password sees the form to change it.
         const PASSWORD_FORM: &str = "id=\"password-change\"";
+
+        #[tokio::test]
+        async fn no_second_way_warning_when_the_password_and_passkey_both_work() {
+            let (h, _, session, ..) = account_with_password().await;
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(PASSWORD_FORM));
+            assert!(!html.contains(Lang::En.messages().only_way_title));
+        }
+
+        #[tokio::test]
+        async fn the_page_suggests_a_second_way_when_only_passkeys_are_allowed() {
+            let (h, _, session, ..) = account_with_password().await;
+            h.service.oauth.directory.put_settings(Settings {
+                admin_sign_in: AdminSignIn::Passkey,
+                ..Settings::default()
+            });
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(PASSWORD_FORM));
+            assert!(html.contains(&(Lang::En.messages().only_passkey_body)(Some("Laptop"))));
+        }
+
+        #[tokio::test]
+        async fn the_page_suggests_a_second_way_when_the_password_needs_a_missing_factor() {
+            let (h, _, session) = signed_in().await;
+            let admin = account::user(&h, "admin").await;
+            h.service
+                .credentials
+                .set_password(&admin, "hash", None, PasswordWrite::Add)
+                .await
+                .unwrap();
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(PASSWORD_FORM));
+            assert!(html.contains(&(Lang::En.messages().only_passkey_body)(Some("Laptop"))));
+        }
 
         async fn change(
             h: &Harness,
@@ -3012,6 +3180,7 @@ mod tests {
             let reply = change(&h, &session, &device, "not my password at all", NEW).await;
             assert_eq!(reply.status, StatusCode::FORBIDDEN);
             assert!(reply.kind().ends_with(":current-password-wrong"));
+            assert_eq!(reply.problem().field.as_deref(), Some("current-password"));
             let audit = &reply.audit().fields;
             assert_eq!(audit["reason"], "current-password-wrong");
             for _ in 0..LIMIT {
@@ -3026,6 +3195,7 @@ mod tests {
                 reply.body
             );
             assert!(reply.kind().ends_with(":password-held"));
+            assert_eq!(reply.problem().field.as_deref(), Some("current-password"));
             assert!(reply.headers.contains_key(header::RETRY_AFTER));
             h.clock.0.fetch_add(HOLD.as_secs(), Ordering::SeqCst);
             let session = sign_in_to_account(&h, &mut passkey).await;
@@ -3043,6 +3213,7 @@ mod tests {
             ] {
                 let reply = change(&h, &session, &device, GOOD, password).await;
                 assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{password}");
+                assert_eq!(reply.problem().field.as_deref(), Some("new-password"));
                 assert_eq!(
                     reply.problem().weakness.as_deref(),
                     Some(weakness),
@@ -3155,9 +3326,17 @@ mod tests {
         async fn the_only_way_in_cannot_be_removed() {
             let (h, _passkey, _, secret, _, device) = account_with_password().await;
             let session = password_session(&h, &secret, &device).await;
+            let m = Lang::En.messages();
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(m.password_remove_passkey));
+            assert!(html.contains(r#"data-opens="confirm""#));
             for name in account::passkeys(&h, "admin").await {
                 h.service.credentials.delete(&name);
             }
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(m.password_only_way));
+            assert!(!html.contains(r#"data-opens="confirm""#));
+            assert!(!html.contains("password-remove-title"));
             let reply = remove(&h, &session, &device, GOOD).await;
             assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
             assert!(reply.kind().ends_with(":last-credential"));
@@ -3173,8 +3352,60 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_link_only_allows_password_removal_while_its_provider_works() {
+            use zeabur_identity_api::upstream::{ExternalId, Issuer, ProviderId, Subject};
+            use zeabur_identity_signin::upstream::provider::{ClientSecret, Provider};
+            use zeabur_identity_store::NewExternal;
+
+            let (h, _passkey, _, secret, _, device) = account_with_password().await;
+            let session = password_session(&h, &secret, &device).await;
+            for name in account::passkeys(&h, "admin").await {
+                h.service.credentials.delete(&name);
+            }
+            let issuer = Issuer::new("https://idp.example.com").unwrap();
+            h.service
+                .credentials
+                .link(&NewExternal {
+                    id: ExternalId {
+                        issuer: issuer.clone(),
+                        subject: Subject::new("alice").unwrap(),
+                    },
+                    user: "admin".into(),
+                    user_subject: ADMIN_UID.into(),
+                })
+                .await
+                .unwrap();
+            let provider = || {
+                Provider::openid(
+                    ProviderId::new("corp").unwrap(),
+                    "Corp".into(),
+                    issuer.clone(),
+                    Vec::new(),
+                    "client".into(),
+                    ClientSecret::Fixed("secret".into()),
+                )
+            };
+            let m = Lang::En.messages();
+            for providers in [vec![], vec![Arc::new(provider())]] {
+                h.service.providers.replace(providers);
+                let html = page(&h, Some(&session.cookie)).await;
+                assert!(html.contains(m.password_only_way));
+                assert!(!html.contains(r#"data-opens="confirm""#));
+            }
+            h.service
+                .providers
+                .replace(vec![Arc::new(provider().enforcing_mfa())]);
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(r#"data-opens="confirm""#));
+            assert!(html.contains(m.password_remove_reset));
+            assert!(!html.contains(m.password_only_way));
+        }
+
+        #[tokio::test]
         async fn removing_the_password_removes_the_authenticator() {
             let (h, _passkey, session, secret, codes, device) = account_with_password().await;
+            let html = page(&h, Some(&session.cookie)).await;
+            assert!(html.contains(Lang::En.messages().password_remove_body));
             let reply = remove(&h, &session, &device, GOOD).await;
             assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
             let audit = &reply.audit().fields;
@@ -3395,6 +3626,7 @@ mod tests {
             dana_with_password(&h).await;
             let wrong = account_sign_in(&h, "dana", "not the password at all", None, None).await;
             assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+            assert!(wrong.problem().field.is_none());
             for (username, password) in [("nobody", GOOD), ("admin", GOOD), ("dana", "")] {
                 let reply = account_sign_in(&h, username, password, None, None).await;
                 assert_eq!(reply.status, wrong.status, "{username}");

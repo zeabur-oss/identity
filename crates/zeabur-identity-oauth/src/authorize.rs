@@ -54,6 +54,8 @@ pub const SUPPORTED_SCOPES: [&str; 4] = ["openid", "profile", "groups", "offline
 pub struct AuthorizationRequest {
     /// `client_id`.
     pub client_id: String,
+    /// UID of the client at the start of the request.
+    pub client_uid: String,
     /// The redirect URI, exactly as sent (it must be used verbatim for the response).
     pub redirect_uri: String,
     /// Recognised scopes, in request order, without duplicates.
@@ -158,6 +160,17 @@ pub fn audience(params: &Params, client: &Client) -> Result<String, OAuthError> 
             "This resource is not one of the client's audiences.",
         )),
         (..) => Err(target("Send one resource parameter, not several.")),
+    }
+}
+
+/// Whether a sign-in to `client` can have `audience`: one of its audiences, or the client ID when
+/// it has none. The same rule as [`audience`], for a request that was accepted earlier.
+#[must_use]
+pub fn has_audience(client: &Client, audience: &str) -> bool {
+    if client.audiences.is_empty() {
+        audience == client.id
+    } else {
+        client.audiences.iter().any(|allowed| allowed == audience)
     }
 }
 
@@ -290,6 +303,7 @@ pub fn validate(
 
     Ok(AuthorizationRequest {
         client_id: client.id.clone(),
+        client_uid: client.uid.clone(),
         redirect_uri: redirect_uri.to_owned(),
         scopes,
         state,
@@ -392,6 +406,7 @@ mod tests {
 
     fn client(audiences: &[&str]) -> Client {
         Client {
+            uid: "uid-client".into(),
             grant_types: vec![GrantType::AuthorizationCode, GrantType::DeviceCode],
             id: "kubectl".into(),
             display_name: None,
@@ -562,6 +577,16 @@ mod tests {
                 .unwrap()
                 .force_login
         );
+    }
+
+    #[test]
+    fn an_audience_holds_as_long_as_the_client_has_it() {
+        let several = client(&["kubernetes", "https://api.example.com"]);
+        assert!(has_audience(&several, "kubernetes"));
+        assert!(has_audience(&several, "https://api.example.com"));
+        assert!(!has_audience(&several, "kubectl"));
+        assert!(has_audience(&client(&[]), "kubectl"));
+        assert!(!has_audience(&client(&[]), "kubernetes"));
     }
 
     #[test]

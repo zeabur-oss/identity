@@ -30,8 +30,8 @@ use zeabur_identity_core::guessing::{Count, Counts, Known};
 use zeabur_identity_store::{
     AccountEvent, CreateCredential, CredentialStore, LinkedAccount, LinkedSummary, NewExternal,
     NewPasskey, PasskeySummary, PasswordRemoval, PasswordState, PasswordWrite, Removal, Rename,
-    Saved, SetPassword, StoreError, StoredCredential, StoredPasskey, StoredPassword, StoredTotp,
-    Unlink, User, password_credential_name, retry_on_conflict,
+    Saved, SetPassword, StoreError, StoredPasskey, StoredPassword, StoredTotp, Unlink, User,
+    password_credential_name, retry_on_conflict,
 };
 
 use super::MANAGED_BY;
@@ -172,22 +172,8 @@ fn generation(object: &Credential) -> i64 {
     object.metadata.generation.unwrap_or(1)
 }
 
-/// The credential as a grant's last proof is compared with it.
-pub(crate) fn stored(object: &Credential) -> StoredCredential {
-    StoredCredential {
-        version: credential_version(object),
-        generation: generation(object),
-        created_at: object
-            .metadata
-            .creation_timestamp
-            .as_ref()
-            .map(|t| time(t.0.as_second())),
-    }
-}
-
-/// [`StoredCredential::version`]: the object's UID and generation. The API server raises the
-/// generation when the spec changes, and not when only the status does.
-fn credential_version(object: &Credential) -> String {
+/// The credential UID and generation change only on replacement or a spec change.
+pub(crate) fn credential_version(object: &Credential) -> String {
     let uid = object.metadata.uid.as_deref().unwrap_or_default();
     format!("{uid}/{}", generation(object))
 }
@@ -689,7 +675,7 @@ impl CredentialStore for KubeCredentialStore {
         let adding = matches!(write, PasswordWrite::Add);
         let replacing = match write {
             PasswordWrite::Replace(read) => Some(read.version.clone()),
-            PasswordWrite::Add | PasswordWrite::Overwrite => None,
+            PasswordWrite::Add => None,
         };
         let mut object = Credential {
             metadata: ObjectMeta {

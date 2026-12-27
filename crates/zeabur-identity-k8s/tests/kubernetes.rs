@@ -283,6 +283,9 @@ mod tests {
             GrantSpec {
                 user: "alice".into(),
                 client: "kubectl".into(),
+                client_uid: None,
+                grant_type: None,
+                session_hash: None,
                 audience: "kubernetes".into(),
                 auth_time: 1_700_000_000,
                 amr: vec!["hwk".into()],
@@ -894,7 +897,6 @@ mod tests {
                     object.status = Some(GrantStatus {
                         rotation: 1,
                         current_hash: format!("sha256:{i:064x}"),
-                        previous_hash: None,
                         idle_expires_at: 0,
                         reauth: None,
                     });
@@ -1086,6 +1088,9 @@ mod tests {
             name: name.to_owned(),
             user: "alice".into(),
             client: "kubectl".into(),
+            client_uid: Some("uid-client".into()),
+            grant_type: Some(zeabur_identity_api::client::GrantType::AuthorizationCode),
+            session_hash: zeabur_identity_api::token_hash(b"session"),
             audience: "kubernetes".into(),
             scopes: vec!["openid".into()],
             auth_time: zeabur_identity_core::clock::UnixTime::from_secs(now),
@@ -1145,6 +1150,7 @@ mod tests {
                         .rotate(
                             &name,
                             &token_hash(b"token-0"),
+                            &token_hash(b"session"),
                             &next,
                             UnixTime::from_secs(t0),
                             idle,
@@ -1169,15 +1175,13 @@ mod tests {
 
         let grant = store.get(&name).await.unwrap().unwrap();
         assert_eq!(grant.rotation, 1);
-        assert_eq!(
-            grant.previous_hash.as_deref(),
-            Some(token_hash(b"token-0").as_str())
-        );
+        assert_eq!(grant.spec.session_hash, token_hash(b"session"));
         let presented = grant.current_hash.clone();
         assert!(matches!(
             store
                 .rotate(
                     &name,
+                    "sha256:unknown",
                     "sha256:unknown",
                     &presented,
                     UnixTime::from_secs(t0),
@@ -1192,6 +1196,7 @@ mod tests {
                 .rotate(
                     &name,
                     &grant.current_hash,
+                    &token_hash(b"session"),
                     &token_hash(b"late"),
                     UnixTime::from_secs(t0 + 7200),
                     idle
@@ -1328,97 +1333,164 @@ mod tests {
                 .unwrap()
         };
 
-        let authorize = "/authorize?client_id=kubectl&redirect_uri=http%3A%2F%2F127.0.0.1%3A8000%2F&response_type=code&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256";
-        let (status, headers, _) = call(
-            axum::http::Request::get(authorize)
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(status, 303);
-        let cookie = headers["set-cookie"].to_str().unwrap();
-        let flow = cookie
-            .strip_prefix(&format!("{FLOW_COOKIE}="))
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap();
         let passkey = stored_passkey(&env, b"cred").await;
-        let auth = Authentication {
-            user: "alice".into(),
-            subject: alice_uid,
-            auth_time: zeabur_identity_core::clock::Clock::now(&SystemClock),
-            amr: vec!["hwk".into()],
-            credential_version: Some(credential_version(&env, &passkey).await),
-            credential: Some(passkey),
-            user_verified: false,
-            device_bound: false,
-        };
-        let location = complete_authorization(&server, flow, auth).unwrap();
-        let code = form_urlencoded::parse(location.split_once('?').unwrap().1.as_bytes())
-            .find(|(k, _)| k == "code")
-            .unwrap()
-            .1
-            .into_owned();
-
+        let passkey_version = credential_version(&env, &passkey).await;
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-        let (status, _, body) = call(form(&[
-            ("grant_type", "authorization_code"),
-            ("code", &code),
-            ("code_verifier", verifier),
-            ("client_id", "kubectl"),
-        ]))
-        .await;
-        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-        let tokens: TokenReply = serde_json::from_slice(&body).unwrap();
-        let first = tokens.refresh_token.unwrap();
+        // Signs alice in to `kubectl` and returns the refresh token.
+        let sign_in = async || {
+            let authorize = "/authorize?client_id=kubectl&redirect_uri=http%3A%2F%2F127.0.0.1%3A8000%2F&response_type=code&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256";
+            let (status, headers, _) = call(
+                axum::http::Request::get(authorize)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, 303);
+            let cookie = headers["set-cookie"].to_str().unwrap();
+            let flow = cookie
+                .strip_prefix(&format!("{FLOW_COOKIE}="))
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap();
+            let auth = Authentication {
+                user: "alice".into(),
+                subject: alice_uid.clone(),
+                auth_time: zeabur_identity_core::clock::Clock::now(&SystemClock),
+                amr: vec!["hwk".into()],
+                credential_version: Some(passkey_version.clone()),
+                credential: Some(passkey.clone()),
+                user_verified: false,
+                device_bound: false,
+            };
+            let location = complete_authorization(&server, flow, auth).await.unwrap();
+            let code = form_urlencoded::parse(location.split_once('?').unwrap().1.as_bytes())
+                .find(|(k, _)| k == "code")
+                .unwrap()
+                .1
+                .into_owned();
+            let (status, _, body) = call(form(&[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("code_verifier", verifier),
+                ("client_id", "kubectl"),
+            ]))
+            .await;
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let tokens: TokenReply = serde_json::from_slice(&body).unwrap();
+            tokens.refresh_token.unwrap()
+        };
+        let first = sign_in().await;
         let grant_name = first.split('.').next().unwrap().to_owned();
         let stored = env.admin_api::<Grant>().get(&grant_name).await.unwrap();
         assert!(
             stored.status.is_none(),
             "creating a family is a single write"
         );
-        assert!(
-            !serde_json::to_string(&stored)
-                .unwrap()
-                .contains(first.split('.').nth(1).unwrap()),
-            "only hashes are stored"
+        let json = serde_json::to_string(&stored).unwrap();
+        for secret in first.split('.').skip(1) {
+            assert!(!json.contains(secret), "only hashes are stored");
+        }
+        let refresh = async |token: &str| {
+            let (_, _, body) = call(form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", token),
+                ("client_id", "kubectl"),
+            ]))
+            .await;
+            serde_json::from_slice::<TokenReply>(&body).unwrap()
+        };
+        let ends_session = async |token: &str| {
+            assert_eq!(refresh(token).await.error.as_deref(), Some("invalid_grant"));
+            let name = token.split_once('.').unwrap().0;
+            assert!(
+                env.admin_api::<Grant>()
+                    .get_opt(name)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        };
+        let second = refresh(&first).await.refresh_token.unwrap();
+        let third = refresh(&second).await.refresh_token.unwrap();
+        ends_session(&first).await;
+        assert_eq!(
+            refresh(&third).await.error.as_deref(),
+            Some("invalid_grant")
         );
 
-        let (status, _, body) = call(form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &first),
-            ("client_id", "kubectl"),
-        ]))
-        .await;
-        assert_eq!(status, 200);
-        let second = serde_json::from_slice::<TokenReply>(&body)
-            .unwrap()
-            .refresh_token
+        // A session ends at the next refresh once the client no longer has its audience, whether
+        // `zeabur-identityctl client create` replaced the client or a patch changed the object.
+        let clients = env.admin_api::<OAuthClient>();
+        let apply_kubectl_client = |audiences: Vec<String>| {
+            let registration = zeabur_identity_api::registration::register(
+                zeabur_identity_api::registration::NewClient {
+                    grant_types: zeabur_identity_api::client::GrantType::DEFAULT.to_vec(),
+                    client_id: "kubectl".into(),
+                    kind: ClientType::Public,
+                    display_name: None,
+                    redirect_uris: vec!["http://127.0.0.1:8000/".into()],
+                    audiences,
+                    id_token_signing_alg: None,
+                    home_url: None,
+                },
+                &env.namespace,
+            )
             .unwrap();
+            let manifest = serde_json::to_string(&registration.manifest).unwrap();
+            let (ok, stderr) = kubectl(&["apply", "-f", "-"], &manifest);
+            assert!(ok, "{stderr}");
+        };
+        for replaced in [true, false] {
+            apply_kubectl_client(vec!["kubernetes".into()]);
+            let token = sign_in().await;
+            if replaced {
+                apply_kubectl_client(vec![]);
+            } else {
+                clients
+                    .patch(
+                        "kubectl",
+                        &PatchParams::default(),
+                        &Patch::Merge(json!({ "spec": { "audiences": [] } })),
+                    )
+                    .await
+                    .unwrap();
+            }
+            ends_session(&token).await;
+        }
 
-        // Replay of the first token deletes the Grant object.
-        let (status, ..) = call(form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &first),
-            ("client_id", "kubectl"),
-        ]))
-        .await;
-        assert_eq!(status, 400);
-        assert!(
-            env.admin_api::<Grant>()
-                .get_opt(&grant_name)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let (status, ..) = call(form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &second),
-            ("client_id", "kubectl"),
-        ]))
-        .await;
-        assert_eq!(status, 400);
+        apply_kubectl_client(vec!["kubernetes".into()]);
+        let token = sign_in().await;
+        let original = clients.get("kubectl").await.unwrap();
+        clients
+            .delete("kubectl", &DeleteParams::default())
+            .await
+            .unwrap();
+        let replacement = clients
+            .create(&pp, &OAuthClient::new("kubectl", original.spec.clone()))
+            .await
+            .unwrap();
+        assert_ne!(original.uid(), replacement.uid());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            use zeabur_identity_store::Directory as _;
+            while server.directory.client("kubectl").await.unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        ends_session(&token).await;
+
+        let token = sign_in().await;
+        clients
+            .patch(
+                "kubectl",
+                &PatchParams::default(),
+                &Patch::Merge(json!({"spec":{"grantTypes":["DeviceCode"],"redirectUris":null}})),
+            )
+            .await
+            .unwrap();
+        ends_session(&token).await;
 
         // It authenticates with the printed secret; a wrong secret is `invalid_client`.
         let secret = registration.secret.unwrap();
@@ -1805,6 +1877,109 @@ mod tests {
             with_invitations.load(&tokens[1]).await.unwrap().is_some(),
             "--reset left eve's invitation alone"
         );
+
+        // Using a link ends the user's other links, whichever of the two kinds is used.
+        for use_invitation in [true, false] {
+            let link = issue_setup_link(
+                env.admin.clone(),
+                &env.namespace,
+                &issuer,
+                "root",
+                Duration::from_mins(60),
+                false,
+                t0,
+            )
+            .await
+            .unwrap();
+            let mut links = vec![link.url.split("#token=").nth(1).unwrap().to_owned()];
+            for _ in 0..2 {
+                let invited = zeabur_identity_k8s::invitations::invite(
+                    env.admin.clone(),
+                    &env.namespace,
+                    &issuer,
+                    &pending("root"),
+                    Duration::from_hours(1),
+                    false,
+                    t0,
+                )
+                .await
+                .unwrap();
+                links.push(invited.url.split("#token=").nth(1).unwrap().to_owned());
+            }
+            let redeemed = with_invitations
+                .load(&links[usize::from(use_invitation)])
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                with_invitations.consume(&redeemed).await.unwrap(),
+                Consume::Consumed
+            );
+            for link in &links {
+                assert!(with_invitations.load(link).await.unwrap().is_none());
+            }
+        }
+        // Of two links used at the same moment, at most one is consumed.
+        let mut pair = Vec::new();
+        for _ in 0..2 {
+            let invited = zeabur_identity_k8s::invitations::invite(
+                env.admin.clone(),
+                &env.namespace,
+                &issuer,
+                &pending("root"),
+                Duration::from_hours(1),
+                false,
+                t0,
+            )
+            .await
+            .unwrap();
+            let link = invited.url.split("#token=").nth(1).unwrap().to_owned();
+            pair.push(with_invitations.load(&link).await.unwrap().unwrap());
+        }
+        let (one, other) = tokio::join!(
+            with_invitations.consume(&pair[0]),
+            with_invitations.consume(&pair[1])
+        );
+        assert!(
+            [one.unwrap(), other.unwrap()] != [Consume::Consumed, Consume::Consumed],
+            "both links were consumed"
+        );
+        assert!(
+            with_invitations.load(&tokens[1]).await.unwrap().is_some(),
+            "eve's link stays"
+        );
+
+        // A link that a reset revoked can't end the link that the reset issued.
+        let revoked = zeabur_identity_k8s::invitations::invite(
+            env.admin.clone(),
+            &env.namespace,
+            &issuer,
+            &pending("root"),
+            Duration::from_hours(1),
+            false,
+            t0,
+        )
+        .await
+        .unwrap();
+        let revoked = revoked.url.split("#token=").nth(1).unwrap();
+        let revoked = with_invitations.load(revoked).await.unwrap().unwrap();
+        let fresh = issue_setup_link(
+            env.admin.clone(),
+            &env.namespace,
+            &issuer,
+            "root",
+            Duration::from_mins(60),
+            true,
+            t0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            with_invitations.consume(&revoked).await.unwrap(),
+            Consume::AlreadyUsed
+        );
+        let fresh = fresh.url.split("#token=").nth(1).unwrap();
+        assert!(with_invitations.load(fresh).await.unwrap().is_some());
 
         // root's setup link survives a reset of eve, and ends with one of root.
         for (username, stays) in [("eve", true), ("root", false)] {
@@ -2769,7 +2944,7 @@ mod tests {
             .touch(&passkey, UnixTime::from_secs(t0))
             .await
             .unwrap();
-        assert_eq!(valid().await, [true, true, true]);
+        assert_eq!(valid().await, [true, true, false]);
 
         let proof = store
             .get(by_password)
@@ -2777,7 +2952,8 @@ mod tests {
             .unwrap()
             .unwrap()
             .verification();
-        let version = set("second", PasswordWrite::Overwrite).await;
+        let first = credentials.password(&alice).await.unwrap().unwrap();
+        let version = set("second", PasswordWrite::Replace(&first)).await;
         assert_eq!(valid().await, [true, false, false]);
         let hash = zeabur_identity_api::token_hash(b"token-0");
         let renewed = store
@@ -2786,14 +2962,8 @@ mod tests {
         assert!(renewed.unwrap());
         assert_eq!(valid().await, [true, true, false]);
 
-        // Creation times are in seconds, so the password is made again in a later one.
         let second = credentials.password(&alice).await.unwrap().unwrap();
         credentials.remove_password(&alice, &second).await.unwrap();
-        let created = grants.get(unversioned).await.unwrap().creation_timestamp();
-        let created = u64::try_from(created.unwrap().0.as_second()).unwrap();
-        while now() <= created + 1 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
         set("third", PasswordWrite::Add).await;
         assert_eq!(valid().await, [true, false, false]);
 

@@ -893,7 +893,7 @@ mod tests {
     /// Returns the latest rotated token so later reset checks exercise a live family.
     async fn guessed_refresh_secrets_preserve_session(address: &str, issued: &str) -> String {
         let (grant, _) = issued.split_once('.').unwrap();
-        let guessed = format!("{grant}.{}", "A".repeat(43));
+        let guessed = format!("{grant}.{0}.{0}", "A".repeat(43));
         assert_ne!(guessed, issued);
         let revoked = post_form(
             address,
@@ -915,7 +915,7 @@ mod tests {
         assert_eq!(refreshed.status, StatusCode::OK);
         let current = refreshed.json::<Tokens>().refresh;
         let (grant, _) = current.split_once('.').unwrap();
-        let guessed = format!("{grant}.{}", "A".repeat(43));
+        let guessed = format!("{grant}.{0}.{0}", "A".repeat(43));
         assert_ne!(guessed, current);
         let wrong_client = post_form(
             address,
