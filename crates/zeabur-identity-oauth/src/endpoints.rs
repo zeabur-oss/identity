@@ -614,9 +614,9 @@ struct Approved {
 }
 
 /// Creates the `Grant` for `approved` and issues its tokens, after checking that the user still
-/// exists with the same UID, is enabled, and may sign in this way. The store creates no `Grant` if
-/// the credential the user signed in with was removed or changed since. `event` names the audit
-/// event.
+/// exists with the same UID, is enabled, and may sign in this way, and that the client still has
+/// the audience. The store creates no `Grant` if the credential the user signed in with was removed
+/// or changed since. `event` names the audit event.
 async fn redeem<D: Directory, G: GrantStore, C: Clock>(
     server: &AuthorizationServer<D, G, C>,
     client: &Client,
@@ -637,6 +637,7 @@ async fn redeem<D: Directory, G: GrantStore, C: Clock>(
         .ok_or(INVALID_GRANT)?;
     let settings = server.directory.settings().await.map_err(store_error)?;
     check_policy(settings, &user, &auth.amr, auth.device_bound)?;
+    check_audience(client, &user, &audience)?;
     let lifetimes = server.lifetimes.for_account(user.account_type, settings);
     let refresh_token =
         RefreshToken::generate(&grant_name).map_err(|_crypto| OAuthError::server())?;
@@ -804,6 +805,24 @@ fn check_policy(
     })
 }
 
+/// Refuses an audience that the client no longer has.
+fn check_audience(client: &Client, user: &User, audience: &str) -> Result<(), OAuthError> {
+    if authorize::has_audience(client, audience) {
+        return Ok(());
+    }
+    tracing::warn!(
+        target: "zeabur_identity::audit",
+        event = "oauth.client_audience",
+        outcome = "failure",
+        reason = "audience_removed",
+        user = %user.name,
+        client = %client.id,
+        audience,
+        "the client no longer has the audience of this sign-in"
+    );
+    Err(INVALID_GRANT)
+}
+
 async fn active_user<D: Directory, G: GrantStore, C: Clock>(
     server: &AuthorizationServer<D, G, C>,
     name: &str,
@@ -932,17 +951,20 @@ async fn refresh<D: Directory, G: GrantStore, C: Clock>(
         }
     };
 
-    // Re-check the user before rotation: disabled or deleted users get nothing more, and the
-    // account type and groups come from the user as it is now. A new user with the name of a
-    // deleted one has a new UID and does not get the deleted user's sessions. Only a holder of
-    // the current or previous token may end the family here.
+    // Re-check the user and the client before rotation: disabled or deleted users get nothing
+    // more, the account type and groups come from the user as it is now, and the audience must
+    // still be one of the client's. A new user with the name of a deleted one has a new UID and
+    // does not get the deleted user's sessions. Only a holder of the current or previous token
+    // may end the family here.
     let settings = server.directory.settings().await.map_err(store_error)?;
     let user = active_user(server, &stored.spec.user)
         .await?
         .filter(|user| stored.belongs_to(user))
         .ok_or(INVALID_GRANT);
     let user = match user.and_then(|user| {
-        check_policy(settings, &user, &stored.spec.amr, stored.spec.device_bound).map(|()| user)
+        check_policy(settings, &user, &stored.spec.amr, stored.spec.device_bound)?;
+        check_audience(client, &user, &stored.spec.audience)?;
+        Ok(user)
     }) {
         Ok(user) => user,
         Err(error) => {

@@ -161,6 +161,17 @@ pub fn audience(params: &Params, client: &Client) -> Result<String, OAuthError> 
     }
 }
 
+/// Whether a sign-in to `client` can have `audience`: one of its audiences, or the client ID when
+/// it has none. The same rule as [`audience`], for a request that was accepted earlier.
+#[must_use]
+pub fn has_audience(client: &Client, audience: &str) -> bool {
+    if client.audiences.is_empty() {
+        audience == client.id
+    } else {
+        client.audiences.iter().any(|allowed| allowed == audience)
+    }
+}
+
 /// Validates an authorization request against its client.
 ///
 /// `client` is `None` when the `client_id` is unknown.
@@ -562,6 +573,16 @@ mod tests {
                 .unwrap()
                 .force_login
         );
+    }
+
+    #[test]
+    fn an_audience_holds_as_long_as_the_client_has_it() {
+        let several = client(&["kubernetes", "https://api.example.com"]);
+        assert!(has_audience(&several, "kubernetes"));
+        assert!(has_audience(&several, "https://api.example.com"));
+        assert!(!has_audience(&several, "kubectl"));
+        assert!(has_audience(&client(&[]), "kubectl"));
+        assert!(!has_audience(&client(&[]), "kubernetes"));
     }
 
     #[test]

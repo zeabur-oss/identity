@@ -1059,6 +1059,50 @@ mod tests {
         assert_eq!(exchange(&h, &code).await.error(), "invalid_grant");
     }
 
+    async fn change_audiences(h: &Harness, audiences: &[&str]) {
+        let mut client = h.server.directory.client("kubectl").await.unwrap().unwrap();
+        client.audiences = audiences.iter().map(|a| (*a).to_owned()).collect();
+        h.server.directory.put_client(client);
+    }
+
+    #[tokio::test]
+    async fn a_session_ends_at_refresh_once_the_client_lost_its_audience() {
+        for left in [&[][..], &["https://api.example.com"][..]] {
+            let h = harness().await;
+            let code = sign_in(&h, "alice", &kubectl_authorize(&[])).await;
+            let token = exchange(&h, &code).await.tokens().refresh_token.unwrap();
+
+            // Another audience beside it changes nothing.
+            change_audiences(&h, &["https://api.example.com", "kubernetes"]).await;
+            let renewed = refresh(&h, &token).await.tokens();
+            verify(&h, &renewed.access_token, "kubernetes");
+            let token = renewed.refresh_token.unwrap();
+
+            // Without the secret, the grant name ends nothing.
+            change_audiences(&h, left).await;
+            let (name, _) = token.split_once('.').unwrap();
+            let guessed = format!("{name}.{}", "A".repeat(43));
+            assert_eq!(refresh(&h, &guessed).await.error(), "invalid_grant");
+            assert!(h.server.grants.get(name).await.unwrap().is_some());
+
+            assert_eq!(refresh(&h, &token).await.error(), "invalid_grant");
+            let audit = audit_outcomes(&h, "oauth.client_audience", &["failure", "failure"]);
+            assert_eq!(audit[1].field("reason"), Some("audience_removed"));
+
+            // The session is over: giving the audience back does not revive it.
+            change_audiences(&h, &["kubernetes"]).await;
+            assert_eq!(refresh(&h, &token).await.error(), "invalid_grant");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_code_for_an_audience_the_client_lost_is_not_redeemed() {
+        let h = harness().await;
+        let code = sign_in(&h, "alice", &kubectl_authorize(&[])).await;
+        change_audiences(&h, &[]).await;
+        assert_eq!(exchange(&h, &code).await.error(), "invalid_grant");
+    }
+
     #[tokio::test]
     async fn refresh_families_expire() {
         let h = harness().await;
