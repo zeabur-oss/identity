@@ -90,8 +90,7 @@ pub(super) const MESSAGES: Messages = Messages {
     no_request_apps_body: "開啟要使用的應用程式。需要登入時，應用程式會帶你回到這裡。",
     open_app: |app| format!("開啟 {app}"),
     backup_title: "新增備用通行密鑰",
-    backup_body: "如果這個通行密鑰不會同步到其他裝置，建議在另一台裝置（例如手機）上再建立一個。遺失其中一台裝置時，仍可用另一台裝置登入。",
-    backup_new_link: "這個連結只能使用一次。如需新的連結，可以請管理員在 Zeabur 開源版的「成員」頁面建立邀請，或請管理伺服器的人在伺服器上執行：",
+    backup_body: "如果通行密鑰不會同步，請用剛建立的通行密鑰登入帳號，再用另一台裝置或安全金鑰新增備用的通行密鑰。",
     only_way_title: "你只有一種登入方式",
     only_way_body: "如果這個方式不能用了，你就無法登入。要建立通行密鑰，請管理員重設你的登入方式，並給你設定連結。重設會移除目前的登入方式。",
     only_passkey_body: |name| {
@@ -273,6 +272,7 @@ pub(super) const MESSAGES: Messages = Messages {
         cause: "伺服器發生錯誤，例如 Kubernetes 沒有及時回應。",
         next: "請等一分鐘後再試。如果仍然失敗，管理伺服器的人可以檢視 Zeabur Identity 的日誌：",
     },
+    device_loading: "正在讀取裝置資料…",
     device_retry: "再試一次",
     device_title: "連接裝置",
     device_body: "輸入裝置上顯示的代碼。",

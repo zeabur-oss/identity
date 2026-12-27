@@ -27,6 +27,8 @@ If the provider accepts more than one callback URL, add the new URL ahead of tim
 
 Point the new hostname at your ingress and make sure the TLS certificate covers it. If you installed Identity on its own, set `issuer` in the Identity chart. If you installed it with Zeabur OSS, set `identity.issuer` in the Zeabur OSS chart. Use the full HTTPS URL without a path in either case. For a manifest installation, update `ZEABUR_IDENTITY_ISSUER` and regenerate the manifests with the same options you used to install Identity.
 
+If the public URL includes a port such as `:9443`, keep it in the issuer. The chart uses only the hostname for the Ingress rule and TLS certificate. Make sure the public endpoint accepts connections on that port.
+
 Once you’ve applied the changes, check the discovery document at your new URL. Replace `https://login.example.com` with your issuer URL.
 
 ```sh

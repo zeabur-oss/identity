@@ -53,16 +53,24 @@ async function enter(): Promise<void> {
 }
 
 async function confirm(approval: string): Promise<void> {
+  show(["retry"], false)
   say("status", text("msgWorking"))
-  const reply = await call("deviceApproval", { approval })
-  if (!reply.ok) return refused(reply)
+  const reply = await call("deviceApproval", { approval }).catch(() => null)
+  if (!reply?.ok) {
+    show(["retry"], true)
+    if (reply) refused(reply)
+    else say("error", text("msgError"))
+    document.getElementById("retry")?.focus()
+    return
+  }
   say("status", "")
   const { client = "", audience = "", user_code = "", username = "" } = reply.body
   const shown = { client, audience, "user-code": user_code, user: username }
   for (const [id, value] of Object.entries(shown))
     write(document.getElementById(`confirm-${id}`), value)
-  show(["enter-header", "retry"], false)
+  show(["enter-header"], false)
   show(["confirm-header", "confirm"], true)
+  document.getElementById("confirm-header")?.focus()
   listen("approve", approval, true)
   listen("deny", approval, false)
 }
@@ -90,7 +98,6 @@ if (form && approval) {
   history.replaceState(null, "", window.location.pathname)
   languageLinks(new URLSearchParams({ approval }).toString())
   show(["device"], false)
-  show(["retry"], true)
   const retry = () => void once(() => confirm(approval))
   document.getElementById("retry")?.addEventListener("click", retry)
   retry()

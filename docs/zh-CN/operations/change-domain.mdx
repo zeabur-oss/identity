@@ -27,6 +27,8 @@ description: 检查新的 issuer，先恢复现有管理员账号，再帮助用
 
 将新域名指向集群的 Ingress，配置好 HTTPS 证书后，根据安装方式设置新的 issuer。如果单独安装了 Identity，请修改 Identity chart 的 `issuer`。如果是随 Zeabur 开源版一起安装的，则修改 Zeabur 开源版的 Helm chart 的 `identity.issuer`。这两项都应填写不含路径的完整 HTTPS 地址。如果最初使用清单安装，请更新 `ZEABUR_IDENTITY_ISSUER`，按照原有选项重新生成并应用清单。
 
+如果公网地址带有端口号（例如 `:9443`），请在 issuer 中保留端口号，并确保对外开放该端口。Chart 只会将主机名写入 Ingress 规则和 TLS 证书的域名字段。
+
 应用配置后，将下面的 `https://login.example.com` 替换为你的新地址，检查 Identity 对外发布的 OIDC 配置。
 
 ```sh

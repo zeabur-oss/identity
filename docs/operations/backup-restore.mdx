@@ -499,11 +499,13 @@ Public JWKS, client secret hashes, and passkeys can't reconstruct private signin
 
 If Secret `zeabur-identity-signing-keys` is empty, Zeabur Identity creates new keys at startup. If the Secret no longer exists, Zeabur Identity can't create it on its own. Check all backups. Then, as a cluster admin, recreate the empty Secret the same way you installed Zeabur Identity.
 
+Only empty Secrets are initialized automatically. A populated signing Secret needs `keyset.json` and a populated password Secret needs `key`. If a field is missing, startup stops and the data stays intact. Check the field names with `kubectl describe secret` and restore the correct backup. When signing key updates conflict, Identity reloads the stored keys before retrying.
+
 If you suspect someone stole the keys, restoring old keys doesn't remove the risk. Treat the keys as compromised and use new ones.
 
 ### Password key
 
-Nothing else can rebuild the key in Secret `zeabur-identity-password-key`. If it is lost and you have no backup, Zeabur Identity starts with a new key:
+If `zeabur-identity-password-key` is missing, startup stops. Restore the Secret from backup. If the key is lost, recreate the empty Secret with type `identity.zeabur.com/password-key` only after reviewing what a new key changes.
 
 - Existing passwords, authenticator codes and recovery codes stop working.
 - Passkeys, linked accounts and sessions keep working.
@@ -572,6 +574,8 @@ On a cluster set up with Zeatend, put the configuration in `apiServer.authentica
 Anyone who can read Secrets in the `zeabur-identity` Namespace can also read the CA private key and issue certificates for the internal address. If they can also respond to requests at the Service's ClusterIP, they can supply their own signing keys to kube-apiserver.
 
 Grant Secret read access in this Namespace only to cluster admins. Zeabur Identity's own ServiceAccount can access only these named Secrets: it can read and update `zeabur-identity-signing-keys` and `zeabur-identity-password-key`, read and delete `zeabur-identity-setup`, and read `zeabur-identity-internal-tls` and `zeabur-identity-upstream`.
+
+The server lists and watches providers. It reads credentials by name or by listing them. It updates sessions through `grants/status` and deletes them individually.
 
 </Callout>
 

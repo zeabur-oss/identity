@@ -53,7 +53,7 @@ zeabur-identityctl invite --username alice --reset
 kubectl -n zeabur-identity patch zbuser alice --type=merge -p '{"spec":{"disabled":true}}'
 ```
 
-移除用户前，先停用账号。停用后，用户无法登录，会话无法再刷新令牌，设置链接与邀请也会失效。
+删除账号前请先停用。账号停用期间，用户无法登录、刷新会话或使用设置链接和邀请链接。恢复账号后，仍在有效期内且未用过的链接可继续使用。
 
 停用账号本身不会删除任何数据。停用期间，应用只要尝试刷新某个会话的令牌，那个会话就会结束。把 `disabled` 改回 `false` 即可恢复账号。
 

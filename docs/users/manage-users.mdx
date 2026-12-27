@@ -135,6 +135,8 @@ kubectl -n zeabur-identity rollout status deploy/zeabur-identity
 
 ### Check that the user isn't disabled
 
+For a disabled user, `invite` and `setup-link` stop before changing any links or credentials. Check why the account was disabled before enabling it.
+
 Invitation links don't work while a user is disabled. After you re-enable the user, the same link works again as long as it hasn't expired:
 
 ```sh
@@ -201,6 +203,8 @@ Account page sessions expire after 1 hour. Password managers find the account pa
 ### Add a passkey or device
 
 Most passkeys sync through platform accounts, such as iCloud Keychain or Google Password Manager, so switching to a new phone usually doesn't require extra setup. To use a separate security key, users can add it on the account page.
+
+After setup, choose **Add a passkey** to open your account page. Sign in with your first passkey and choose **Add a passkey** there to register the backup.
 
 Regular accounts can also link upstream accounts, such as GitHub, on the account page. The same external account can't link to different users at the same time. To link it to another user, unlink it on the original user's account page first. The account page links one account for each provider. To link a different account from the same provider, unlink the current one first. By default, admin accounts can link external accounts only through OpenID providers marked `mfa: Enforced`.
 

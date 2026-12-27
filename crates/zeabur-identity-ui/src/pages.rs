@@ -39,7 +39,6 @@ pub struct AppLink<'a> {
 /// single-server install, with `ZEABUR_IDENTITY_ISSUER` set as in the getting-started guide.
 const SETUP_LINK_COMMAND: &str = "zeabur-identityctl setup-link --username <name>";
 const RESET_COMMAND: &str = "zeabur-identityctl setup-link --username <name> --reset";
-const INVITE_COMMAND: &str = "zeabur-identityctl invite --username <name>";
 const LOGS_COMMAND: &str = "kubectl -n zeabur-identity logs deploy/zeabur-identity --tail=100";
 const CLOCK_COMMAND: &str = "timedatectl status";
 
@@ -158,7 +157,6 @@ struct SetupPage<'a> {
     providers: &'a [ProviderButton<'a>],
     apps: &'a [AppLink<'a>],
     setup_link_command: &'static str,
-    invite_command: &'static str,
 }
 
 #[derive(Template)]
@@ -308,7 +306,6 @@ pub fn setup_page(
         providers,
         apps,
         setup_link_command: SETUP_LINK_COMMAND,
-        invite_command: INVITE_COMMAND,
     };
     render(StatusCode::OK, &page)
 }
@@ -754,6 +751,43 @@ mod tests {
             .await
             .unwrap();
         String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn device_approval_announces_the_request_in_the_page_language() {
+        for lang in Lang::ALL {
+            let page = device_page(lang, "");
+            let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let html = String::from_utf8(body.to_vec()).unwrap();
+            assert!(html.contains(&format!(
+                r#"data-msg-working="{}""#,
+                lang.messages().device_loading
+            )));
+            assert!(html.contains(r#"id="confirm-header" hidden tabindex="-1""#));
+        }
+    }
+
+    #[tokio::test]
+    async fn backup_passkeys_start_on_the_account_page() {
+        for lang in Lang::ALL {
+            let page = setup_page(lang, None, &[], &[]);
+            let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let html = String::from_utf8(body.to_vec()).unwrap();
+            let backup = html
+                .split_once(r#"data-slot="backup""#)
+                .unwrap()
+                .1
+                .split_once("</div>")
+                .unwrap()
+                .0;
+            assert!(backup.contains(&format!(r#"href="/account?lang={}""#, lang.tag())));
+            assert!(backup.contains(lang.messages().add_passkey));
+            assert!(!backup.contains("zeabur-identityctl"));
+        }
     }
 
     #[tokio::test]

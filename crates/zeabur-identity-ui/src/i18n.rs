@@ -216,7 +216,6 @@ pub struct Messages {
     pub open_app: fn(&str) -> String,
     pub backup_title: &'static str,
     pub backup_body: &'static str,
-    pub backup_new_link: &'static str,
     /// The only way to sign in is a password or a linked account.
     pub only_way_title: &'static str,
     pub only_way_body: &'static str,
@@ -338,6 +337,7 @@ pub struct Messages {
     pub err_admin_passkey: ErrorText,
     pub err_setup_link: ErrorText,
     pub err_server: ErrorText,
+    pub device_loading: &'static str,
     pub device_retry: &'static str,
     pub device_title: &'static str,
     pub device_body: &'static str,

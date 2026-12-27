@@ -24,3 +24,12 @@ check_chart() {
 
 check_chart
 check_chart --is-upgrade
+
+helm template test deploy/chart/identity --set issuer=https://login.example.com:9443 |
+  yq -o=json '.' | jq -es '
+    (map(select(.kind == "Ingress")) | first.spec) as $ingress |
+    ($ingress.rules | map(.host)) == ["login.example.com"] and
+    ($ingress.tls | map(.hosts[])) == ["login.example.com"] and
+    any(.[] | select(.kind == "Deployment").spec.template.spec.containers[].env[];
+      .name == "ZEABUR_IDENTITY_ISSUER" and .value == "https://login.example.com:9443")
+  '

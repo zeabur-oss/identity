@@ -24,7 +24,7 @@ use crate::failure::{Failure, Kind};
 async fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(error) => return usage_failure(&error, json_requested(std::env::args())),
+        Err(error) => return usage_failure(&error, json_requested(std::env::args_os())),
     };
     let format = cli.output;
     let page = docs_of(&cli.command);
@@ -57,7 +57,7 @@ fn usage_failure(error: &clap::Error, json: bool) -> ExitCode {
         Kind::InvalidCommandLine
     };
     if !json {
-        output::stderr(error.to_string().trim_end());
+        drop(output::stderr(error.to_string().trim_end()));
         return ExitCode::from(kind.exit_code());
     }
     let message = error.to_string();
@@ -74,7 +74,7 @@ fn usage_failure(error: &clap::Error, json: bool) -> ExitCode {
 }
 
 /// Whether the arguments ask for `--output json`; clap cannot say when parsing failed.
-fn json_requested(args: impl Iterator<Item = String>) -> bool {
+fn json_requested(args: impl Iterator<Item = std::ffi::OsString>) -> bool {
     let mut previous_is_output = false;
     for arg in args {
         if arg == "--output=json" || (previous_is_output && arg == "json") {
@@ -108,7 +108,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
         }
         Command::Manifests(args) => {
             use clap::{CommandFactory as _, FromArgMatches as _};
-            use zeabur_identity_k8s::config::ServeArgs;
+            use zeabur_identity_k8s::config::{INTERNAL_LISTEN, LISTEN, ServeArgs};
 
             // The pod does not inherit the operator's environment.
             let matches = ServeArgs::command()
@@ -120,7 +120,27 @@ async fn run(cli: Cli) -> Result<(), Failure> {
                 .map_err(|error| Failure::new(Kind::InvalidCommandLine, error.to_string()))?;
             let mut serve = ServeArgs::from_arg_matches(&matches)
                 .map_err(|error| Failure::new(Kind::InvalidCommandLine, error.to_string()))?;
-            serve.issuer.get_or_insert_with(|| args.issuer.clone());
+            let matches_port = |addr: std::net::SocketAddr, port| {
+                addr.ip().is_unspecified() && addr.port() == port
+            };
+            let issuer = serve.issuer.get_or_insert_with(|| args.issuer.clone());
+            let namespace = serve.namespace.as_ref().unwrap_or(&args.namespace);
+            for (flag, matches) in [
+                ("--issuer", *issuer == args.issuer),
+                ("--namespace", namespace == &args.namespace),
+                ("--listen", matches_port(serve.listen, LISTEN.port())),
+                (
+                    "--internal-listen",
+                    matches_port(serve.internal_listen, INTERNAL_LISTEN.port()),
+                ),
+            ] {
+                if !matches {
+                    return Err(Failure::new(
+                        Kind::InvalidCommandLine,
+                        format!("the deployment sets {flag}. Remove its --serve-arg override."),
+                    ));
+                }
+            }
             serve
                 .config()
                 .map_err(|error| Failure::new(Kind::InvalidCommandLine, error.to_string()))?;
@@ -205,8 +225,8 @@ fn client_create(args: ClientCreateArgs, format: OutputFormat) -> Result<(), Fai
     if let Some(secret) = registration.secret {
         output::stderr(
             "Client secret (shown only once; the cluster keeps only its hash, so a lost secret has to be replaced):",
-        );
-        output::stderr(&secret);
+        )?;
+        output::stderr(&secret)?;
     }
     Ok(())
 }
@@ -239,15 +259,14 @@ async fn invite(args: &InviteArgs) -> Result<(), Failure> {
         output::stderr(&format!(
             "User {} already exists; this command left its groups and account type unchanged.",
             args.username
-        ));
+        ))?;
     }
-    output::stdout(&created.url);
+    output::stdout(&created.url)?;
     output::stderr(&format!(
         "Send this link to {}. It works once and expires in {}.",
         args.username,
         span(valid_for)
-    ));
-    Ok(())
+    ))
 }
 
 async fn account_type(args: &AccountTypeArgs) -> Result<(), Failure> {
@@ -272,8 +291,7 @@ async fn account_type(args: &AccountTypeArgs) -> Result<(), Failure> {
             "is now a regular account. New tokens no longer carry the admins group. Existing tokens keep it until they expire."
         }
     };
-    output::stderr(&format!("{} {note}", args.username));
-    Ok(())
+    output::stderr(&format!("{} {note}", args.username))
 }
 
 async fn kube_config(args: &KubeConfigArgs) -> Result<(), Failure> {
@@ -290,11 +308,10 @@ async fn kube_config(args: &KubeConfigArgs) -> Result<(), Failure> {
     let configuration = zeabur_identity_k8s::kube_config::prepare(client, &request)
         .await
         .map_err(|error| Failure::from_error(&error))?;
-    output::stdout(configuration.trim_end());
+    output::stdout(configuration.trim_end())?;
     output::stderr(
         zeabur_identity_k8s::kube_config::instructions(args.distro, args.discovery).trim_end(),
-    );
-    Ok(())
+    )
 }
 
 async fn setup_link(args: &SetupLinkArgs) -> Result<(), Failure> {
@@ -312,13 +329,12 @@ async fn setup_link(args: &SetupLinkArgs) -> Result<(), Failure> {
     )
     .await
     .map_err(|error| Failure::from_error(&error))?;
-    output::stdout(&link.url);
+    output::stdout(&link.url)?;
     output::stderr(&format!(
-        "Open this link in a browser to enroll a passkey for {}. It works once and expires in {}.",
+        "Open this link in a browser to set up sign-in for {}. It works once and expires in {}.",
         args.username,
         span(valid_for)
-    ));
-    Ok(())
+    ))
 }
 
 /// A flag value the command cannot use.
@@ -340,8 +356,7 @@ fn span(duration: std::time::Duration) -> String {
 }
 
 fn print_json(json: serde_json::Result<String>) -> Result<(), Failure> {
-    output::stdout(&json.map_err(|error| Failure::failed(error.to_string()))?);
-    Ok(())
+    output::stdout(&json.map_err(|error| Failure::failed(error.to_string()))?)
 }
 
 #[cfg(test)]
@@ -362,7 +377,11 @@ mod tests {
 
     #[test]
     fn json_output_is_found_in_the_raw_arguments() {
-        let args = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let args = |list: &[&str]| {
+            list.iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
         assert!(json_requested(
             args(&["ctl", "invite", "--output", "json"]).into_iter()
         ));

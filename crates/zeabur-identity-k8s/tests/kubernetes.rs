@@ -770,13 +770,8 @@ mod tests {
             let manager = KeyManager::new(store(), SystemClock, RotationPolicy::DEFAULT);
             tasks.push(tokio::spawn(async move {
                 barrier.wait().await;
-                // Losers see a conflict and succeed on the retry, reading the winner's keys.
-                for _ in 0..5 {
-                    if manager.reconcile().await.is_ok() {
-                        return manager;
-                    }
-                }
-                panic!("reconcile kept failing");
+                manager.reconcile().await.unwrap();
+                manager
             }));
         }
         let mut managers = Vec::new();
