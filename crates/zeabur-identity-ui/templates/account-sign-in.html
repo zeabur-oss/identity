@@ -10,15 +10,15 @@
 {%- block content %}
 <div id="account" class="flex flex-col gap-5" data-notice-password-removed="{{ m.password_removed_everywhere }}" {% include "account-messages.html" %}>
   {{ ui::status() }}
-  <noscript>{% call ui::alert(m.noscript_title, "default", "Key", live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
+  <noscript>{% call ui::alert(m.noscript_title, live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
   <form id="sign-in" method="post" class="noscript:hidden flex flex-col gap-5" novalidate>
     {{ password::steps(m, "") }}
-    <button type="submit" class="{{ ds::button("default", "lg") }} w-full">{{ m.login_submit }}</button>
+    <button type="submit" class="{{ ds::button("default") }} w-full">{{ m.login_submit }}</button>
   </form>
   <div id="passkey-sign-in" class="noscript:hidden flex flex-col gap-5">
     {{ ui::field_separator(m.upstream_or) }}
     {{ ui::unsupported(m, m.passkey_unavailable_body) }}
-    <button type="button" id="account-sign-in" data-needs-passkey class="{{ ds::button("secondary", "lg") }} w-full">{{ icons::icon("Fingerprint") }}{{ m.login_passkey }}</button>
+    <button type="button" id="account-sign-in" data-needs-passkey class="{{ ds::button("secondary") }} w-full">{{ icons::icon("Fingerprint") }}{{ m.login_passkey }}</button>
   </div>
   {{ ui::help_link(m) }}
 </div>

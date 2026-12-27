@@ -384,10 +384,13 @@ pub struct PasswordView {
 }
 
 impl PasswordView {
-    const fn removal(self, m: &Messages, has_passkey: bool) -> &'static str {
-        if !self.ends_session {
+    fn removal(self, m: &Messages, methods: &[WorkingMethod<'_>]) -> &'static str {
+        if !self.ends_session || methods.is_empty() {
             m.password_remove_body
-        } else if has_passkey {
+        } else if methods
+            .iter()
+            .any(|method| matches!(method, WorkingMethod::Passkey(_)))
+        {
             m.password_remove_passkey
         } else {
             m.password_remove_reset
@@ -491,6 +494,7 @@ struct PasskeyItem<'a> {
     last_used: Option<Date>,
     storage: &'static str,
     this_device: bool,
+    removable: bool,
 }
 
 impl PasskeyItem<'_> {
@@ -536,6 +540,7 @@ struct AccountItems<'a> {
     unlinked: &'a [ProviderButton<'a>],
     providers_held_back: bool,
     password: Option<PasswordView>,
+    working_methods: &'a [WorkingMethod<'a>],
     /// Why the user cannot remove the password.
     password_required: Option<&'static str>,
     password_addable: bool,
@@ -585,6 +590,15 @@ fn label<'a>(passkey: &PasskeyRow<'a>) -> Option<&'a str> {
     passkey.label.filter(|label| !label.trim().is_empty())
 }
 
+fn only_working_passkey<'a>(methods: &[WorkingMethod<'a>]) -> Option<&'a str> {
+    let mut passkeys = methods.iter().filter_map(|method| match method {
+        WorkingMethod::Passkey(name) => Some(*name),
+        WorkingMethod::Linked(_) | WorkingMethod::Password => None,
+    });
+    let first = passkeys.next()?;
+    passkeys.next().is_none().then_some(first)
+}
+
 fn second_way(view: &AccountView<'_>, m: &'static Messages) -> Option<SecondWay> {
     let body = match view.working_methods {
         [WorkingMethod::Passkey(name)] => {
@@ -617,6 +631,7 @@ pub fn account_page(lang: Lang, view: Option<AccountView<'_>>) -> Response {
     };
     let mut sessions: Vec<_> = view.sessions.iter().map(|s| session_item(s, m)).collect();
     sessions.sort_by_key(|s| !s.current);
+    let only_passkey = only_working_passkey(view.working_methods);
     let view = AccountItems {
         username: view.username,
         passkeys: view
@@ -633,6 +648,7 @@ pub fn account_page(lang: Lang, view: Option<AccountView<'_>>) -> Response {
                     Storage::Unknown => "",
                 },
                 this_device: p.this_device,
+                removable: only_passkey != Some(p.name),
             })
             .collect(),
         linked: view
@@ -647,10 +663,8 @@ pub fn account_page(lang: Lang, view: Option<AccountView<'_>>) -> Response {
         unlinked: view.providers,
         providers_held_back: view.providers_held_back,
         password: view.password,
-        password_required: view
-            .working_methods
-            .iter()
-            .all(|method| *method == WorkingMethod::Password)
+        working_methods: view.working_methods,
+        password_required: matches!(view.working_methods, [WorkingMethod::Password])
             .then_some(m.password_only_way),
         password_addable: view.password_addable,
         passkey_confirms: view.passkey_confirms,
@@ -695,27 +709,57 @@ mod tests {
         }
     }
 
+    const PASSKEY: PasskeyRow<'static> = PasskeyRow {
+        name: "cred-1",
+        label: None,
+        added: None,
+        last_used: None,
+        storage: Storage::Unknown,
+        this_device: true,
+    };
+    const LINKED: LinkedRow<'static> = LinkedRow {
+        name: "cred-2",
+        provider: ProviderButton {
+            id: "github",
+            label: "GitHub",
+            icon: "Key",
+        },
+        linked: None,
+    };
+
+    async fn account_html(
+        lang: Lang,
+        passkeys: &[PasskeyRow<'_>],
+        working_methods: &[WorkingMethod<'_>],
+    ) -> String {
+        let page = account_page(
+            lang,
+            Some(AccountView {
+                username: "alice",
+                working_methods,
+                passkeys,
+                linked: &[LINKED],
+                providers: &[],
+                providers_held_back: false,
+                password: Some(PasswordView {
+                    authenticator: true,
+                    ends_session: true,
+                }),
+                password_addable: false,
+                passkey_confirms: true,
+                sessions: &[],
+            }),
+        );
+        let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
     #[tokio::test]
     async fn the_account_page_suggests_a_second_way_only_to_a_user_with_one() {
         use WorkingMethod::{Linked, Passkey, Password};
 
-        const PASSKEY: PasskeyRow<'static> = PasskeyRow {
-            name: "cred-1",
-            label: None,
-            added: None,
-            last_used: None,
-            storage: Storage::Unknown,
-            this_device: true,
-        };
-        const LINKED: LinkedRow<'static> = LinkedRow {
-            name: "cred-2",
-            provider: ProviderButton {
-                id: "github",
-                label: "GitHub",
-                icon: "Key",
-            },
-            linked: None,
-        };
         let other = PasskeyRow {
             name: "cred-3",
             label: Some("Phone"),
@@ -736,28 +780,7 @@ mod tests {
                 (&[Linked(LINKED.name), Password], None),
             ];
             for &(working_methods, expected) in cases {
-                let page = account_page(
-                    lang,
-                    Some(AccountView {
-                        username: "alice",
-                        working_methods,
-                        passkeys: &[PASSKEY, other],
-                        linked: &[LINKED],
-                        providers: &[],
-                        providers_held_back: false,
-                        password: Some(PasswordView {
-                            authenticator: true,
-                            ends_session: false,
-                        }),
-                        password_addable: false,
-                        passkey_confirms: true,
-                        sessions: &[],
-                    }),
-                );
-                let body = axum::body::to_bytes(page.into_body(), usize::MAX)
-                    .await
-                    .unwrap();
-                let body = std::str::from_utf8(&body).unwrap();
+                let body = account_html(lang, &[PASSKEY, other], working_methods).await;
                 for text in [unnamed.as_str(), passkey_body.as_str(), m.only_way_body] {
                     assert_eq!(
                         body.contains(text),
@@ -766,10 +789,68 @@ mod tests {
                     );
                 }
                 assert_eq!(body.contains(m.only_way_title), expected.is_some());
-                let other_way = working_methods.iter().any(|way| *way != Password);
-                assert_eq!(body.contains(m.password_only_way), !other_way);
+                let password = body
+                    .split_once(r#"<section id="password""#)
+                    .unwrap()
+                    .1
+                    .split_once("</section>")
+                    .unwrap()
+                    .0;
+                let required = working_methods == [Password];
+                assert_eq!(password.contains(m.password_only_way), required);
+                assert_eq!(
+                    password.contains(&format!(">{}</p>", m.password_on)),
+                    !required
+                );
+                assert_eq!(password.contains(r#"data-opens="confirm""#), !required);
+                assert_eq!(password.contains("password-remove-title"), !required);
+                if working_methods.is_empty() {
+                    assert!(password.contains(m.password_remove_body));
+                } else if working_methods == [Linked(LINKED.name), Password] {
+                    assert!(password.contains(m.password_remove_reset));
+                }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn only_the_last_working_passkey_has_no_remove_action() {
+        use WorkingMethod::{Linked, Passkey, Password};
+
+        fn check(body: &str, name: &str, removable: bool) {
+            let row = body
+                .split_once(&format!(r#"data-passkey="{name}""#))
+                .unwrap()
+                .1
+                .split_once("</li>")
+                .unwrap()
+                .0;
+            assert_eq!(row.contains(r#"data-opens="confirm""#), removable, "{name}");
+            assert_eq!(
+                row.contains(&format!("remove-title-{name}")),
+                removable,
+                "{name}"
+            );
+        }
+
+        let phone = PasskeyRow {
+            name: "phone",
+            ..PASSKEY
+        };
+        let both = [PASSKEY, phone];
+        let key = Passkey(PASSKEY.name);
+        let other = Passkey(phone.name);
+
+        let body = account_html(Lang::En, &[PASSKEY], &[]).await;
+        check(&body, PASSKEY.name, true);
+        let body = account_html(Lang::En, &[PASSKEY], &[key]).await;
+        check(&body, PASSKEY.name, false);
+        let body = account_html(Lang::En, &both, &[Password, other, Linked(LINKED.name)]).await;
+        check(&body, PASSKEY.name, true);
+        check(&body, phone.name, false);
+        let body = account_html(Lang::En, &both, &[key, other]).await;
+        check(&body, PASSKEY.name, true);
+        check(&body, phone.name, true);
     }
 
     #[tokio::test]
