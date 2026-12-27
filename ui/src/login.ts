@@ -4,6 +4,8 @@ import {
   assertionJson,
   cancelled,
   explain,
+  fieldError,
+  clearFieldError,
   messages,
   next,
   call,
@@ -71,7 +73,7 @@ function failed(reply: Reply): void {
   const step = next(reply)
   if (step === "ended") ended()
   else if (step === "code") askForCode()
-  else say("error", explain(reply, text))
+  else if (!fieldError(reply.body)) say("error", explain(reply, text))
 }
 
 /** The password was right: the code step takes the place of the username and password. */
@@ -83,16 +85,9 @@ function askForCode(): void {
 function secondStep(shown: boolean): void {
   codeStep(shown)
   document.getElementById("help-open")?.toggleAttribute("hidden", shown)
+  document.getElementById("alternatives")?.toggleAttribute("hidden", shown && !supported())
   for (const button of document.querySelectorAll("[data-provider]"))
     button.toggleAttribute("hidden", shown)
-  alternatives()
-}
-
-/** Hides the other ways in when none of their buttons shows. */
-function alternatives(): void {
-  const view = document.getElementById("alternatives")
-  const shown = [...(view?.querySelectorAll("button") ?? [])].some((button) => !button.hidden)
-  view?.toggleAttribute("hidden", !shown)
 }
 
 async function options(): Promise<PublicKeyCredentialRequestOptions | null> {
@@ -198,11 +193,12 @@ if (form) {
   wireHelp()
   wireOtherAccount(() => {
     say("error", "")
+    clearFieldError()
     secondStep(false)
   })
   if (!supported()) {
     passkey?.setAttribute("hidden", "")
-    alternatives()
+    document.getElementById("unsupported")?.removeAttribute("hidden")
   } else {
     passkey?.addEventListener("click", signInWithPasskey)
     void startAutofill()

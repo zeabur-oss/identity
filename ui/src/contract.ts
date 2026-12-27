@@ -91,6 +91,9 @@ export type DeviceRequest = {
   username: string
 }
 
+/** The field to correct. */
+export type Field = "current-password" | "new-password" | "code" | "new-code"
+
 export type LinkStartRequest = {
   provider: string
 }
@@ -170,6 +173,8 @@ export type Problem = {
   refresh?: boolean
   /** The step the page moves to, in place of showing `detail`. */
   next?: Step
+  /** The field to correct, when the problem concerns just one. */
+  field?: Field
   /** Why a new password was refused (`password-weak`). */
   weakness?: Weakness
   /** The credential the relying party does not know (`passkey-failed`), for `signalUnknownCredential` (WebAuthn Level 3 §5.1.10.1). */

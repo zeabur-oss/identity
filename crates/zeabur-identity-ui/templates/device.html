@@ -18,7 +18,7 @@
 {%- block content %}
 {{ ui::status() }}
 <noscript>{% call ui::alert(m.noscript_title, "default", "Key", live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
-<form id="device" method="post" class="flex flex-col gap-5" novalidate
+<form id="device" method="post" class="noscript:hidden flex flex-col gap-5" novalidate
       data-msg-error="{{ m.generic_error }}" data-msg-working="{{ m.working }}"
       data-msg-approved-title="{{ m.device_approved_title }}" data-msg-approved-body="{{ m.device_approved_body }}"
       data-msg-denied-title="{{ m.device_denied_title }}" data-msg-denied-body="{{ m.device_denied_body }}">

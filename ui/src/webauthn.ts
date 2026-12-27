@@ -168,6 +168,7 @@ export async function call<K extends Route>(
   body: Requests[K],
   ...[params]: keyof ParamsOf<K> extends never ? [] : [ParamsOf<K>]
 ): Promise<Reply<K>> {
+  clearFieldError()
   const { method, path } = routes[route]
   const response = await fetch(fill(path, params), {
     method,
@@ -199,6 +200,38 @@ export function stale(reply: Reply): boolean {
 /** The server's message for a refused request, or the generic one when there is none. */
 export function explain(reply: Reply, text: Text): string {
   return (reply.body as Partial<Problem>).detail || text("msgError")
+}
+
+/** The input whose error shows. A refusal names at most one field. */
+let invalid: HTMLInputElement | null = null
+
+/** Shows `message` at `input`, or nothing. The input's description already names the error. */
+function mark(input: HTMLInputElement, message: string): void {
+  const shown = message !== ""
+  const error = document.getElementById(`${input.id}-err`)
+  write(error, message)
+  error?.toggleAttribute("hidden", !shown)
+  input.setAttribute("aria-invalid", String(shown))
+  input.parentElement?.setAttribute("data-invalid", String(shown))
+}
+
+export function clearFieldError(): void {
+  if (invalid) mark(invalid, "")
+  invalid = null
+}
+
+/** Shows a refusal at the field it names, in the open dialog or else on the page. */
+export function fieldError(body: Json): boolean {
+  clearFieldError()
+  const { field, detail = "" } = body as Partial<Problem>
+  const scope = document.querySelector("dialog[open]") ?? document
+  invalid = scope.querySelector<HTMLInputElement>(`input[data-field="${field}"]`)
+  if (!invalid) return false
+  mark(invalid, detail)
+  invalid.addEventListener("input", clearFieldError, { once: true })
+  invalid.focus()
+  invalid.parentElement?.scrollIntoView({ block: "nearest" })
+  return true
 }
 
 export function supported(): boolean {

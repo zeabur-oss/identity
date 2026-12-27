@@ -52,7 +52,7 @@ use crate::account::{
 use crate::audit::Record;
 use crate::device::Requester;
 use crate::method::{SignInMethod, finish};
-use crate::problem::{Extensions, Problem, Step};
+use crate::problem::{Extensions, Field, Problem, Step};
 use crate::request::{Body, SameOrigin};
 use crate::{
     Backend, NO_REQUEST, SETUP_INVALID, Shared, SignIn, check_account, cookie, json, redeemed,
@@ -86,12 +86,15 @@ const PASSWORD_HELD: Problem = Problem::new(
 )
 .detail(|m| m.password_held);
 /// The same hold, where signing in another way is no way out: changing or removing the password.
-const PASSWORD_HELD_HERE: Problem = PASSWORD_HELD.detail(|m| m.password_held_here);
+const PASSWORD_HELD_HERE: Problem = PASSWORD_HELD
+    .detail(|m| m.password_held_here)
+    .field(Field::CurrentPassword);
 const PASSWORD_WEAK: Problem = Problem::new(
     StatusCode::UNPROCESSABLE_ENTITY,
     "password-weak",
     "Choose another password.",
-);
+)
+.field(Field::NewPassword);
 const CODE_NEEDED: Problem = Problem::new(
     StatusCode::UNAUTHORIZED,
     "code-needed",
@@ -103,19 +106,22 @@ const CODE_FAILED: Problem = Problem::new(
     "code-failed",
     "This code does not work. Enter the current code, or a recovery code.",
 )
-.detail(|m| m.code_failed);
+.detail(|m| m.code_failed)
+.field(Field::Code);
 const ENROL_CODE_FAILED: Problem = Problem::new(
     StatusCode::UNPROCESSABLE_ENTITY,
     "code-failed",
     "This code does not match. Enter the current code from your authenticator app.",
 )
-.detail(|m| m.setup_code_failed);
+.detail(|m| m.setup_code_failed)
+.field(Field::NewCode);
 const CURRENT_WRONG: Problem = Problem::new(
     StatusCode::FORBIDDEN,
     "current-password-wrong",
     "This is not your current password.",
 )
-.detail(|m| m.password_wrong);
+.detail(|m| m.password_wrong)
+.field(Field::CurrentPassword);
 const NO_PASSWORD: Problem =
     Problem::new(StatusCode::NOT_FOUND, "not-found", "You have no password.").refresh();
 const PASSWORD_CONFLICT: Problem = Problem::new(

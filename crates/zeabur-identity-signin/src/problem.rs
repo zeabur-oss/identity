@@ -35,6 +35,8 @@ pub struct Problem {
     pub refresh: bool,
     /// The step the page moves to.
     pub next: Option<Step>,
+    /// Where to correct the problem.
+    pub field: Option<Field>,
 }
 
 impl PartialEq for Problem {
@@ -44,6 +46,20 @@ impl PartialEq for Problem {
 }
 
 impl Eq for Problem {}
+
+/// The field to correct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Field {
+    /// The password that confirms the change.
+    CurrentPassword,
+    /// The password being chosen.
+    NewPassword,
+    /// A current authenticator or recovery code.
+    Code,
+    /// A code from the authenticator being added.
+    NewCode,
+}
 
 /// The step a page moves to after a problem, in place of showing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -77,6 +93,9 @@ pub(crate) struct ProblemBody {
     /// The step the page moves to, in place of showing `detail`.
     #[serde(skip_serializing_if = "Option::is_none")]
     next: Option<Step>,
+    /// The field to correct, when the problem concerns just one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field: Option<Field>,
     #[serde(flatten)]
     extensions: Extensions,
 }
@@ -115,6 +134,7 @@ impl Problem {
             detail: |m| m.generic_error,
             refresh: false,
             next: None,
+            field: None,
         }
     }
 
@@ -138,6 +158,15 @@ impl Problem {
     pub const fn next(self, step: Step) -> Self {
         Self {
             next: Some(step),
+            ..self
+        }
+    }
+
+    /// Tells the page which field to focus.
+    #[must_use]
+    pub const fn field(self, field: Field) -> Self {
+        Self {
+            field: Some(field),
             ..self
         }
     }
@@ -176,6 +205,7 @@ impl Problem {
             detail,
             refresh: self.refresh,
             next: self.next,
+            field: self.field,
             extensions,
         };
         let mut response = (self.status, axum::Json(body)).into_response();
