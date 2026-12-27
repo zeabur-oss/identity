@@ -4,6 +4,9 @@ import {
   cancelled,
   creationOptions,
   explain,
+  fieldError,
+  clearFieldError,
+  write,
   messages,
   next,
   call,
@@ -31,12 +34,13 @@ for (const link of document.querySelectorAll<HTMLAnchorElement>("a[data-lang-lin
 }
 
 // The link can no longer be used, so getting a new one is the only way on.
-function invalid(message: string): void {
-  say("error", message)
+function invalid(message: string, focus = true): void {
+  hideChoices()
+  write(document.getElementById("link-reason"), message)
   document.getElementById("new-link")?.removeAttribute("hidden")
-  if (form) form.hidden = true
-  passwordForm?.setAttribute("hidden", "")
-  alternatives?.setAttribute("hidden", "")
+  const header = document.getElementById("invalid-header")
+  header?.removeAttribute("hidden")
+  if (focus) header?.focus()
 }
 
 /** A request the server refused. */
@@ -51,7 +55,7 @@ class Refused extends Error {
 /** Shows the server's message for a refused request, or the new-link step it names. */
 function refused(reply: Reply): void {
   if (next(reply) === "new-link") invalid(explain(reply, text))
-  else say("error", explain(reply, text))
+  else if (!fieldError(reply.body)) say("error", explain(reply, text))
 }
 
 /** Set while a passkey is registered or a password is set: the link works only once. */
@@ -95,7 +99,7 @@ async function enrol(token: string): Promise<void> {
 function typedPassword(): string | null {
   const input = document.querySelector<HTMLInputElement>("#new-password")
   if (longEnough(input)) return input.value
-  say("error", weakText("msgTooShort"))
+  fieldError({ field: "new-password", detail: weakText("msgTooShort") })
   return null
 }
 
@@ -118,10 +122,10 @@ function setPassword(event: SubmitEvent): void {
   event.preventDefault()
   if (!token || registering) return
   say("status", "")
+  say("error", "")
   const password = typedPassword()
   if (password === null) return
   registering = true
-  say("error", "")
   call("passwordSetup", { token, password, totp: totpAnswer(sealed) })
     .then(answered)
     .catch(() => say("error", text("msgError")))
@@ -141,17 +145,22 @@ function succeeded(reply: Reply): void {
   done(true)
 }
 
+function hideChoices(): void {
+  say("error", "")
+  if (form) form.hidden = true
+  passwordForm?.setAttribute("hidden", "")
+  alternatives?.setAttribute("hidden", "")
+  for (const id of ["setup-header", "unsupported"])
+    document.getElementById(id)?.setAttribute("hidden", "")
+}
+
 // Done: forget the token in the address bar and history, show the result. The backup advice is
 // about passkeys only.
 function done(password: boolean): void {
   say("status", "")
   window.history.replaceState(null, "", window.location.pathname + window.location.search)
-  if (form) form.hidden = true
-  passwordForm?.setAttribute("hidden", "")
-  alternatives?.setAttribute("hidden", "")
+  hideChoices()
   if (password) document.querySelector('[data-slot="backup"]')?.setAttribute("hidden", "")
-  for (const id of ["setup-header", "unsupported"])
-    document.getElementById(id)?.setAttribute("hidden", "")
   document.getElementById("done")?.removeAttribute("hidden")
   const header = document.getElementById("done-header")
   header?.removeAttribute("hidden")
@@ -160,6 +169,7 @@ function done(password: boolean): void {
 
 /** Shows the password form alone, or the other ways back, with the passkey only if supported. */
 function choosePassword(chosen: boolean): void {
+  clearFieldError()
   say("error", "")
   passwordForm?.toggleAttribute("hidden", !chosen)
   alternatives?.toggleAttribute("hidden", chosen)
@@ -167,18 +177,9 @@ function choosePassword(chosen: boolean): void {
 }
 
 if (form) {
-  // Linking an upstream account works without passkey support.
-  if (token)
-    upstreamButtons(() => ({ token }), text, {
-      "new-link": (reply) => invalid(explain(reply, text)),
-    })
-  else document.getElementById("upstream")?.setAttribute("hidden", "")
-  if (!token) {
-    say("error", text("msgMissing"))
-    document.getElementById("new-link")?.removeAttribute("hidden")
-    form.hidden = true
-    alternatives?.setAttribute("hidden", "")
-  } else {
+  if (!token) invalid(text("msgMissing"), false)
+  else {
+    upstreamButtons(() => ({ token }), text, { "new-link": refused })
     passwordForm?.addEventListener("submit", setPassword)
     let asked: Promise<boolean> | null = null
     document.getElementById("use-password")?.addEventListener("click", () => {

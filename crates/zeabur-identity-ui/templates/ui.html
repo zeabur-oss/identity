@@ -24,17 +24,21 @@ text-base leading-6 text-pretty break-words text-secondary
 </div>
 {%- endmacro -%}
 
+{%- macro error_text() -%}
+type-body text-pretty text-fail-strong
+{%- endmacro -%}
+
 {#- Where a page reports progress and failure. Present and empty from first paint, so screen
     readers announce what the script writes. -#}
 {%- macro status() -%}
-<div id="status" role="status" aria-live="polite" class="empty:sr-only type-body text-secondary"></div>
-<div id="error" role="alert" class="empty:sr-only type-body text-pretty text-fail-strong"></div>
+<div id="status" data-status role="status" aria-live="polite" class="empty:sr-only type-body text-secondary"></div>
+<div id="error" data-error role="alert" class="empty:sr-only {{ error_text() }}"></div>
 {%- endmacro -%}
 
 {#- The same for one row or section of the account page. -#}
 {%- macro row_status() -%}
 <p data-status role="status" aria-live="polite" class="empty:sr-only type-body text-secondary"></p>
-<p data-error role="alert" class="empty:sr-only type-body text-pretty text-fail-strong"></p>
+<p data-error role="alert" class="empty:sr-only {{ error_text() }}"></p>
 {%- endmacro -%}
 
 {#- The gray header of the design system's Container; the call body is its action. The section
@@ -64,24 +68,19 @@ rounded-t-lg border-t border-main bg-card
 {%- endmacro -%}
 
 {#- The call body is the control; give it id=`id` and field_describedby(id, …). -#}
-{%- macro field(id, label, description = "", error = "") -%}
-<div role="group" data-slot="field"{% if !error.is_empty() %} data-invalid="true"{% endif %} class="{{ ds::field() }}">
-  <label data-slot="field-label" for="{{ id }}" class="{{ ds::field_label() }}">{{ label }}</label>
+{%- macro field(id, label, description = "", hide_label = false) -%}
+<div role="group" data-slot="field" class="{{ ds::field() }}">
+  <label data-slot="field-label" for="{{ id }}" class="{{ ds::field_label() }}{% if hide_label %} sr-only{% endif %}">{{ label }}</label>
   {{ caller() }}
   {%- if !description.is_empty() %}
   <p id="{{ id }}-desc" data-slot="field-description" class="{{ ds::field_description() }}">{{ description }}</p>
   {%- endif %}
-  {%- if !error.is_empty() %}
-  <p id="{{ id }}-err" data-slot="field-error" class="{{ ds::field_error() }}">{{ error }}</p>
-  {%- endif %}
+  <p id="{{ id }}-err" data-slot="field-error" hidden class="{{ error_text() }}"></p>
 </div>
 {%- endmacro -%}
 
-{%- macro field_describedby(id, description = "", error = "") -%}
-{%- if !description.is_empty() || !error.is_empty() %} aria-describedby="
-  {%- if !description.is_empty() %}{{ id }}-desc{% endif %}
-  {%- if !error.is_empty() %} {{ id }}-err{% endif %}"
-{%- endif %}{% if !error.is_empty() %} aria-invalid="true"{% endif -%}
+{%- macro field_describedby(id, description = "") -%}
+ aria-describedby="{% if !description.is_empty() %}{{ id }}-desc {% endif %}{{ id }}-err"
 {%- endmacro -%}
 
 {%- macro field_separator(text) -%}
@@ -109,19 +108,21 @@ rounded-t-lg border-t border-main bg-card
 </code></pre>
 {%- endmacro -%}
 
-{#- A modal dialog in a list row, marked data-<name> and opened by the row's button with
-    data-opens="<name>". The call body goes under the title; the confirm button closes the dialog
-    with the value "confirm". -#}
+{%- macro dialog_class() -%}
+{{ ds::dialog() }} top-[var(--view-top,0px)] bottom-[calc(100%-var(--view-top,0px)-var(--view-height,100%))] max-h-[calc(var(--view-height,100dvh)-2rem)] flex-col open:flex
+{%- endmacro -%}
+
 {%- macro dialog(name, id, title, confirm, cancel, variant = "default", icon_name = "", form_id = "") -%}
-<dialog data-slot="dialog-content" data-{{ name }} aria-labelledby="{{ id }}" class="{{ ds::dialog() }}">
-  <form method="dialog"{% if !form_id.is_empty() %} id="{{ form_id }}"{% endif %}>
+<dialog data-slot="dialog-content" data-{{ name }} aria-labelledby="{{ id }}" class="{{ dialog_class() }}">
+  <form method="dialog" class="flex min-h-0 flex-1 flex-col" novalidate{% if !form_id.is_empty() %} id="{{ form_id }}"{% endif %}>
     <div data-slot="dialog-header" class="{{ ds::dialog_header() }}">
       <h2 id="{{ id }}" data-slot="dialog-title" class="{{ ds::dialog_title() }}">{{ title }}</h2>
     </div>
     <div data-slot="dialog-body" class="{{ ds::dialog_body() }}">{{ caller() }}</div>
+    <div class="shrink-0 px-6 has-[>:not(:empty)]:pb-4">{{ row_status() }}</div>
     <div data-slot="dialog-footer" class="{{ ds::dialog_footer() }}">
       <button type="button" data-close class="{{ ds::button("secondary", "sm") }}">{{ cancel }}</button>
-      <button value="confirm" class="{{ ds::button(variant, "sm") }}">
+      <button type="submit" class="{{ ds::button(variant, "sm") }}">
         {%- if !icon_name.is_empty() %}{{ icons::icon(icon_name) }}{% endif %}{{ confirm -}}
       </button>
     </div>
@@ -129,14 +130,20 @@ rounded-t-lg border-t border-main bg-card
 </dialog>
 {%- endmacro -%}
 
+{%- macro unsupported(m, body) -%}
+<div id="unsupported" hidden>
+  {% call alert(m.passkey_unavailable_title, "default", "Key", live = "") %}{{ body }}{% endcall %}
+</div>
+{%- endmacro -%}
+
 {#- "Can’t sign in?" and the dialog it opens, for ui/src/help.ts. -#}
 {%- macro help_link(m) -%}
-<button type="button" id="help-open" aria-haspopup="dialog" class="{{ ds::button("link", "default") }} min-h-6 self-center">{{ m.help_title }}</button>
+<button type="button" id="help-open" aria-haspopup="dialog" class="{{ ds::button("link", "default") }} min-h-6 self-center noscript:hidden">{{ m.help_title }}</button>
 {%- endmacro -%}
 
 {%- macro help_dialog(m, reset_command) -%}
-<dialog data-slot="dialog-content" id="help" closedby="any" aria-labelledby="help-title" class="{{ ds::dialog() }}">
-  <form method="dialog">
+<dialog data-slot="dialog-content" id="help" closedby="any" aria-labelledby="help-title" class="{{ dialog_class() }}">
+  <form method="dialog" class="flex min-h-0 flex-1 flex-col">
     <div data-slot="dialog-header" class="{{ ds::dialog_header() }}">
       <h2 id="help-title" data-slot="dialog-title" class="{{ ds::dialog_title() }}">{{ m.help_title }}</h2>
       <button aria-label="{{ m.close }}" class="{{ ds::button("ghost", "icon-sm") }} -mt-1 -mr-2">{{ icons::icon("X") }}</button>

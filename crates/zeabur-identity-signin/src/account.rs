@@ -698,6 +698,7 @@ async fn page<B: Backend>(
                     providers_held_back: providers.len() < unlinked.len(),
                     password: password.map(|p| PasswordView {
                         authenticator: p.totp.is_some(),
+                        ends_session: account.proved_with(&p.name),
                     }),
                     password_addable: password.is_none() && password_allowed(&account, settings),
                     passkey_confirms: !passkeys.is_empty() || is_fresh(&account.session, now),

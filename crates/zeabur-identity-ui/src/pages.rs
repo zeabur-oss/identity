@@ -379,6 +379,20 @@ pub struct LinkedRow<'a> {
 pub struct PasswordView {
     /// Whether an authenticator app is asked for after the password.
     pub authenticator: bool,
+    /// Removing the password signs this session out too.
+    pub ends_session: bool,
+}
+
+impl PasswordView {
+    const fn removal(self, m: &Messages, has_passkey: bool) -> &'static str {
+        if !self.ends_session {
+            m.password_remove_body
+        } else if has_passkey {
+            m.password_remove_passkey
+        } else {
+            m.password_remove_reset
+        }
+    }
 }
 
 /// A session or app grant on the account page.
@@ -522,6 +536,8 @@ struct AccountItems<'a> {
     unlinked: &'a [ProviderButton<'a>],
     providers_held_back: bool,
     password: Option<PasswordView>,
+    /// Why the user cannot remove the password.
+    password_required: Option<&'static str>,
     password_addable: bool,
     passkey_confirms: bool,
     /// For a user with one way to sign in, of the passkeys, the password and the linked accounts.
@@ -631,6 +647,11 @@ pub fn account_page(lang: Lang, view: Option<AccountView<'_>>) -> Response {
         unlinked: view.providers,
         providers_held_back: view.providers_held_back,
         password: view.password,
+        password_required: view
+            .working_methods
+            .iter()
+            .all(|method| *method == WorkingMethod::Password)
+            .then_some(m.password_only_way),
         password_addable: view.password_addable,
         passkey_confirms: view.passkey_confirms,
         second_way: second_way(&view, m),
@@ -726,6 +747,7 @@ mod tests {
                         providers_held_back: false,
                         password: Some(PasswordView {
                             authenticator: true,
+                            ends_session: false,
                         }),
                         password_addable: false,
                         passkey_confirms: true,
@@ -744,6 +766,8 @@ mod tests {
                     );
                 }
                 assert_eq!(body.contains(m.only_way_title), expected.is_some());
+                let other_way = working_methods.iter().any(|way| *way != Password);
+                assert_eq!(body.contains(m.password_only_way), !other_way);
             }
         }
     }

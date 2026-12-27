@@ -33,13 +33,14 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
 {#- What confirms a change to the authenticator: the current password and a code, or else a passkey. -#}
 {%- macro confirm_fields(m, prefix, username, passkey) -%}
 <p data-slot="dialog-description" class="{{ ds::dialog_description() }} text-pretty">{{ m.authenticator_confirm }}
-  {%- if passkey %} {{ m.authenticator_confirm_passkey }}{% endif %}</p>
+  {%- if passkey %}{{ m.sentence_gap }}{{ m.authenticator_confirm_passkey }}{% endif %}</p>
 <input type="text" name="username" autocomplete="username" value="{{ username }}" hidden>
 {% call ui::field(prefix ~ "-current", m.password_current) %}
-<input id="{{ prefix }}-current" name="current" type="password" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}"{% if !passkey %} required{% endif %} class="{{ ds::input() }}" autocomplete="current-password">
+<input id="{{ prefix }}-current" name="current" data-field="current-password" type="password" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}"{% if !passkey %} required{% endif %} class="{{ ds::input() }}" autocomplete="current-password"
+       {{- ui::field_describedby(prefix ~ "-current") }}>
 {% endcall %}
 {% call ui::field(prefix ~ "-code", m.login_code, m.login_code_hint) %}
-<input id="{{ prefix }}-code" name="code" type="text" maxlength="32"{% if !passkey %} required{% endif %} class="{{ ds::input() }}"
+<input id="{{ prefix }}-code" name="code" data-field="code" type="text" maxlength="32"{% if !passkey %} required{% endif %} class="{{ ds::input() }}"
        autocomplete="one-time-code" autocapitalize="none" spellcheck="false"
        {{- ui::field_describedby(prefix ~ "-code", m.login_code_hint) }}>
 {% endcall %}
@@ -47,13 +48,13 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
 {%- block title %}{{ m.account_title }}{% endblock -%}
 {%- block head %}<script type="module" src="{{ crate::assets::url("account.js") }}"></script>{% endblock -%}
 {%- block body %}
-<div id="account" {% include "account-messages.html" %}>
+<div id="account" data-notice-password-removed="{{ m.password_removed }}" {% include "account-messages.html" %}>
 <header class="border-b border-v2-border bg-card">
   <div class="mx-auto flex max-w-288 items-center justify-between gap-2 px-4 py-3 md:px-8">
     {{ ui::brand() }}
     <div class="flex items-center gap-1 md:gap-2">
       {{ languages::menu(m, lang, langs) }}
-      <button type="button" id="sign-out" class="{{ ds::button("secondary", "sm") }}">{{ m.sign_out }}</button>
+      <button type="button" id="sign-out" class="noscript:hidden {{ ds::button("secondary", "sm") }}">{{ m.sign_out }}</button>
     </div>
   </div>
 </header>
@@ -69,9 +70,10 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
       {%- endif %}</p>
   </div>
   {{ ui::status() }}
+  {{ ui::unsupported(m, m.passkey_unavailable_account) }}
   <noscript>{% call ui::alert(m.noscript_title, "default", "Key", live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
   {% call totp::recovery(m, "rounded-xl border border-v2-border bg-card px-5 py-4") %}
-  <button type="button" id="recovery-saved" class="{{ ds::button("default", "default") }} mt-1 self-start">{{ m.recovery_saved }}</button>
+  <button type="button" id="recovery-saved" class="noscript:hidden {{ ds::button("default", "default") }} mt-1 self-start">{{ m.recovery_saved }}</button>
   {% endcall %}
 
   {%- if let Some(way) = view.second_way %}
@@ -81,7 +83,7 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
       <p class="type-body text-pretty break-words text-secondary">{{ way.body }}</p>
     </div>
     {%- if view.passkey_confirms %}
-    <button type="button" data-opens="add" class="{{ ds::button("default", "default") }}">{{ m.add_passkey }}</button>
+    <button type="button" data-opens="add" data-needs-passkey class="noscript:hidden {{ ds::button("default", "default") }}">{{ m.add_passkey }}</button>
     {%- endif %}
   </section>
   {%- endif %}
@@ -89,7 +91,7 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
   <section id="passkeys" aria-labelledby="passkeys-title" class="{{ ui::group() }}">
     {% call ui::group_header("passkeys-title", m.passkeys_title) %}
     {%- if view.passkey_confirms %}
-    <button type="button" id="add" data-opens="add" class="{{ ds::button("ghost", "xs") }} -mr-2.5">{{ icons::icon("Plus") }}{{ m.add }}</button>
+    <button type="button" id="add" data-opens="add" data-needs-passkey class="noscript:hidden {{ ds::button("ghost", "xs") }} -mr-2.5">{{ icons::icon("Plus") }}{{ m.add }}</button>
     {%- endif %}
     {% endcall %}
     <div class="{{ ui::group_content() }}">
@@ -118,12 +120,13 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
             {% call cell(m.passkey_added, p.added.is_some()) %}{% if let Some(added) = p.added %}{{ added.time()|safe }}{% endif %}{% endcall %}
             {% call cell(m.passkey_last_used, p.last_used.is_some()) %}{% if let Some(used) = p.last_used %}{{ used.time()|safe }}{% endif %}{% endcall %}
             <div class="flex gap-2 pt-1.5 lg:justify-end lg:pt-0">
-              <button type="button" data-opens="rename" class="{{ ds::button("secondary", "xs") }}">{{ m.rename }}</button>
+              <button type="button" data-opens="rename" class="noscript:hidden {{ ds::button("secondary", "xs") }}">{{ m.rename }}</button>
               {%- if view.passkeys.len() > 1 %}
-              <button type="button" data-opens="confirm" class="{{ ds::button("secondary-destructive", "xs") }}">{{ m.remove }}</button>
+              <button type="button" data-opens="confirm" data-needs-passkey class="noscript:hidden {{ ds::button("secondary-destructive", "xs") }}">{{ m.remove }}</button>
               {%- endif %}
             </div>
           </div>
+          {{ ui::row_status() }}
           {% call ui::dialog("rename", "rename-title-" ~ p.name, m.rename, m.save, m.cancel) %}
           <label class="sr-only" for="label-{{ p.name }}">{{ m.setup_label }}</label>
           <input id="label-{{ p.name }}" name="label" type="text" maxlength="{{ zeabur_identity_api::credential::MAX_LABEL }}" required autofocus autocomplete="off" value="{{ p.label.unwrap_or_default() }}" class="{{ ds::input() }}">
@@ -133,7 +136,6 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
           <p data-slot="dialog-description" class="{{ ds::dialog_description() }} text-pretty">{{ m.remove_body }}</p>
           {%- endcall %}
           {%- endif %}
-          {{ ui::row_status() }}
         </li>
         {%- endfor %}
       </ul>
@@ -160,27 +162,29 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
         <ul class="flex flex-col divide-y divide-main">
           {%- if let Some(password) = view.password %}
           <li class="px-4 py-3">
-            {% call row("Password", m.password_title, m.password_on) %}
-            <button type="button" data-opens="change" class="{{ ds::button("secondary", "xs") }}">{{ m.change }}</button>
-            <button type="button" data-opens="confirm" class="{{ ds::button("secondary-destructive", "xs") }}">{{ m.remove }}</button>
+            {% call row("Password", m.password_title, view.password_required.unwrap_or(m.password_on)) %}
+            <button type="button" data-opens="change" class="noscript:hidden {{ ds::button("secondary", "xs") }}">{{ m.change }}</button>
+            {%- if view.password_required.is_none() %}
+            <button type="button" data-opens="confirm" class="noscript:hidden {{ ds::button("secondary-destructive", "xs") }}">{{ m.remove }}</button>
+            {%- endif %}
             {% endcall %}
           </li>
           {%- if password.authenticator %}
           <li class="px-4 py-3">
             {% call row("DeviceMobileCamera", m.authenticator_title, m.authenticator_hint) %}
-            <button type="button" data-opens="authenticator" class="{{ ds::button("secondary", "xs") }}">{{ m.authenticator_replace }}</button>
+            <button type="button" data-opens="authenticator" class="noscript:hidden {{ ds::button("secondary", "xs") }}">{{ m.authenticator_replace }}</button>
             {% endcall %}
           </li>
           <li class="px-4 py-3">
             {% call row("ListNumbers", m.recovery_codes_title, m.recovery_codes_hint) %}
-            <button type="button" data-opens="recovery" class="{{ ds::button("secondary", "xs") }}">{{ m.recovery_regenerate }}</button>
+            <button type="button" data-opens="recovery" class="noscript:hidden {{ ds::button("secondary", "xs") }}">{{ m.recovery_regenerate }}</button>
             {% endcall %}
           </li>
           {%- endif %}
           {%- else %}
           <li class="px-4 py-3">
             {% call row("Password", m.password_title, m.password_off) %}
-            <button type="button" data-opens="add-password" class="{{ ds::button("secondary", "xs") }}">{{ m.add }}</button>
+            <button type="button" data-opens="add-password" data-needs-passkey class="noscript:hidden {{ ds::button("secondary", "xs") }}">{{ m.add }}</button>
             {% endcall %}
           </li>
           {%- endif %}
@@ -206,31 +210,38 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
       {% call ui::dialog("change", "password-change-title", m.password_change, m.save, m.cancel, form_id = "password-change") %}
       <div class="flex flex-col gap-4">
       <p data-slot="dialog-description" class="{{ ds::dialog_description() }} text-pretty">{{ m.password_note }}
-        {%- if password.authenticator %} {{ m.password_authenticator_note }}{% endif %}</p>
+        {%- if password.authenticator %}{{ m.sentence_gap }}{{ m.password_authenticator_note }}{% endif %}</p>
       <input type="text" name="username" autocomplete="username" value="{{ view.username }}" hidden>
       {% call ui::field("current-password", m.password_current) %}
-      <input id="current-password" name="current" type="password" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}" required autofocus class="{{ ds::input() }}" autocomplete="current-password">
+      <input id="current-password" name="current" data-field="current-password" type="password" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}" required autofocus class="{{ ds::input() }}" autocomplete="current-password"
+             {{- ui::field_describedby("current-password") }}>
       {% endcall %}
       {% call ui::field("new-password", m.password_new, m.password_hint()) %}
-      <input id="new-password" name="new" type="password" minlength="{{ zeabur_identity_core::password::MIN_CHARS }}" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}" required class="{{ ds::input() }}" autocomplete="new-password"
+      <input id="new-password" name="new" data-field="new-password" type="password" minlength="{{ zeabur_identity_core::password::MIN_CHARS }}" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}" required class="{{ ds::input() }}" autocomplete="new-password"
              {{- ui::field_describedby("new-password", m.password_hint()) }}>
       {% endcall %}
       </div>
       {%- endcall %}
+      {%- if view.password_required.is_none() %}
       {% call ui::dialog("confirm", "password-remove-title", m.password_remove_title, m.remove, m.cancel, "destructive") %}
-      <p data-slot="dialog-description" class="{{ ds::dialog_description() }} text-pretty">{{ m.password_remove_body }}
-        {%- if password.authenticator %} {{ m.password_remove_authenticator }}{% endif %}</p>
-      <label class="sr-only" for="remove-current">{{ m.password_current }}</label>
-      <input id="remove-current" name="current" type="password" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}" required autofocus autocomplete="current-password"
-             placeholder="{{ m.password_current }}" class="{{ ds::input() }}">
+      <div class="flex flex-col gap-4">
+      <p data-slot="dialog-description" class="{{ ds::dialog_description() }} text-pretty">{{ password.removal(m, !view.passkeys.is_empty()) }}
+        {%- if password.authenticator %}{{ m.sentence_gap }}{{ m.password_remove_authenticator }}{% endif %}</p>
+      {% call ui::field("remove-current", m.password_current, hide_label = true) %}
+      <input id="remove-current" name="current" data-field="current-password" type="password" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}" required autofocus autocomplete="current-password"
+             placeholder="{{ m.password_current }}" class="{{ ds::input() }}"
+             {{- ui::field_describedby("remove-current") }}>
+      {% endcall %}
+      </div>
       {%- endcall %}
+      {%- endif %}
       {%- else %}
       {% call ui::dialog("add-password", "password-add-title", m.password_add, m.add, m.cancel, form_id = "password-add") %}
       <div class="flex flex-col gap-4">
       <p data-slot="dialog-description" class="{{ ds::dialog_description() }} text-pretty">{{ m.password_add_note }}</p>
       <input type="text" name="username" autocomplete="username" value="{{ view.username }}" hidden>
       {% call ui::field("new-password", m.setup_password, m.password_hint()) %}
-      <input id="new-password" name="new" type="password" minlength="{{ zeabur_identity_core::password::MIN_CHARS }}" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}" required class="{{ ds::input() }}" autocomplete="new-password"
+      <input id="new-password" name="new" data-field="new-password" type="password" minlength="{{ zeabur_identity_core::password::MIN_CHARS }}" maxlength="{{ zeabur_identity_core::password::MAX_BYTES }}" required class="{{ ds::input() }}" autocomplete="new-password"
              {{- ui::field_describedby("new-password", m.password_hint()) }}>
       {% endcall %}
       {#- Filled by the script when the account needs a second factor. -#}
@@ -256,7 +267,7 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
         <li data-linked="{{ l.name }}" class="flex flex-col gap-1 px-4 py-3">
           {% call row(l.provider.icon, l.provider.label, linked) %}
           {%- if view.passkey_confirms %}
-          <button type="button" data-opens="confirm" class="{{ ds::button("secondary-destructive", "xs") }}">{{ m.remove }}</button>
+          <button type="button" data-opens="confirm" data-needs-passkey class="noscript:hidden {{ ds::button("secondary-destructive", "xs") }}">{{ m.remove }}</button>
           {%- endif %}
           {% endcall %}
           {%- if view.passkey_confirms %}
@@ -264,14 +275,13 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
           <p data-slot="dialog-description" class="{{ ds::dialog_description() }} text-pretty">{{ m.unlink_body }}</p>
           {%- endcall %}
           {%- endif %}
-          {{ ui::row_status() }}
         </li>
         {%- endfor %}
         {%- for p in view.unlinked %}
         <li class="px-4 py-3">
           {% call row(p.icon, p.label, m.not_linked) %}
           {%- if view.passkey_confirms %}
-          <button type="button" data-link="{{ p.id }}" aria-label="{{ (m.link_with)(p.label) }}" class="{{ ds::button("secondary", "xs") }}">{{ m.link }}</button>
+          <button type="button" data-link="{{ p.id }}" data-needs-passkey aria-label="{{ (m.link_with)(p.label) }}" class="noscript:hidden {{ ds::button("secondary", "xs") }}">{{ m.link }}</button>
           {%- endif %}
           {% endcall %}
         </li>
@@ -285,7 +295,7 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
   <section aria-labelledby="sessions-title" class="{{ ui::group() }}">
     {% call ui::group_header("sessions-title", m.sessions_title) %}
     {%- if view.has_other_sessions() %}
-    <button type="button" id="sign-out-others" class="{{ ds::button("ghost", "xs") }} -mr-2.5">{{ m.sign_out_others }}</button>
+    <button type="button" id="sign-out-others" class="noscript:hidden {{ ds::button("ghost", "xs") }} -mr-2.5">{{ m.sign_out_others }}</button>
     {%- endif %}
     {% endcall %}
     <div class="{{ ui::group_content() }}">
@@ -305,7 +315,7 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
           {% call cell(m.session_time, true) %}{{ s.signed_in.time()|safe }}{% endcall %}
           <div class="absolute top-3 right-4 flex lg:static lg:min-h-7 lg:justify-end">
             {%- if !s.current %}
-            <button type="button" data-action="revoke" class="{{ ds::button("secondary", "xs") }}">{{ m.sign_out }}</button>
+            <button type="button" data-action="revoke" class="noscript:hidden {{ ds::button("secondary", "xs") }}">{{ m.sign_out }}</button>
             {%- endif %}
           </div>
         </li>
