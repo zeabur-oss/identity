@@ -945,7 +945,7 @@ async fn check_access(directory: &KubeDirectory, name: &str, allowed: bool) {
         } else {
             assert!(
                 matches!(result, Err(Failure::Refused("user_disabled"))),
-                "{name}: {result:?}"
+                "{name}"
             );
         }
     }
