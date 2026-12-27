@@ -27,7 +27,7 @@ metadata:
 rules:
   - apiGroups: [identity.zeabur.com]
     resources: [users]
-    verbs: [get, create]
+    verbs: [get, list, create]
   - apiGroups: [identity.zeabur.com]
     resources: [credentials]
     verbs: [list]

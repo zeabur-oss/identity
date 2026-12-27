@@ -1,4 +1,5 @@
-//! `helm upgrade` and `helm rollback` between a released chart and this checkout's.
+//! `helm upgrade` and `helm rollback` between a released chart and this checkout's, and a first
+//! installation of this checkout's.
 //!
 //! Needs `KUBECONFIG` of a disposable cluster, `helm`, `kubectl`, and `ZEABUR_IDENTITY_E2E_IMAGE`,
 //! the image name inside the cluster. It deletes Zeabur Identity's definitions, so it runs alone:
@@ -23,6 +24,7 @@ mod tests {
         "0.3.17",
     ];
     const RELEASE: &str = "chart-test";
+    const NAMESPACE: &str = "zeabur-identity";
 
     fn run(program: &str, args: &[&str]) {
         let output = Command::new(program).args(args).output().unwrap();
@@ -93,5 +95,23 @@ mod tests {
         helm(&["rollback", RELEASE, "1"]);
         assert_eq!(stored(&api).await, current);
         helm(&["uninstall", RELEASE]);
+
+        // Helm waits for the Job that makes the administrator and the setup link.
+        let values = "issuer=https://identity.chart.invalid,ingress.enabled=false";
+        helm(&["install", RELEASE, CHART, "--set", values, "--set", &image]);
+        let made = ["zbuser/admin", "secret/zeabur-identity-setup"];
+        run("kubectl", &["-n", NAMESPACE, "get", made[0], made[1]]);
+        helm(&["uninstall", RELEASE]);
+        run(
+            "kubectl",
+            &[
+                "-n",
+                NAMESPACE,
+                "delete",
+                "--ignore-not-found",
+                made[0],
+                made[1],
+            ],
+        );
     }
 }
