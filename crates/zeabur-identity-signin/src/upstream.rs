@@ -368,7 +368,7 @@ async fn finish_account_link<B: Backend>(
         ));
     }
     refuse_admin(&sign_in.oauth.directory, &account.user, provider).await?;
-    match sign_in.credentials.link(&external).await {
+    match sign_in.credentials.link(&external, false).await {
         Ok(CreateCredential::Created) => {}
         Ok(CreateCredential::AlreadyExists) => {
             return Err((
@@ -628,7 +628,22 @@ async fn callback<B: Backend, H: HttpClient>(
             .map_err(|_problem| ("invalid_setup", ErrorReason::SetupLinkInvalid, None))?;
         link_user = Some(stored.user.clone());
         refuse_admin(&oauth.directory, &user, &provider).await?;
-        let user_subject = user.subject.clone();
+        let external = NewExternal {
+            id,
+            user: stored.user.clone(),
+            user_subject: user.subject.clone(),
+        };
+        let link = async |dry_run| {
+            match sign_in.credentials.link(&external, dry_run).await {
+                Ok(CreateCredential::Created) => Ok::<_, Failure>(()),
+                Ok(CreateCredential::AlreadyExists) => Err(("account_already_linked", ErrorReason::AccountAlreadyLinked, None)),
+                Err(error) => {
+                    tracing::error!(reason = "credential_link_failed", %error, "linking the account failed");
+                    Err(("credential_link_failed", ErrorReason::ServerError, None))
+                }
+            }
+        };
+        link(true).await?;
         match sign_in.setup.consume(&stored).await {
             Ok(Consume::Consumed) => {}
             Ok(Consume::AlreadyUsed) => {
@@ -643,41 +658,22 @@ async fn callback<B: Backend, H: HttpClient>(
                 return Err(("setup_consume_failed", ErrorReason::ServerError, None));
             }
         }
-        let external = NewExternal {
-            id,
-            user: stored.user,
-            user_subject,
+        link(false).await?;
+        let audit = Audit {
+            credential: Some(name),
+            requester: Some(&requester),
+            ..Audit::default()
         };
-        match sign_in.credentials.link(&external).await {
-            Ok(CreateCredential::Created) => {
-                let audit = Audit {
-                    credential: Some(name),
-                    requester: Some(&requester),
-                    ..Audit::default()
-                };
-                record(sign_in, &user, redeemed(&token), &audit, now).await;
-                let apps = oauth.directory.apps();
-                let mut response = notice_page(
-                    lang,
-                    m.upstream_linked_title,
-                    m.upstream_linked_body,
-                    &crate::pages::links(&apps),
-                );
-                clear_cookie(&mut response, UPSTREAM_COOKIE, "Lax");
-                Ok(response)
-            }
-            Ok(CreateCredential::AlreadyExists) => {
-                Err(("account_already_linked", ErrorReason::AccountAlreadyLinked, None))
-            }
-            Err(error) => {
-                tracing::error!(
-                    reason = "credential_link_failed",
-                    %error,
-                    "linking the account failed"
-                );
-                Err(("credential_link_failed", ErrorReason::ServerError, None))
-            }
-        }
+        record(sign_in, &user, redeemed(&token), &audit, now).await;
+        let apps = oauth.directory.apps();
+        let mut response = notice_page(
+            lang,
+            m.upstream_linked_title,
+            m.upstream_linked_body,
+            &crate::pages::links(&apps),
+        );
+        clear_cookie(&mut response, UPSTREAM_COOKIE, "Lax");
+        Ok(response)
     }
     .await;
     let user = identity

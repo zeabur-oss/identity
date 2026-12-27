@@ -974,11 +974,14 @@ mod tests {
         h.service
             .sign_in
             .credentials
-            .link(&NewExternal {
-                id: external(kind, subject),
-                user: user.into(),
-                user_subject: format!("uid-{user}"),
-            })
+            .link(
+                &NewExternal {
+                    id: external(kind, subject),
+                    user: user.into(),
+                    user_subject: format!("uid-{user}"),
+                },
+                false,
+            )
             .await
             .unwrap();
     }
@@ -1661,6 +1664,7 @@ mod tests {
             name: "c-passkey".into(),
             // Not one of the user's own, so tests decide what else the user can sign in with.
             user: "nobody".into(),
+            user_subject: "uid-nobody".into(),
             credential_id: "YWJj".into(),
             record: "{}".into(),
             label: None,
@@ -1670,7 +1674,7 @@ mod tests {
         };
         let credentials = &h.service.sign_in.credentials;
         if credentials.credential_version(&passkey.name).is_none() {
-            credentials.create(&passkey).await.unwrap();
+            credentials.create(&passkey, false).await.unwrap();
         }
         h.service
             .sign_in
@@ -2111,6 +2115,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_password_without_a_second_factor_cannot_replace_a_working_admin_link() {
+        let h = harness().await;
+        enforce_mfa_at_google(&h);
+        link(&h, Kind::Google, GOOGLE_SUB, "alice").await;
+        let service = &h.service.sign_in;
+        let alice = service
+            .oauth
+            .directory
+            .user("alice")
+            .await
+            .unwrap()
+            .unwrap();
+        service
+            .credentials
+            .set_password(
+                &alice,
+                "hash",
+                None,
+                zeabur_identity_store::PasswordWrite::Add,
+            )
+            .await
+            .unwrap();
+        make_admin(&h, "alice").await;
+        let session = account_session(&h, "alice", 0).await;
+        let name = external_credential_name(&external(Kind::Google, GOOGLE_SUB));
+        let path = format!("/account/links/{name}");
+        let unlink = || account_call(&h, Method::DELETE, &path, String::new(), &session.cookie);
+        assert_eq!(
+            unlink().await.parse::<Problem>().kind,
+            "urn:zeabur-identity:problem:last-credential"
+        );
+        assert_eq!(
+            linked_to(&h, Kind::Google, GOOGLE_SUB).await.as_deref(),
+            Some("alice")
+        );
+
+        set_level(&h, AdminSignIn::Passkey);
+        assert_eq!(unlink().await.status, StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn unlinking_keeps_a_way_to_sign_in_and_ends_what_the_account_signed_in() {
         let h = harness().await;
         link(&h, Kind::GitHub, &GITHUB_ID.to_string(), "alice").await;
@@ -2156,11 +2201,14 @@ mod tests {
         h.service
             .sign_in
             .credentials
-            .link(&NewExternal {
-                id: external(Kind::Google, "second"),
-                user: "alice".into(),
-                user_subject: "uid-alice".into(),
-            })
+            .link(
+                &NewExternal {
+                    id: external(Kind::Google, "second"),
+                    user: "alice".into(),
+                    user_subject: "uid-alice".into(),
+                },
+                false,
+            )
             .await
             .unwrap();
         let signed_in = sign_in(&h, "github", "code-1").await;
@@ -2235,14 +2283,17 @@ mod tests {
         h.service
             .sign_in
             .credentials
-            .link(&NewExternal {
-                id: ExternalId {
-                    issuer: Issuer::new(IDP).unwrap(),
-                    subject: Subject::new(GOOGLE_SUB).unwrap(),
+            .link(
+                &NewExternal {
+                    id: ExternalId {
+                        issuer: Issuer::new(IDP).unwrap(),
+                        subject: Subject::new(GOOGLE_SUB).unwrap(),
+                    },
+                    user: "alice".into(),
+                    user_subject: "uid-alice".into(),
                 },
-                user: "alice".into(),
-                user_subject: "uid-alice".into(),
-            })
+                false,
+            )
             .await
             .unwrap();
         let reply = sign_in(&h, "google", "code-1").await;

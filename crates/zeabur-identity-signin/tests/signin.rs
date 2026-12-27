@@ -1190,6 +1190,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_already_registered_passkey_leaves_the_setup_link_usable() {
+        use zeabur_identity_store::{NewPasskey, passkey_credential_name};
+
+        let h = harness().await;
+        let (credential, ceremony) = start_enrolment(&h, &mut device(), SETUP_TOKEN).await;
+        let taken = NewPasskey {
+            name: passkey_credential_name(&credential.raw_id),
+            user: "dana".into(),
+            user_subject: DANA_UID.into(),
+            credential_id: credential.id.clone(),
+            record: "{}".into(),
+            label: None,
+            aaguid: None,
+            backup_eligible: true,
+            created_at: h.clock.now(),
+        };
+        h.service.credentials.create(&taken, false).await.unwrap();
+        let reply = post(
+            &h.app,
+            "/setup",
+            &Enrol {
+                token: SETUP_TOKEN,
+                credential: &credential,
+                label: None,
+            },
+            &[(CEREMONY_COOKIE, &ceremony)],
+        )
+        .await;
+        assert_eq!(reply.kind(), "urn:zeabur-identity:problem:passkey-exists");
+        enrol(&h, &mut device()).await;
+    }
+
+    #[tokio::test]
     async fn setup_token_is_single_use() {
         let h = harness().await;
         enrol(&h, &mut device()).await;
@@ -1235,6 +1268,7 @@ mod tests {
             }
         }
         assert_eq!(created, 1);
+        assert_eq!(account::passkeys(&h, "admin").await.len(), 1);
     }
 
     #[tokio::test]
@@ -2296,6 +2330,50 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn only_the_synced_passkey_can_go_when_an_admin_needs_a_device_bound_one() {
+            let (h, _device, session) = signed_in().await;
+            let [synced] = <[String; 1]>::try_from(passkeys(&h, "admin").await).unwrap();
+            let admin = user(&h, "admin").await;
+            h.service.setup.put(
+                &admin,
+                &token_hash(SETUP_TOKEN.as_bytes()),
+                UnixTime::from_secs(START + 3600),
+            );
+            let (key, ceremony) = start_enrolment(&h, &mut device(), SETUP_TOKEN).await;
+            let bound = zeabur_identity_store::passkey_credential_name(&key.raw_id);
+            let reply = post(
+                &h.app,
+                "/setup",
+                &Enrol {
+                    token: SETUP_TOKEN,
+                    credential: &as_device_bound(key),
+                    label: None,
+                },
+                &[(CEREMONY_COOKIE, &ceremony)],
+            )
+            .await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+
+            // The test authenticator always signs assertions with the sync flags set.
+            let grants = &h.service.oauth.grants;
+            let mut grant = grants.list(&admin).await.unwrap().pop().unwrap();
+            grants.revoke(&grant.spec.name).await.unwrap();
+            grant.spec.device_bound = true;
+            grant.spec.credential = Some(bound.clone());
+            grant.spec.credential_version = h.service.credentials.credential_version(&bound);
+            grants
+                .create(&grant.spec, grant.idle_expires_at)
+                .await
+                .unwrap();
+            require_device_bound_passkeys(&h);
+
+            let refused = remove(&h, &session, &bound).await;
+            assert_eq!(refused.kind(), "urn:zeabur-identity:problem:last-passkey");
+            assert_eq!(remove(&h, &session, &synced).await.status, StatusCode::OK);
+            assert_eq!(passkeys(&h, "admin").await, [bound]);
+        }
+
+        #[tokio::test]
         async fn the_last_passkey_cannot_be_removed() {
             let (h, _first, session) = signed_in().await;
             let [only] = <[String; 1]>::try_from(passkeys(&h, "admin").await).unwrap();
@@ -2327,7 +2405,11 @@ mod tests {
             let [a, b] = <[String; 2]>::try_from(passkeys(&h, "admin").await).unwrap();
             let admin = user(&h, "admin").await;
             let store = &h.service.credentials;
-            let (first, second) = tokio::join!(store.remove(&admin, &a), store.remove(&admin, &b));
+            let working = [a.as_str(), b.as_str()];
+            let (first, second) = tokio::join!(
+                store.remove(&admin, &a, &working),
+                store.remove(&admin, &b, &working)
+            );
             let mut outcomes = [first.unwrap(), second.unwrap()];
             outcomes.sort_by_key(|o| matches!(o, Removal::LastPasskey));
             assert!(
@@ -3469,6 +3551,30 @@ mod tests {
             assert!(!grant.spec.user_verified);
             assert!(!grant.spec.device_bound);
             assert!(grant.spec.credential.is_some());
+        }
+
+        #[tokio::test]
+        async fn a_missing_provider_cannot_replace_a_password() {
+            use zeabur_identity_api::upstream::{ExternalId, Issuer, Subject};
+            use zeabur_identity_store::NewExternal;
+
+            let h = harness().await;
+            let device = dana_with_password(&h).await;
+            let reply = account_sign_in(&h, "dana", GOOD, None, Some(&device)).await;
+            let session = Session {
+                cookie: reply.cookie(SESSION_COOKIE).unwrap(),
+            };
+            let link = NewExternal {
+                id: ExternalId {
+                    issuer: Issuer::new("https://gone.example.com").unwrap(),
+                    subject: Subject::new("dana").unwrap(),
+                },
+                user: "dana".into(),
+                user_subject: DANA_UID.into(),
+            };
+            h.service.credentials.link(&link, false).await.unwrap();
+            let reply = remove(&h, &session, &device, GOOD).await;
+            assert_eq!(reply.kind(), "urn:zeabur-identity:problem:last-credential");
         }
 
         #[tokio::test]

@@ -15,6 +15,7 @@ mod tests {
     use k8s_openapi::ByteString;
     use k8s_openapi::api::core::v1::Secret;
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::ListMeta;
+    use kube::Resource;
     use kube::api::{Api, ObjectMeta};
     use kube::core::{ObjectList, Status, TypeMeta};
     use serde::{Deserialize, Serialize};
@@ -23,13 +24,14 @@ mod tests {
     use zeabur_identity_api::client::{ClientType, GrantType};
     use zeabur_identity_api::credential::{Credential, CredentialKind, CredentialSpec, Passkey};
     use zeabur_identity_api::grant::{Grant, GrantSpec};
+    use zeabur_identity_api::invitation::{Invitation, InvitationSpec};
     use zeabur_identity_api::user::{AccountType as UserAccountType, User as UserObject, UserSpec};
     use zeabur_identity_core::account::AccountType;
     use zeabur_identity_core::clock::{Clock as _, SystemClock};
     use zeabur_identity_core::config::BaseUrl;
     use zeabur_identity_core::crypto::Sealer;
     use zeabur_identity_k8s::grants::KubeGrantStore;
-    use zeabur_identity_k8s::setup::issue_setup_link;
+    use zeabur_identity_k8s::setup::{KubeSetupStore, issue_setup_link};
     use zeabur_identity_keys::Algorithm;
     use zeabur_identity_keys::manager::KeyManager;
     use zeabur_identity_keys::rotation::RotationPolicy;
@@ -37,13 +39,13 @@ mod tests {
     use zeabur_identity_oauth::endpoints::router;
     use zeabur_identity_oauth::refresh::RefreshToken;
     use zeabur_identity_oauth::{AuthorizationServer, Lifetimes, OneTimeIds};
-    use zeabur_identity_store::{Client, MemoryDirectory, User};
+    use zeabur_identity_store::{Client, Consume, MemoryDirectory, SetupStore as _, User};
 
     struct Backend {
         credentials: bool,
         /// Reading a credential by name fails.
         unreadable: bool,
-        invitations: bool,
+        invitation: Option<Invitation>,
         grant: Option<Grant>,
         /// The collection whose next deletion fails once.
         fail: Option<&'static str>,
@@ -127,7 +129,15 @@ mod tests {
         let query = request.uri().query().unwrap_or_default().to_owned();
         let bytes = request.into_body().collect().await.unwrap().to_bytes();
         let mut state = state.lock().await;
-        match (method, path.rsplit('/').next().unwrap()) {
+        let target = path.rsplit('/').next().unwrap();
+        if method == Method::GET
+            && matches!(target, "credentials" | "invitations" | "grants")
+            && !query.contains("fieldSelector=")
+        {
+            assert!(query.contains("labelSelector=identity.zeabur.com%2Fuser%3Dalice"));
+        }
+        match (method, target) {
+            (Method::DELETE, "zeabur-identity-setup") => ok(&status_body(Status::success())),
             (Method::GET, "alice") => ok(&alice()),
             (Method::GET, "credentials") => ok(&ObjectList {
                 types: TypeMeta {
@@ -141,23 +151,40 @@ mod tests {
                     Vec::new()
                 },
             }),
-            (Method::DELETE, target @ ("invitations" | "old" | "grants")) => {
-                let collection = match target {
-                    "invitations" => "invitations",
-                    "old" => "credentials",
-                    _ => "grants",
+            (Method::GET, "invitations") => ok(&ObjectList {
+                types: TypeMeta::list::<Invitation>(),
+                metadata: ListMeta::default(),
+                items: state.invitation.iter().cloned().collect(),
+            }),
+            (Method::GET, "grants") => ok(&ObjectList {
+                types: TypeMeta::list::<Grant>(),
+                metadata: ListMeta::default(),
+                items: state.grant.iter().cloned().collect(),
+            }),
+            (Method::DELETE, target) => {
+                let (collection, uid) = match target {
+                    "invite" => ("invitations", "uid-invite"),
+                    "old" => ("credentials", "uid-old"),
+                    name if Some(name)
+                        == state
+                            .grant
+                            .as_ref()
+                            .and_then(|g| g.metadata.name.as_deref()) =>
+                    {
+                        ("grants", "uid-grant")
+                    }
+                    _ => panic!("unexpected deletion: {path}"),
                 };
-                assert!(
-                    target == "old"
-                        || query.contains("labelSelector=identity.zeabur.com%2Fuser%3Dalice")
-                );
+                let options: k8s_openapi::apimachinery::pkg::apis::meta::v1::DeleteOptions =
+                    serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(options.preconditions.unwrap().uid.as_deref(), Some(uid));
                 state.deletes.push(collection);
                 if state.fail == Some(collection) {
                     state.fail = None;
                     return status(StatusCode::INTERNAL_SERVER_ERROR, "InternalError");
                 }
                 match collection {
-                    "invitations" => state.invitations = false,
+                    "invitations" => state.invitation = None,
                     "credentials" => state.credentials = false,
                     _ => state.grant = None,
                 }
@@ -172,6 +199,7 @@ mod tests {
             (Method::PUT, "zeabur-identity-setup") => {
                 state.secret_writes += 1;
                 state.secret = serde_json::from_slice(&bytes).unwrap();
+                state.secret.metadata.uid = Some("uid-setup".into());
                 ok(&state.secret)
             }
             // The event is echoed as sent.
@@ -329,11 +357,23 @@ mod tests {
             )])),
             ..Secret::default()
         };
-        let grant = stored_grant(&name, now.as_secs(), &token);
+        let mut grant = stored_grant(&name, now.as_secs(), &token);
+        grant.metadata.uid = Some("uid-grant".into());
+        let mut invitation = Invitation::new(
+            "invite",
+            InvitationSpec {
+                user: "alice".into(),
+                token_hash: "sha256:00".into(),
+                expires_at: 1_800_003_600,
+            },
+        );
+        invitation.metadata.uid = Some("uid-invite".into());
+        invitation.metadata.resource_version = Some("1".into());
+        invitation.metadata.owner_references = Some(vec![alice().owner_ref(&()).unwrap()]);
         let state = Arc::new(Mutex::new(Backend {
             credentials,
             unreadable: false,
-            invitations: true,
+            invitation: Some(invitation),
             fail,
             deletes: Vec::new(),
             secret_writes: 0,
@@ -442,10 +482,79 @@ mod tests {
             order.iter().position(|c| *c == failing).unwrap() + 1
         });
         let left = credentials && fail != Some("grants");
-        assert_eq!(backend.deletes[first..], *deletions(left));
-        assert!(!backend.invitations && !backend.credentials);
+        let expected = if fail == Some("grants") {
+            &["grants"][..]
+        } else {
+            deletions(left)
+        };
+        assert_eq!(backend.deletes[first..], *expected);
+        assert!(backend.invitation.is_none() && !backend.credentials);
         assert_eq!(backend.secret_writes, 1);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn redeeming_a_setup_link_keeps_a_replacement_users_invitation() {
+        let case = case(false, None).await;
+        let store = KubeSetupStore::new(Api::namespaced(case.client.clone(), "test"))
+            .with_invitations(Api::namespaced(case.client.clone(), "test"));
+        let link = issue_setup_link(
+            case.client,
+            "test",
+            &case.issuer,
+            "alice",
+            Duration::from_secs(600),
+            false,
+            case.now,
+        )
+        .await
+        .unwrap();
+        let mut replacement = alice();
+        replacement.metadata.uid = Some("new-alice".into());
+        case.state
+            .lock()
+            .await
+            .invitation
+            .as_mut()
+            .unwrap()
+            .metadata
+            .owner_references = Some(vec![replacement.owner_ref(&()).unwrap()]);
+        let token = link.url.split_once("#token=").unwrap().1;
+        let setup = store.load(token).await.unwrap().unwrap();
+        assert_eq!(store.consume(&setup).await.unwrap(), Consume::Consumed);
+        assert!(case.state.lock().await.invitation.is_some());
+        case.task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_reset_with_the_old_uid_keeps_the_new_users_invitation_and_grant() {
+        let case = case(true, None).await;
+        let mut replacement = alice();
+        replacement.metadata.uid = Some("new-alice".into());
+        {
+            let mut state = case.state.lock().await;
+            let owner = replacement.owner_ref(&()).unwrap();
+            state.invitation.as_mut().unwrap().metadata.owner_references =
+                Some(vec![owner.clone()]);
+            let grant = state.grant.as_mut().unwrap();
+            grant.spec.subject = Some(owner.uid.clone());
+            grant.metadata.owner_references = Some(vec![owner]);
+        }
+        issue_setup_link(
+            case.client,
+            "test",
+            &case.issuer,
+            "alice",
+            Duration::from_secs(600),
+            true,
+            case.now,
+        )
+        .await
+        .unwrap();
+        let state = case.state.lock().await;
+        assert_eq!(state.deletes, ["credentials"]);
+        assert!(state.invitation.is_some() && state.grant.is_some());
+        case.task.abort();
     }
 
     #[tokio::test]

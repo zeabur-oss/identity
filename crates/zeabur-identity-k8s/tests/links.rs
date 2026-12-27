@@ -192,7 +192,11 @@ mod tests {
                 metadata: ListMeta::default(),
                 items: state.lock().unwrap().credentials.clone(),
             }),
-            (Method::DELETE, "invitations" | "grants") => ok(&status_body(Status::success())),
+            (Method::GET, "invitations" | "grants") => ok(&ObjectList::<Invitation> {
+                types: TypeMeta::list::<Invitation>(),
+                metadata: ListMeta::default(),
+                items: Vec::new(),
+            }),
             (Method::DELETE, name) if path.contains("/credentials/") => {
                 delete_credential(&mut state.lock().unwrap(), name, &bytes)
             }
@@ -381,11 +385,7 @@ mod tests {
                 .take_while(|(method, _)| *method == Method::DELETE)
                 .map(|(_, segment)| segment.as_str())
                 .collect();
-            assert_eq!(
-                deletes,
-                ["invitations", "cred-uid-alice", "grants"],
-                "{link:?}"
-            );
+            assert_eq!(deletes, ["cred-uid-alice"], "{link:?}");
             assert!(created(&writes, stored(link)), "{link:?}");
         }
     }

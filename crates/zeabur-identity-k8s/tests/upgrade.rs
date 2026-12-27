@@ -277,7 +277,10 @@ mod tests {
         for id in [&github, &google] {
             let name = external_credential_name(id);
             assert_eq!(
-                store.unlink(&user, &name).await.unwrap(),
+                store
+                    .unlink(&user, &name, &[&name, &passkey])
+                    .await
+                    .unwrap(),
                 Unlink::Unlinked,
                 "{version}"
             );

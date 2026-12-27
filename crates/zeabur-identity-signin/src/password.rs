@@ -47,7 +47,7 @@ use zeabur_identity_store::{
 
 use crate::account::{
     Account, Audit, LAST_CREDENTIAL, end, end_others, listed, password_done, record, require_fresh,
-    start_session, with_cookie,
+    start_session, with_cookie, working_names,
 };
 use crate::audit::Record;
 use crate::device::Requester;
@@ -1019,7 +1019,18 @@ async fn set_up_with<B: Backend>(
         now,
     )
     .await?;
-    // Consume the token before storing the password, as for a passkey.
+    let add = async |write| {
+        let saved = service
+            .credentials
+            .set_password(&owner, &new.hash, new.totp.as_ref(), write)
+            .await
+            .map_err(Problem::internal)?;
+        if saved == SetPassword::Conflict {
+            return Err(PASSWORD_EXISTS);
+        }
+        Ok(())
+    };
+    add(PasswordWrite::Check).await?;
     if service
         .setup
         .consume(&token)
@@ -1029,14 +1040,7 @@ async fn set_up_with<B: Backend>(
     {
         return Err(SETUP_INVALID.into());
     }
-    let saved = service
-        .credentials
-        .set_password(&owner, &new.hash, new.totp.as_ref(), PasswordWrite::Add)
-        .await
-        .map_err(Problem::internal)?;
-    if saved == SetPassword::Conflict {
-        return Err(PASSWORD_EXISTS.into());
-    }
+    add(PasswordWrite::Add).await?;
     let audit = Audit {
         credential: Some(password_credential_name(&owner.subject)),
         requester: Some(requester),
@@ -1169,7 +1173,9 @@ async fn save<B: Backend>(
         (SetPassword::Saved(version), _) => {
             account.proved_with(&name) && !renew(service, account, &version).await
         }
-        (SetPassword::Conflict, PasswordWrite::Add) => return Err(PASSWORD_EXISTS.into()),
+        (SetPassword::Conflict, PasswordWrite::Check | PasswordWrite::Add) => {
+            return Err(PASSWORD_EXISTS.into());
+        }
         (SetPassword::Conflict, PasswordWrite::Replace(_)) => {
             return Err(PASSWORD_CONFLICT.into());
         }
@@ -1571,9 +1577,26 @@ pub(crate) async fn remove<B: Backend>(
         let stored = check_current(&service, &headers, owner, &request.current, now).await?;
         audit.credential = Some(stored.name.clone());
         let over = proved_with(&service, owner, &stored.name).await;
+        let passkeys = service
+            .credentials
+            .passkeys(owner)
+            .await
+            .map_err(Problem::internal)?;
+        let linked = service
+            .credentials
+            .linked_accounts(owner)
+            .await
+            .map_err(Problem::internal)?;
+        let working = working_names(
+            &account,
+            &passkeys,
+            &linked,
+            Some(&stored),
+            &service.providers.descriptors(),
+        );
         match service
             .credentials
-            .remove_password(owner, &stored)
+            .remove_password(owner, &stored, &working)
             .await
             .map_err(Problem::internal)?
         {

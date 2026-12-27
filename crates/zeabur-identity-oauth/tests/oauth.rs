@@ -79,6 +79,7 @@ mod tests {
             let passkey = NewPasskey {
                 name: CREDENTIAL.into(),
                 user: "alice".into(),
+                user_subject: "uid-alice".into(),
                 credential_id: "YWJj".into(),
                 record: "{}".into(),
                 label: None,
@@ -86,7 +87,7 @@ mod tests {
                 backup_eligible: false,
                 created_at: UnixTime::from_secs(START),
             };
-            credentials.create(&passkey).await.unwrap();
+            credentials.create(&passkey, false).await.unwrap();
             Self {
                 memory: MemoryGrantStore::new(credentials.clone()),
                 credentials,

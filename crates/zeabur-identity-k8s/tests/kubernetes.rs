@@ -1063,6 +1063,13 @@ mod tests {
         let passkey = NewPasskey {
             name: name.clone(),
             user: "alice".into(),
+            user_subject: env
+                .admin_api::<User>()
+                .get("alice")
+                .await
+                .unwrap()
+                .uid()
+                .unwrap(),
             credential_id: URL_SAFE_NO_PAD.encode(id),
             record: "{}".into(),
             label: None,
@@ -1071,7 +1078,7 @@ mod tests {
             created_at: zeabur_identity_core::clock::UnixTime::from_secs(0),
         };
         KubeCredentialStore::new(env.zeabur_identity_api())
-            .create(&passkey)
+            .create(&passkey, false)
             .await
             .unwrap();
         name
@@ -1591,6 +1598,7 @@ mod tests {
             let passkey = NewPasskey {
                 name: passkey_credential_name(generation.as_bytes()),
                 user: "alice".into(),
+                user_subject: uid.clone(),
                 credential_id: URL_SAFE_NO_PAD.encode(generation.as_bytes()),
                 record: "{}".into(),
                 label: None,
@@ -1598,7 +1606,7 @@ mod tests {
                 backup_eligible: false,
                 created_at: UnixTime::from_secs(0),
             };
-            credential_store.create(&passkey).await.unwrap();
+            credential_store.create(&passkey, false).await.unwrap();
             let external = NewExternal {
                 id: ExternalId {
                     issuer: Issuer::new("https://github.com").unwrap(),
@@ -1607,7 +1615,7 @@ mod tests {
                 user: "alice".into(),
                 user_subject: uid.clone(),
             };
-            credential_store.link(&external).await.unwrap();
+            credential_store.link(&external, false).await.unwrap();
             let grant = format!("g-{}", digit.repeat(64));
             grant_store
                 .create(
@@ -1809,6 +1817,7 @@ mod tests {
             &zeabur_identity_store::NewPasskey {
                 name: zeabur_identity_store::passkey_credential_name(b"cred"),
                 user: "root".into(),
+                user_subject: user.uid().unwrap(),
                 credential_id: "Y3JlZA".into(),
                 record: "{}".into(),
                 label: None,
@@ -1816,6 +1825,7 @@ mod tests {
                 backup_eligible: false,
                 created_at: zeabur_identity_core::clock::UnixTime::from_secs(0),
             },
+            false,
         )
         .await
         .unwrap();
@@ -2223,6 +2233,7 @@ mod tests {
         let passkey = NewPasskey {
             name: passkey_credential_name(b"cred"),
             user: "alice".into(),
+            user_subject: alice.subject.clone(),
             credential_id: "Y3JlZA".into(),
             record: "{}".into(),
             label: None,
@@ -2230,7 +2241,7 @@ mod tests {
             backup_eligible: false,
             created_at: UnixTime::from_secs(0),
         };
-        store.create(&passkey).await.unwrap();
+        store.create(&passkey, false).await.unwrap();
         let password = credentials.get(&first.name).await.unwrap();
         let mut other_user = password.clone();
         other_user.spec.user = "mallory".into();
@@ -2963,7 +2974,10 @@ mod tests {
         assert_eq!(valid().await, [true, true, false]);
 
         let second = credentials.password(&alice).await.unwrap().unwrap();
-        credentials.remove_password(&alice, &second).await.unwrap();
+        credentials
+            .remove_password(&alice, &second, &[&second.name, &passkey])
+            .await
+            .unwrap();
         set("third", PasswordWrite::Add).await;
         assert_eq!(valid().await, [true, false, false]);
 
