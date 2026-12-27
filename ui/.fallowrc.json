@@ -35,7 +35,7 @@
     ],
     "coverage": {
       "requireAllFiles": true,
-      "allowUnmatched": ["styles/**", "scripts/**", "lint/**"]
+      "allowUnmatched": ["styles/**", "scripts/**", "lint/**", "tests/**"]
     }
   },
   "audit": { "deadCodeBaseline": "fallow-baseline.json" },

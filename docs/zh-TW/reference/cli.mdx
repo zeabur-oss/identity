@@ -7,6 +7,8 @@ description: zeabur-identityctl 如何區分結果與訊息、以 JSON 回報錯
 
 `crds`、`rbac` 和 `manifests` 輸出的 JSON 可以直接交給 `kubectl apply -f -`。`client create` 在文字模式下也可以。`resources` 則以 JSON 輸出記憶體需求。`kube-config` 在 stdout 輸出 `AuthenticationConfiguration`，在 stderr 輸出安裝步驟。`setup-link` 和 `invite` 在 stdout 輸出一次性連結。
 
+`manifests` 會和伺服器一樣，將所有 `--serve-arg` 設定放在一起檢查。舉例來說，若閒置時間比工作階段的最長有效時間還長，請先調整時間，再套用設定。
+
 ## 輸出格式
 
 `--output text|json` 適用於所有指令，預設是 `text`。文字模式下，執行時錯誤會以 `error: <detail>` 輸出到 stderr。命令列參數錯誤可能占好幾行。JSON 模式下，錯誤是 stderr 上的一個 JSON 物件，stdout 不輸出內容：

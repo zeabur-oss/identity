@@ -522,6 +522,8 @@ kubectl -n default delete configmap zeabur-identity-permission-check
 
 在沒有瀏覽器的機器上（例如透過 SSH 連線的伺服器），kubelogin 無法在 127.0.0.1 接收登入結果。這時請改用裝置授權：kubelogin 會顯示一個網址和一組代碼，你在任何裝置的瀏覽器開啟網址、登入並允許後，kubelogin 就會取得權杖。
 
+可以在不同分頁登入不同的應用程式，回到各自的分頁完成登入即可。如果核准頁面讀不到裝置資料，趁代碼還有效時按一下「再試一次」。
+
 在伺服器上讓 `kubectl` 用戶端可以使用裝置授權。`client create` 會輸出用戶端的資源清單。請列出所有要保留的選項，再用 `kubectl apply` 更新用戶端：
 
 ```sh

@@ -323,10 +323,15 @@ mod tests {
         state: String,
         nonce: String,
         verifier: String,
-        link: Option<String>,
-        #[serde(default)]
-        account: Option<Bound>,
+        target: Target,
         expires_at: UnixTime,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    enum Target {
+        Link(String),
+        Account(Bound),
+        SignIn(String),
     }
 
     /// The account session a link from the account page is for.
@@ -671,12 +676,25 @@ mod tests {
         fn parse<T: DeserializeOwned>(&self) -> T {
             serde_json::from_str(&self.body).unwrap_or_else(|e| panic!("{e}: {}", self.body))
         }
+        fn pending(&self) -> &str {
+            self.headers[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+        }
         fn cookie(&self, name: &str) -> String {
             self.headers
                 .get_all(header::SET_COOKIE)
                 .iter()
                 .find_map(|v| {
-                    let v = v.to_str().ok()?.strip_prefix(&format!("{name}="))?;
+                    let v = v
+                        .to_str()
+                        .ok()?
+                        .strip_prefix(&format!("{name}-"))?
+                        .split_once('=')?
+                        .1;
                     Some(v.split(';').next()?.to_owned())
                 })
                 .unwrap_or_else(|| panic!("no {name} cookie"))
@@ -872,6 +890,19 @@ mod tests {
         reply.cookie(FLOW_COOKIE)
     }
 
+    fn browser_cookies(cookies: &str) -> String {
+        cookies
+            .split("; ")
+            .map(|cookie| {
+                cookie.strip_prefix(&format!("{FLOW_COOKIE}=")).map_or_else(
+                    || cookie.to_owned(),
+                    |value| format!("{FLOW_COOKIE}-{}={value}", endpoints::flow_id(value)),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
     async fn start(
         h: &Harness,
         provider: &str,
@@ -884,7 +915,10 @@ mod tests {
             .header(header::ORIGIN, ISSUER)
             .header(header::CONTENT_TYPE, "application/json");
         if !cookies.is_empty() {
-            request = request.header(header::COOKIE, cookies);
+            if let Some(value) = cookies.strip_prefix(&format!("{FLOW_COOKIE}=")) {
+                request = request.header("x-signin-flow", endpoints::flow_id(value));
+            }
+            request = request.header(header::COOKIE, browser_cookies(cookies));
         }
         call(
             &h.app,
@@ -917,7 +951,7 @@ mod tests {
         let reply = call(
             &h.app,
             Request::get(format!("/upstream/{provider}/callback?{query}"))
-                .header(header::COOKIE, cookies)
+                .header(header::COOKIE, browser_cookies(cookies))
                 .header(header::ACCEPT_LANGUAGE, "en")
                 .body(Body::empty())
                 .unwrap(),
@@ -936,7 +970,8 @@ mod tests {
             );
         }
         for pair in cookies.split(';') {
-            if let Some((UPSTREAM_COOKIE, sealed)) = pair.trim().split_once('=')
+            if let Some((name, sealed)) = pair.trim().split_once('=')
+                && name.starts_with(UPSTREAM_COOKIE)
                 && let Some(pending) = h
                     .service
                     .sign_in
@@ -949,7 +984,10 @@ mod tests {
                     Some(&pending.state),
                     Some(&pending.nonce),
                     Some(&pending.verifier),
-                    pending.link.as_ref(),
+                    match &pending.target {
+                        Target::Link(token) => Some(token),
+                        Target::SignIn(_) | Target::Account(_) => None,
+                    },
                     Some(&pending.id),
                 ]
                 .into_iter()
@@ -993,11 +1031,44 @@ mod tests {
         assert_eq!(started.status, StatusCode::OK, "{}", started.body);
         let url = started.parse::<Started>().redirect_to;
         let query = provider_issues_code(h, &url, code);
-        let cookies = format!(
-            "{FLOW_COOKIE}={flow}; {UPSTREAM_COOKIE}={}",
-            started.cookie(UPSTREAM_COOKIE)
-        );
+        let cookies = format!("{FLOW_COOKIE}={flow}; {}", started.pending());
         callback(h, provider, &query, &cookies).await
+    }
+
+    #[tokio::test]
+    async fn a_provider_reply_belongs_to_the_original_request() {
+        let h = harness().await;
+        link(&h, Kind::GitHub, &GITHUB_ID.to_string(), "alice").await;
+        let (query, cookies) = started_sign_in(&h, "github").await;
+        let other = authorize(&h, "openid%20profile").await;
+        let pending = cookies.split_once("; ").unwrap().1;
+        let reply = callback(
+            &h,
+            "github",
+            &query,
+            &format!("{FLOW_COOKIE}={other}; {pending}"),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn two_provider_prompts_can_finish_in_reverse_order() {
+        let h = harness().await;
+        link(&h, Kind::GitHub, &GITHUB_ID.to_string(), "alice").await;
+        let (first, cookies) = started_sign_in(&h, "github").await;
+        let flow = authorize(&h, "openid%20profile").await;
+        let second = start(&h, "github", &Empty {}, &format!("{FLOW_COOKIE}={flow}")).await;
+        let query = provider_issues_code(&h, &second.parse::<Started>().redirect_to, "code-2");
+        let both = format!("{cookies}; {FLOW_COOKIE}={flow}; {}", second.pending());
+        let reply = callback(&h, "github", &query, &both).await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+        for cleared in reply.headers.get_all(header::SET_COOKIE) {
+            let name = cleared.to_str().unwrap().split_once('=').unwrap().0;
+            assert!(!browser_cookies(&cookies).contains(name));
+        }
+        let reply = callback(&h, "github", &first, &cookies).await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     }
 
     #[tokio::test]
@@ -1084,10 +1155,7 @@ mod tests {
         let started = start(&h, "github", &Empty {}, &format!("{FLOW_COOKIE}={flow}")).await;
         let url = started.parse::<Started>().redirect_to;
         let query = provider_issues_code(&h, &url, "code-3");
-        let cookies = format!(
-            "{FLOW_COOKIE}={flow}; {UPSTREAM_COOKIE}={}",
-            started.cookie(UPSTREAM_COOKIE)
-        );
+        let cookies = format!("{FLOW_COOKIE}={flow}; {}", started.pending());
         let first = callback(&h, "github", &query, &cookies).await;
         assert_eq!(first.status, StatusCode::SEE_OTHER);
         assert_audit(
@@ -1112,14 +1180,17 @@ mod tests {
         let started = start(&h, "github", &Empty {}, &format!("{FLOW_COOKIE}={flow}")).await;
         let url = started.parse::<Started>().redirect_to;
         provider_issues_code(&h, &url, "code-4");
-        let cookies = format!(
-            "{FLOW_COOKIE}={flow}; {UPSTREAM_COOKIE}={}",
-            started.cookie(UPSTREAM_COOKIE)
-        );
+        let cookies = format!("{FLOW_COOKIE}={flow}; {}", started.pending());
         let forged = callback(&h, "github", "code=code-4&state=forged", &cookies).await;
         assert_eq!(forged.status, StatusCode::BAD_REQUEST);
-        assert!(forged.body.contains("invalid_state (github)"));
-        assert_audit(&forged, "auth.sign_in", Some("invalid_state"), None, None);
+        assert!(forged.body.contains("invalid_pending (github)"));
+        assert_audit(
+            &forged,
+            "auth.upstream_callback",
+            Some("invalid_pending"),
+            None,
+            None,
+        );
         let no_cookie = callback(&h, "github", "code=code-4&state=x", "").await;
         assert_eq!(no_cookie.status, StatusCode::BAD_REQUEST);
         assert_audit(
@@ -1341,7 +1412,7 @@ mod tests {
         let url = started.parse::<Started>().redirect_to;
         assert!(url.contains("scope=openid") && url.contains("nonce="));
         let query = provider_issues_code(&h, &url, "code-1");
-        let cookies = format!("{UPSTREAM_COOKIE}={}", started.cookie(UPSTREAM_COOKIE));
+        let cookies = started.pending().to_owned();
         let reply = callback(&h, "google", &query, &cookies).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
         assert!(reply.body.contains("Account linked"));
@@ -1497,17 +1568,13 @@ mod tests {
                 "missing_flow" => String::new(),
                 _ => unreachable!(),
             };
-            let mut cookies = format!("{UPSTREAM_COOKIE}={}", started.cookie(UPSTREAM_COOKIE));
+            let mut cookies = started.pending().to_owned();
             if failure != "missing_flow" {
                 write!(cookies, "; {FLOW_COOKIE}={rejected_flow}").unwrap();
             }
             let reply = callback(&h, "google", &query, &cookies).await;
             assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-            let reason = if failure == "missing_flow" {
-                "missing_flow"
-            } else {
-                "authorization_failed"
-            };
+            let reason = "missing_flow";
             assert_audit(
                 &reply,
                 "auth.sign_in",
@@ -1550,21 +1617,21 @@ mod tests {
             )
             .unwrap();
         for (provider, cookies) in [
-            ("google", format!("{UPSTREAM_COOKIE}={expired}")),
+            (
+                "google",
+                format!("{UPSTREAM_COOKIE}-x.{}={expired}", pending.state),
+            ),
             (
                 "google",
                 format!("{UPSTREAM_COOKIE}=secret-invalid-pending"),
             ),
             ("unknown-secret-provider", String::new()),
-            (
-                "github",
-                format!("{UPSTREAM_COOKIE}={}", started.cookie(UPSTREAM_COOKIE)),
-            ),
+            ("github", started.pending().to_owned()),
         ] {
             let reply = callback(
                 &h,
                 provider,
-                "code=secret-code&state=secret-state",
+                &format!("code=secret-code&state={}", pending.state),
                 &cookies,
             )
             .await;
@@ -1586,8 +1653,21 @@ mod tests {
         link(&h, Kind::Google, GOOGLE_SUB, "alice").await;
         let flow = authorize(&h, "openid").await;
         let started = start(&h, "google", &Empty {}, &format!("{FLOW_COOKIE}={flow}")).await;
-        let cookies = format!("{UPSTREAM_COOKIE}={}", started.cookie(UPSTREAM_COOKIE));
-        let denied = callback(&h, "google", "error=secret-provider-error", &cookies).await;
+        let cookies = started.pending().to_owned();
+        let state = cookies
+            .split_once('=')
+            .unwrap()
+            .0
+            .split_once('.')
+            .unwrap()
+            .1;
+        let denied = callback(
+            &h,
+            "google",
+            &format!("error=secret-provider-error&state={state}"),
+            &cookies,
+        )
+        .await;
         assert_audit(&denied, "auth.sign_in", Some("provider_denied"), None, None);
         assert!(!denied.logs.contains("secret-provider-error"));
         h.fake.fail_http.store(true, Ordering::SeqCst);
@@ -1641,13 +1721,7 @@ mod tests {
                     .unwrap();
                 h.service.sign_in.setup.consume(&token).await.unwrap();
             }
-            let reply = callback(
-                &h,
-                "google",
-                &query,
-                &format!("{UPSTREAM_COOKIE}={}", started.cookie(UPSTREAM_COOKIE)),
-            )
-            .await;
+            let reply = callback(&h, "google", &query, started.pending()).await;
             assert_eq!(reply.status, StatusCode::BAD_REQUEST);
             let reason = if already_linked {
                 "account_already_linked"
@@ -1770,10 +1844,7 @@ mod tests {
         assert_eq!(started.status, StatusCode::OK, "{}", started.body);
         let url = started.parse::<Started>().redirect_to;
         let query = provider_issues_code(h, &url, code);
-        (
-            query,
-            format!("{UPSTREAM_COOKIE}={}", started.cookie(UPSTREAM_COOKIE)),
-        )
+        (query, started.pending().to_owned())
     }
 
     async fn linked_to(h: &Harness, kind: Kind, subject: &str) -> Option<String> {
@@ -2273,10 +2344,7 @@ mod tests {
         let url = started.parse::<Started>().redirect_to;
         assert!(url.starts_with("https://google.test/authorize?"), "{url}");
         let query = provider_issues_code(&h, &url, "code-1");
-        let cookies = format!(
-            "{FLOW_COOKIE}={flow}; {UPSTREAM_COOKIE}={}",
-            started.cookie(UPSTREAM_COOKIE)
-        );
+        let cookies = format!("{FLOW_COOKIE}={flow}; {}", started.pending());
         let reply = callback(&h, "google", &query, &cookies).await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
         assert_eq!(
@@ -2440,10 +2508,7 @@ mod tests {
                 let url = started.parse::<Started>().redirect_to;
                 (
                     provider_issues_code(h, &url, "code-1"),
-                    format!(
-                        "{FLOW_COOKIE}={flow}; {UPSTREAM_COOKIE}={}",
-                        started.cookie(UPSTREAM_COOKIE)
-                    ),
+                    format!("{FLOW_COOKIE}={flow}; {}", started.pending()),
                 )
             }
             Flow::Invitation => {
@@ -2451,7 +2516,7 @@ mod tests {
                 let url = started.parse::<Started>().redirect_to;
                 (
                     provider_issues_code(h, &url, "code-1"),
-                    format!("{UPSTREAM_COOKIE}={}", started.cookie(UPSTREAM_COOKIE)),
+                    started.pending().to_owned(),
                 )
             }
             Flow::AccountPage => {
@@ -2574,7 +2639,10 @@ mod tests {
                     &serde_json::to_vec(&pending).unwrap(),
                 )
                 .unwrap();
-            let cookies = format!("{FLOW_COOKIE}={flow}; {UPSTREAM_COOKIE}={resealed}");
+            let cookies = format!(
+                "{FLOW_COOKIE}={flow}; {UPSTREAM_COOKIE}-x.{}={resealed}",
+                pending.state
+            );
             let reply = callback(&h, "google", &query, &cookies).await;
             assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{reason}");
             assert_eq!(reply.audit.as_ref().unwrap().field("reason"), Some(reason));
@@ -2595,10 +2663,7 @@ mod tests {
         let url = started.parse::<Started>().redirect_to;
         (
             provider_issues_code(h, &url, "code-1"),
-            format!(
-                "{FLOW_COOKIE}={flow}; {UPSTREAM_COOKIE}={}",
-                started.cookie(UPSTREAM_COOKIE)
-            ),
+            format!("{FLOW_COOKIE}={flow}; {}", started.pending()),
         )
     }
 

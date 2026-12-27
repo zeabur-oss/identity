@@ -38,8 +38,8 @@ group {{ ds::plain_row() }} w-full text-left
 <div id="done" hidden class="flex flex-col gap-5">
   {#- First, so the codes are saved before anyone leaves the page. -#}
   {% call totp::recovery(m) %}{% endcall %}
-  {%- if let Some(client) = client %}
-  <a href="/login" class="{{ ds::button("default") }} w-full">{{ icons::icon("Fingerprint") }}<span class="truncate">{{ m.login_continue_to }} {{ client }}</span></a>
+  {%- if let Some((client, flow)) = client %}
+  <a href="/login?flow={{ flow }}" class="{{ ds::button("default") }} w-full">{{ icons::icon("Fingerprint") }}<span class="truncate">{{ m.login_continue_to }} {{ client }}</span></a>
   {%- else if apps.is_empty() %}
   <p class="text-sm leading-5 text-pretty text-main">{{ m.setup_done_body }}</p>
   {%- else %}

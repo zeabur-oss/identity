@@ -41,6 +41,7 @@ use kube::{Resource, ResourceExt as _};
 use serde::de::DeserializeOwned;
 use tokio::task::JoinHandle;
 use zeabur_identity_api::client::{GrantType, OAuthClient};
+use zeabur_identity_api::registration::validate;
 use zeabur_identity_api::user::{AccountType as ApiAccountType, User as UserObject};
 use zeabur_identity_core::account::{AccountType, SETTINGS_CONFIG_MAP, Settings};
 use zeabur_identity_keys::Algorithm;
@@ -116,6 +117,9 @@ impl KubeDirectory {
                 let _lifetime = lifetime;
                 tokio::select! {
                     () = run_index(client_api, client_writer, "client", |client| {
+                        if validate(&client.name_any(), &client.spec).is_err() {
+                            client.spec.home_url = None;
+                        }
                         client.spec.secret_hash = None;
                         client.spec.redirect_uris = Vec::new();
                         client.spec.audiences = Vec::new();
@@ -278,7 +282,10 @@ impl Directory for KubeDirectory {
             return Ok(None);
         };
         let result = api.get_opt(id).await;
-        Ok(result.map_err(StoreError::backend)?.and_then(client))
+        Ok(result
+            .map_err(StoreError::backend)?
+            .filter(|object| validate(id, &object.spec).is_ok())
+            .and_then(client))
     }
 
     fn client_name(&self, id: &str) -> Option<String> {

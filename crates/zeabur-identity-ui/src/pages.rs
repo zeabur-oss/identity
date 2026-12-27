@@ -154,7 +154,7 @@ struct SetupPage<'a> {
     lang: Lang,
     langs: &'static [Lang],
     m: &'static Messages,
-    client: Option<&'a str>,
+    client: Option<(&'a str, &'a str)>,
     providers: &'a [ProviderButton<'a>],
     apps: &'a [AppLink<'a>],
     setup_link_command: &'static str,
@@ -296,7 +296,7 @@ pub fn login_page(
 #[must_use]
 pub fn setup_page(
     lang: Lang,
-    client: Option<&str>,
+    client: Option<(&str, &str)>,
     providers: &[ProviderButton<'_>],
     apps: &[AppLink<'_>],
 ) -> Response {

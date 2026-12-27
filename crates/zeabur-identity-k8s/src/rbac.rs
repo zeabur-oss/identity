@@ -197,7 +197,7 @@ pub fn manifests(namespace: &str) -> Vec<Manifest> {
                 ..Subject::default()
             }]),
         })),
-        // Only admin accounts carry `zeabur:admins`, and they sign in with a passkey only. Applied
+        // Only admin accounts carry `zeabur:admins`. Applied
         // by the installer with the cluster admin's own rights; Zeabur Identity's service account
         // cannot create bindings.
         Manifest::ClusterRoleBinding(Box::new(group_binding(

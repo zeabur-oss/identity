@@ -134,6 +134,10 @@ pub const REDIRECT_URIS_RULE: &str = concat!(
         type_ = "date",
         json_path = ".metadata.creationTimestamp"
     ),
+    validation = Rule::new(format!(
+        "oldSelf.hasValue() || size(self.metadata.name) <= {}",
+        crate::registration::MAX_CLIENT_ID
+    )).optional_old_self(true).message("metadata.name must fit in a grant label"),
     doc = "An OAuth 2.0 / OpenID Connect client registered with Zeabur Identity."
 )]
 #[x_kube(

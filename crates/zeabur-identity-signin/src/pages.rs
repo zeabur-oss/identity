@@ -16,11 +16,12 @@ use zeabur_identity_oauth::authorize::Flow;
 use zeabur_identity_oauth::endpoints::{FLOW_COOKIE, open_flow};
 use zeabur_identity_store::{App, Directory, GrantStore};
 use zeabur_identity_ui::pages::{
-    AppLink, ProviderButton, device_page, login_page, page_lang, setup_page,
+    AppLink, ErrorReason, ProviderButton, device_page, error_page, login_page, page_lang,
+    setup_page,
 };
 
-use crate::cookie;
 use crate::upstream::provider::{Descriptor, Providers};
+use crate::{cookies, selected_flow};
 
 type Shared<D, G, C> = (Arc<AuthorizationServer<D, G, C>>, Arc<Providers>);
 
@@ -44,7 +45,18 @@ async fn login<D: Directory, G: GrantStore, C: Clock>(
     headers: HeaderMap,
 ) -> Response {
     let lang = page_lang(query.as_deref(), &headers);
-    let pending = pending(&server, &headers).await;
+    let params = zeabur_identity_oauth::params::Params::parse(
+        query.as_deref().unwrap_or_default().as_bytes(),
+    )
+    .ok();
+    let sealed = params
+        .as_ref()
+        .and_then(|p| p.get("flow"))
+        .and_then(|id| selected_flow(&headers, id));
+    let pending = match pending(&server, sealed).await {
+        Ok(value) => value,
+        Err(error) => return lookup_error(lang, &error),
+    };
     // The page swaps the form for the app links once the request expires.
     let expires_in = pending.as_ref().map(|(flow, _)| {
         Duration::from_secs(
@@ -72,13 +84,26 @@ async fn setup<D: Directory, G: GrantStore, C: Clock>(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    let pending = pending(&server, &headers).await;
+    let lang = page_lang(query.as_deref(), &headers);
+    // A setup link has no application of its own. Offer a return only when it is unambiguous.
+    let mut requests = cookies(&headers).filter_map(|(name, sealed)| {
+        let id = name.strip_prefix(FLOW_COOKIE)?.strip_prefix('-')?;
+        (zeabur_identity_oauth::endpoints::flow_id(sealed) == id).then_some((id, sealed))
+    });
+    let request = requests.next().filter(|_| requests.next().is_none());
+    let pending = match pending(&server, request.map(|(_, sealed)| sealed)).await {
+        Ok(value) => value,
+        Err(error) => return lookup_error(lang, &error),
+    };
     let apps = server.directory.apps();
     let descriptors = providers.descriptors();
     let buttons: Vec<ProviderButton<'_>> = descriptors.iter().map(Descriptor::button).collect();
     setup_page(
-        page_lang(query.as_deref(), &headers),
-        pending.as_ref().map(|(_, client)| client.as_str()),
+        lang,
+        pending
+            .as_ref()
+            .zip(request)
+            .map(|((_, client), (id, _))| (client.as_str(), id)),
         &buttons,
         &links(&apps),
     )
@@ -101,20 +126,23 @@ async fn device(RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
 /// The sign-in request in progress in this browser and its client's name, if any.
 async fn pending<D: Directory, G: GrantStore, C: Clock>(
     server: &AuthorizationServer<D, G, C>,
-    headers: &HeaderMap,
-) -> Option<(Flow, String)> {
-    let flow = cookie(headers, FLOW_COOKIE).and_then(|sealed| open_flow(server, sealed))?;
-    match server.directory.client(flow.client_id()).await {
-        Ok(Some(client)) => {
-            let name = client.name().to_owned();
-            Some((flow, name))
-        }
-        Ok(None) => None,
-        Err(error) => {
-            tracing::error!(reason = "client_lookup_failed", %error, "client lookup failed");
-            None
-        }
-    }
+    sealed: Option<&str>,
+) -> Result<Option<(Flow, String)>, zeabur_identity_store::StoreError> {
+    let Some(flow) = sealed.and_then(|value| open_flow(server, value)) else {
+        return Ok(None);
+    };
+    let client = server.directory.client(flow.client_id()).await?;
+    Ok(client.map(|client| (flow, client.name().to_owned())))
+}
+
+fn lookup_error(
+    lang: zeabur_identity_ui::i18n::Lang,
+    error: &zeabur_identity_store::StoreError,
+) -> Response {
+    tracing::error!(reason = "client_lookup_failed", %error, "client lookup failed");
+    let mut response = error_page(lang, ErrorReason::ServerError, "client_lookup_failed");
+    *response.status_mut() = axum::http::StatusCode::SERVICE_UNAVAILABLE;
+    response
 }
 
 /// Links for `apps`; only `https` addresses, whatever the storage holds.

@@ -103,10 +103,6 @@ export type PasskeyAssertionRequest = {
   credential: WebAuthnJson
 }
 
-export type PasskeySetUp = {
-  username: string
-}
-
 export type PasskeySetupOptionsRequest = {
   token: string
 }
@@ -129,7 +125,6 @@ export type PasskeySignedIn = {
 }
 
 export type PasswordSetUp = {
-  username: string
   /** Shown once; only their hashes are stored. */
   recovery_codes?: string[]
 }
@@ -208,12 +203,8 @@ export type ReplaceAuthenticatorRequest = {
 export type Step = "code" | "ended" | "new-link" | "reauth"
 
 export type TotpEnrolment = {
-  /** The secret in base32, for typing into the app. */
-  secret: string
-  /** The same secret in groups of four, as the page shows it. */
+  /** The base32 secret in groups of four, for typing into the app. */
   secret_display: string
-  /** The `otpauth://` URI the QR code holds. */
-  uri: string
   qr: Qr
   /** The secret sealed to the setup token, sent back with the password. */
   sealed: string
@@ -330,7 +321,7 @@ export type Replies = {
   deviceApproval: DeviceRequest
   deviceDecision: Decided
   setupOptions: WebAuthnJson
-  setup: PasskeySetUp
+  setup: null
   passwordSetupOptions: PasswordSetupOptions
   passwordSetup: PasswordSetUp
   sessionOptions: WebAuthnJson

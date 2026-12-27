@@ -522,6 +522,8 @@ Next, configure [Backup and restore](../operations/backup-restore.mdx), [Upgrade
 
 On a machine without a browser, such as a server you reach over SSH, kubelogin can't receive the sign-in result on 127.0.0.1. Use the device authorization grant instead. kubelogin shows an address and a code. You open the address in a browser on any device, sign in, and approve, and kubelogin then gets the tokens.
 
+You can sign in to different applications in separate tabs. Finish each request in the tab that opened it. If the approval page cannot load the device details, select **Try again** while the code is still valid.
+
 On the server, let the `kubectl` client use the device authorization grant. `client create` prints the client manifest. Include every option you want to keep when you update the client with `kubectl apply`:
 
 ```sh

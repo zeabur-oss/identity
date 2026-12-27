@@ -8,6 +8,8 @@ use http::uri::InvalidUri;
 use jiff::{Span, SpanRelativeTo};
 use thiserror::Error;
 
+use crate::account::{AccountType, Settings};
+
 /// A configuration value that failed validation.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
@@ -157,6 +159,16 @@ impl BaseUrl {
         if host.is_empty() {
             return Err(bad(BaseUrlRule::Host));
         }
+        if authority.as_str() != host
+            && !authority
+                .port_u16()
+                .is_some_and(|port| port != 0 && authority.as_str() == format!("{host}:{port}"))
+        {
+            return Err(ConfigError::InvalidUrl {
+                field,
+                reason: "use a port from 1 to 65535 without leading zeros".to_owned(),
+            });
+        }
         // The identifier must be exactly what verifiers compare against, so only the normal
         // form is accepted: lower-case ASCII scheme and host (internationalised names in their
         // A-label form), and no explicit default port.
@@ -212,6 +224,92 @@ pub fn duration(field: &'static str, span: Span) -> Result<Duration, ConfigError
     Ok(length)
 }
 
+/// Lifetimes of everything the authorization server issues.
+///
+/// Access and ID tokens are short because kube-apiserver verifies them offline and caches the
+/// result: nothing issued can be revoked, so the token lifetime is the revocation latency.
+/// Long sessions come from refresh tokens instead, which can be revoked. Token and refresh
+/// lifetimes depend on the account type: see [`Lifetimes::for_account`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lifetimes {
+    /// Pending sign-in (the sealed authorization request).
+    pub flow: Duration,
+    /// Authorization code. RFC 6749 §4.1.2 recommends at most 10 minutes.
+    pub code: Duration,
+    /// PAR `request_uri` (RFC 9126 §2.2 suggests 5 to 600 seconds).
+    pub par: Duration,
+    /// Device grant: its `device_code` and `user_code` (RFC 8628 §3.2 `expires_in`).
+    pub device: Duration,
+    /// Access and ID tokens of a regular account.
+    pub access_token: Duration,
+    /// A refresh-token family dies if unused this long.
+    pub refresh_idle: Duration,
+    /// A refresh-token family dies this long after sign-in, regardless of use.
+    pub refresh_absolute: Duration,
+    /// Access and ID tokens of an admin account. They carry `cluster-admin`, so they are
+    /// shorter.
+    pub admin_access_token: Duration,
+    /// The idle limit of an admin family if [`Settings::short_admin_idle`] is true.
+    pub admin_refresh_idle: Duration,
+}
+
+/// The lifetimes that apply to one account: see [`Lifetimes::for_account`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenLifetimes {
+    /// Access and ID tokens.
+    pub access_token: Duration,
+    /// Idle limit of the refresh-token family.
+    pub refresh_idle: Duration,
+    /// Absolute limit of the refresh-token family, from sign-in.
+    pub refresh_absolute: Duration,
+}
+
+impl Lifetimes {
+    /// The defaults: codes and PAR request URIs 60 s, pending sign-ins and device grants 10 min.
+    /// Regular accounts: tokens 10 min, refresh families 1 h idle. Admin accounts: tokens 5 min,
+    /// refresh families 15 min idle if several teams share the cluster or admins need a
+    /// device-bound passkey, else 1 h. Every family ends 12 h after sign-in.
+    ///
+    /// NIST SP 800-63B-4 sets the AAL2 reauthentication limits at 1 h idle and 24 h overall,
+    /// and the AAL3 limits at 15 min idle and 12 h overall ([sp800-63b]).
+    ///
+    /// [sp800-63b]: https://pages.nist.gov/800-63-4/sp800-63b.html
+    pub const DEFAULT: Self = Self {
+        flow: Duration::from_mins(10),
+        code: Duration::from_mins(1),
+        par: Duration::from_mins(1),
+        device: Duration::from_mins(10),
+        access_token: Duration::from_mins(10),
+        refresh_idle: Duration::from_hours(1),
+        refresh_absolute: Duration::from_hours(12),
+        admin_access_token: Duration::from_mins(5),
+        admin_refresh_idle: Duration::from_mins(15),
+    };
+
+    /// The lifetimes for an account of type `account` under `settings`.
+    #[must_use]
+    pub const fn for_account(&self, account: AccountType, settings: Settings) -> TokenLifetimes {
+        let (access_token, refresh_idle) = match account {
+            AccountType::Regular => (self.access_token, self.refresh_idle),
+            AccountType::Admin if settings.short_admin_idle() => {
+                (self.admin_access_token, self.admin_refresh_idle)
+            }
+            AccountType::Admin => (self.admin_access_token, self.refresh_idle),
+        };
+        TokenLifetimes {
+            access_token,
+            refresh_idle,
+            refresh_absolute: self.refresh_absolute,
+        }
+    }
+
+    /// The longest lifetime of any signed token, which signing keys must outlive.
+    #[must_use]
+    pub fn longest_signed_token(&self) -> Duration {
+        self.access_token.max(self.admin_access_token)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -228,6 +326,16 @@ mod tests {
             let url = BaseUrl::parse("issuer", ok).unwrap();
             assert_eq!(url.as_str(), ok);
             assert_eq!(url.join("/jwks"), format!("{ok}/jwks"));
+        }
+    }
+
+    #[test]
+    fn unusable_ports_are_refused() {
+        for port in ["", "bad", "65536", "0", "0080"] {
+            assert!(
+                BaseUrl::parse("issuer", &format!("https://login.example.com:{port}")).is_err(),
+                "{port}"
+            );
         }
     }
 

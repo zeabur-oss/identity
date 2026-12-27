@@ -11,10 +11,9 @@
 {{- $_ := set $pod.metadata "annotations" . }}
 {{- end }}
 {{- $spec := $pod.spec }}
-{{- range $key := list "imagePullSecrets" "nodeSelector" "tolerations" "affinity" }}
-{{- with index $.Values $key }}
-{{- $_ := set $spec $key . }}
-{{- end }}
+{{- $_ := merge $spec (fromYaml (include "identity.placement" $)) }}
+{{- with $.Values.imagePullSecrets }}
+{{- $_ := set $spec "imagePullSecrets" . }}
 {{- end }}
 {{- $container := index $spec.containers 0 }}
 {{- $_ := set $container "image" (include "identity.image" $) }}

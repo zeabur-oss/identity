@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/lib.sh
 
-(cd ui && bun ci && bun run fmt:check && bun run lint && bun run typecheck)
+(cd ui && bun ci && bun test && bun run fmt:check && bun run lint && bun run typecheck)
 ./scripts/build-ui.sh
 git diff --exit-code -- crates/zeabur-identity-ui/templates/ds.html
 ZEABUR_IDENTITY_UI_DIST="$PWD/ui/dist" cargo nextest run --locked -p zeabur-identity-ui -p zeabur-identity-signin

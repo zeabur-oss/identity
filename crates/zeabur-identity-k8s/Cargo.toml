@@ -19,6 +19,7 @@ zeabur-identity-store.workspace = true
 zeabur-identity-tls.workspace = true
 base64.workspace = true
 clap.workspace = true
+jiff.workspace = true
 futures-util.workspace = true
 k8s-openapi.workspace = true
 kube = { workspace = true, features = ["client", "runtime", "rustls-tls", "aws-lc-rs"] }

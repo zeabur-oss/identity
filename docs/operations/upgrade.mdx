@@ -29,6 +29,8 @@ kubectl -n "$NS" logs job/zeabur-identity-crds
 
 `helm rollback` keeps the newer CRDs.
 
+The setup Job follows the server’s `nodeSelector`, `tolerations` and `affinity`. Choose nodes that can reach the cluster API and access the required volumes. The Service sends sign-in requests only to Ready server pods.
+
 - **Argo CD** applies the CRDs itself when it syncs, and the Job doesn't run there. Keep `skipCrds` off. If an `OAuthClient` stays **OutOfSync** after the upgrade, Argo CD still compares it with the old CRD. Restart its application controller.
 - **Flux** runs the Job, so you don't need to set anything. Keep `upgrade.disableHooks` off.
 

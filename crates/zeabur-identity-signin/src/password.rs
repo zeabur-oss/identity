@@ -38,7 +38,6 @@ use zeabur_identity_core::guessing::DeviceKey;
 use zeabur_identity_core::password::{self, Hasher, ITERATIONS, Normalized, Verdict, Weakness};
 use zeabur_identity_core::totp::{RecoveryKey, Secret};
 use zeabur_identity_oauth::authorize::Authentication;
-use zeabur_identity_oauth::endpoints::FLOW_COOKIE;
 use zeabur_identity_store::{
     Consume, CredentialStore, Directory, Grant, GrantStore, PasswordRemoval, PasswordState,
     PasswordWrite, Saved, SetPassword, SetupStore, StoreError, StoredPassword, StoredTotp, User,
@@ -529,7 +528,8 @@ async fn sign_in_with<B: Backend>(
     identity: &mut Option<User>,
 ) -> Result<Response, Failure> {
     let Body(SameOrigin, request) = request?;
-    let flow = cookie(headers, FLOW_COOKIE).ok_or(NO_REQUEST)?;
+    let flow = crate::request_flow(headers)?;
+    zeabur_identity_oauth::endpoints::open_flow(&service.oauth, flow).ok_or(NO_REQUEST)?;
     let authentication = authenticate(service, headers, &request, identity).await?;
     let subject = authentication.subject.clone();
     let location = finish(&service.oauth, flow, authentication)
@@ -542,7 +542,7 @@ async fn sign_in_with<B: Backend>(
         },
     );
     service.passwords.remember(&mut response, headers, &subject);
-    crate::clear_cookie(&mut response, FLOW_COOKIE, "Lax");
+    crate::clear_flow(&mut response, flow);
     Ok(response)
 }
 
@@ -751,8 +751,7 @@ pub(crate) struct TotpRequest {
 
 #[derive(Serialize, JsonSchema)]
 #[schemars(rename = "PasswordSetUp")]
-pub(crate) struct SetUp<'a> {
-    username: &'a str,
+pub(crate) struct SetUp {
     /// Shown once; only their hashes are stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     recovery_codes: Option<Vec<String>>,
@@ -774,12 +773,8 @@ pub(crate) struct SetupOptions {
 #[derive(Serialize, JsonSchema)]
 #[schemars(rename = "TotpEnrolment")]
 pub(crate) struct Enrolment {
-    /// The secret in base32, for typing into the app.
-    secret: String,
-    /// The same secret in groups of four, as the page shows it.
+    /// The base32 secret in groups of four, for typing into the app.
     secret_display: String,
-    /// The `otpauth://` URI the QR code holds.
-    uri: String,
     qr: Qr,
     /// The secret sealed to the setup token, sent back with the password.
     sealed: String,
@@ -892,10 +887,8 @@ fn enrolment<B: Backend>(
         .seal(&offer.purpose(), secret.as_bytes())
         .map_err(Problem::internal)?;
     Ok(Enrolment {
-        secret: secret.base32(),
         secret_display: secret.grouped(),
         qr: qr(&uri)?,
-        uri,
         sealed,
     })
 }
@@ -1056,7 +1049,6 @@ async fn set_up_with<B: Backend>(
     let mut response = json(
         StatusCode::CREATED,
         &SetUp {
-            username: &token.user,
             recovery_codes: new.recovery_codes,
         },
     );

@@ -127,7 +127,7 @@ spec:
 EOF
 ```
 
-`displayName` is what the button says, up to 64 characters. Without it, the button shows the object name. `issuer` must use `https`. Add `scopes` under `openid` only if the provider needs more than `openid` to sign someone in.
+`displayName` is what the button says, up to 64 characters. Without it, the button shows the object name. `issuer` must use `https`. If the provider specifies a port, use a number from 1 to 65535. Add `scopes` under `openid` only if the provider needs more than `openid` to sign someone in.
 
 </Tab>
 

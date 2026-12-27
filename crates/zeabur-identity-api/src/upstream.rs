@@ -76,6 +76,14 @@ impl Issuer {
         if url.host().is_none() {
             return Err(invalid(WHAT, "no host"));
         }
+        if url.port() == Some(0)
+            || rest
+                .split('/')
+                .next()
+                .is_some_and(|host| host.ends_with(':'))
+        {
+            return Err(invalid(WHAT, "invalid port"));
+        }
         if !url.username().is_empty() || url.password().is_some() {
             return Err(invalid(WHAT, "user information"));
         }
@@ -270,6 +278,8 @@ mod tests {
             "https://[]".to_owned(),
             "https://github.com:not-a-port".to_owned(),
             "https://github.com:99999".to_owned(),
+            "https://github.com:0/realm".to_owned(),
+            "https://github.com:/realm".to_owned(),
             "https://\\\\github.com".to_owned(),
             "https://user:pass@github.com".to_owned(),
             "https://github.com?".to_owned(),

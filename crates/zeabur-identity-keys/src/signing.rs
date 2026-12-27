@@ -197,12 +197,6 @@ impl SigningKey {
         &self.kid
     }
 
-    /// The public key.
-    #[must_use]
-    pub const fn public_key(&self) -> &PublicKey {
-        &self.public
-    }
-
     /// The public JWK.
     #[must_use]
     pub fn jwk(&self) -> Jwk {
@@ -252,14 +246,14 @@ mod tests {
 
             let reloaded = SigningKey::from_pkcs8(alg, &key.to_pkcs8().unwrap()).unwrap();
             assert_eq!(reloaded.kid(), key.kid());
-            assert_eq!(reloaded.public_key(), key.public_key());
+            assert_eq!(reloaded.public(), key.public());
         }
     }
 
     #[test]
     fn rs256_keys_are_3072_bits() {
         let key = SigningKey::generate(Algorithm::Rs256).unwrap();
-        let PublicKey::Rsa { n, e } = key.public_key() else {
+        let PublicKey::Rsa { n, e } = key.public() else {
             panic!("not RSA")
         };
         assert_eq!(n.len(), 384);

@@ -153,6 +153,23 @@ mod tests {
     }
 
     #[test]
+    fn new_client_names_must_fit_the_grant_label() {
+        let crd = client::OAuthClient::crd();
+        let root = crd.spec.versions[0]
+            .schema
+            .as_ref()
+            .unwrap()
+            .open_api_v3_schema
+            .as_ref()
+            .unwrap();
+        let limit = registration::MAX_CLIENT_ID;
+        assert!(root.x_kubernetes_validations.iter().flatten().any(|rule| {
+            rule.optional_old_self == Some(true)
+                && rule.rule == format!("oldSelf.hasValue() || size(self.metadata.name) <= {limit}")
+        }));
+    }
+
+    #[test]
     fn new_users_must_have_their_username_as_their_name() {
         let crd = user::User::crd();
         let root = crd.spec.versions[0]

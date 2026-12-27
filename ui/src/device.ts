@@ -39,6 +39,7 @@ async function once(step: () => Promise<void>): Promise<void> {
   } catch {
     say("error", text("msgError"))
   } finally {
+    say("status", "")
     busy = false
   }
 }
@@ -60,7 +61,7 @@ async function confirm(approval: string): Promise<void> {
   const shown = { client, audience, "user-code": user_code, user: username }
   for (const [id, value] of Object.entries(shown))
     write(document.getElementById(`confirm-${id}`), value)
-  show(["enter-header"], false)
+  show(["enter-header", "retry"], false)
   show(["confirm-header", "confirm"], true)
   listen("approve", approval, true)
   listen("deny", approval, false)
@@ -89,7 +90,10 @@ if (form && approval) {
   history.replaceState(null, "", window.location.pathname)
   languageLinks(new URLSearchParams({ approval }).toString())
   show(["device"], false)
-  void once(() => confirm(approval))
+  show(["retry"], true)
+  const retry = () => void once(() => confirm(approval))
+  document.getElementById("retry")?.addEventListener("click", retry)
+  retry()
 } else {
   languageLinks("")
   form?.addEventListener("submit", (event) => {

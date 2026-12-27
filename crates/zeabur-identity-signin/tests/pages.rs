@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use axum::Router;
     use axum::body::Body;
@@ -12,6 +13,7 @@ mod tests {
     use tower::ServiceExt as _;
     use zeabur_identity_api::client::ClientType;
     use zeabur_identity_api::upstream::{Issuer, ProviderId};
+    use zeabur_identity_core::account::Settings;
     use zeabur_identity_core::clock::SystemClock;
     use zeabur_identity_core::config::BaseUrl;
     use zeabur_identity_core::crypto::Sealer;
@@ -25,7 +27,10 @@ mod tests {
     use zeabur_identity_signin::upstream::provider::{
         ClientSecret, GOOGLE_ISSUER, GitHubEndpoints, Provider, Providers,
     };
-    use zeabur_identity_store::{Client, MemoryCredentialStore, MemoryDirectory, MemoryGrantStore};
+    use zeabur_identity_store::{
+        App, Client, Directory, MemoryCredentialStore, MemoryDirectory, MemoryGrantStore,
+        StoreError, User,
+    };
     use zeabur_identity_ui::CSP;
 
     const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
@@ -126,7 +131,45 @@ mod tests {
         }
     }
 
+    struct PageDirectory {
+        inner: MemoryDirectory,
+        unavailable: Arc<AtomicBool>,
+    }
+
+    impl Directory for PageDirectory {
+        async fn client(&self, id: &str) -> Result<Option<Client>, StoreError> {
+            if self.unavailable.load(Ordering::Relaxed) {
+                return Err(StoreError::backend("unavailable"));
+            }
+            self.inner.client(id).await
+        }
+
+        fn apps(&self) -> Vec<App> {
+            self.inner.apps()
+        }
+
+        fn client_name(&self, id: &str) -> Option<String> {
+            self.inner.client_name(id)
+        }
+
+        async fn user(&self, name: &str) -> Result<Option<User>, StoreError> {
+            self.inner.user(name).await
+        }
+
+        async fn user_by_subject(&self, subject: &str) -> Result<Option<User>, StoreError> {
+            self.inner.user_by_subject(subject).await
+        }
+
+        async fn settings(&self) -> Result<Settings, StoreError> {
+            self.inner.settings().await
+        }
+    }
+
     async fn app_with(providers: Arc<Providers>) -> Router {
+        pages_with(providers, Arc::default()).await
+    }
+
+    async fn pages_with(providers: Arc<Providers>, unavailable: Arc<AtomicBool>) -> Router {
         let manager = KeyManager::new(
             MemoryKeyStore::default(),
             SystemClock,
@@ -149,7 +192,10 @@ mod tests {
         let server = Arc::new(AuthorizationServer {
             issuer: BaseUrl::parse("issuer", "https://login.example.com").unwrap(),
             lifetimes: Lifetimes::DEFAULT,
-            directory,
+            directory: PageDirectory {
+                inner: directory,
+                unavailable,
+            },
             grants: MemoryGrantStore::new(MemoryCredentialStore::default()),
             clock: SystemClock,
             keys: manager.subscribe(),
@@ -165,6 +211,14 @@ mod tests {
         status: StatusCode,
         headers: HeaderMap,
         body: String,
+    }
+
+    fn login(cookie: &str) -> String {
+        let (name, _) = cookie.split_once('=').unwrap();
+        format!(
+            "/login?flow={}",
+            name.strip_prefix(&format!("{FLOW_COOKIE}-")).unwrap()
+        )
     }
 
     async fn get(app: &Router, uri: &str, headers: &[(&str, &str)]) -> Page {
@@ -266,9 +320,15 @@ mod tests {
             .next()
             .unwrap()
             .to_owned();
-        assert!(cookie.starts_with(FLOW_COOKIE));
+        assert_eq!(authorize.headers[header::LOCATION], login(&cookie));
+        let other = pending_request(&app).await;
+        let both = format!("{other}; {cookie}");
+        let first = get(&app, &login(&cookie), &[("cookie", &both)]).await;
+        assert!(first.body.contains("value=\"alice\""));
+        let second = get(&app, &login(&other), &[("cookie", &both)]).await;
+        assert!(!second.body.contains("value=\"alice\""));
 
-        let page = get(&app, "/login", &[("cookie", &cookie)]).await;
+        let page = get(&app, &login(&cookie), &[("cookie", &cookie)]).await;
         assert_eq!(page.status, StatusCode::OK);
         assert_hardened(&page);
         assert!(page.body.contains("Cluster Dashboard"));
@@ -328,7 +388,7 @@ mod tests {
             .next()
             .unwrap()
             .to_owned();
-        let page = get(&app, "/login", &[("cookie", &cookie)]).await;
+        let page = get(&app, &login(&cookie), &[("cookie", &cookie)]).await;
         assert_hardened(&page);
         assert!(!page.body.contains("<script>alert"));
         assert!(
@@ -345,7 +405,12 @@ mod tests {
             ("zh-TW", "開始的。開啟要使用"),
             ("zh-CN", "发起的。打开要使用"),
         ] {
-            let page = get(&app, &format!("/login?lang={lang}"), &[("cookie", &cookie)]).await;
+            let page = get(
+                &app,
+                &format!("{}&lang={lang}", login(&cookie)),
+                &[("cookie", &cookie)],
+            )
+            .await;
             let ended = section(
                 &page.body,
                 "<div id=\"ended-header\" hidden",
@@ -406,6 +471,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_client_read_preserves_the_request() {
+        let unavailable = Arc::new(AtomicBool::new(false));
+        let app = pages_with(Arc::default(), Arc::clone(&unavailable)).await;
+        let cookie = pending_request(&app).await;
+        let headers = [("cookie", cookie.as_str())];
+        unavailable.store(true, Ordering::Relaxed);
+        for path in [login(&cookie), "/setup".to_owned()] {
+            let page = get(&app, &path, &headers).await;
+            assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(!page.body.contains("Nothing to sign in to"));
+            assert!(!page.headers.contains_key(header::SET_COOKIE));
+        }
+        unavailable.store(false, Ordering::Relaxed);
+        let page = get(&app, &login(&cookie), &headers).await;
+        assert_eq!(page.status, StatusCode::OK);
+        assert!(page.body.contains("id=\"sign-in\""));
+    }
+
+    #[tokio::test]
     async fn setup_leads_to_the_pending_sign_in_or_the_apps() {
         let app = app().await;
         // Without a request, enrolment ends with the apps to open.
@@ -420,7 +504,7 @@ mod tests {
         let page = get(&app, "/setup", &[("cookie", &cookie)]).await;
         assert_hardened(&page);
         let done = section(&page.body, "<div id=\"done-header\"", "<form");
-        assert!(done.contains("href=\"/login\""));
+        assert!(done.contains(&login(&cookie)));
         assert!(done.contains("Continue to Cluster Dashboard"));
         assert!(!done.contains(HOME));
 
@@ -763,7 +847,7 @@ mod tests {
             .next()
             .unwrap()
             .to_owned();
-        let page = get(&app, "/login", &[("cookie", &cookie)]).await;
+        let page = get(&app, &login(&cookie), &[("cookie", &cookie)]).await;
         assert!(page.body.contains("data-provider"));
     }
 
@@ -799,7 +883,7 @@ mod tests {
                 set.iter().map(|(id, label, _)| (*id, *label)).collect();
 
             let cookie = pending_request(&app).await;
-            let login = get(&app, "/login", &[("cookie", &cookie)]).await;
+            let login = get(&app, &login(&cookie), &[("cookie", &cookie)]).await;
             assert_hardened(&login);
             assert_offers(&login, "id=\"sign-in\"", &expected);
 
@@ -840,7 +924,7 @@ mod tests {
                 .next()
                 .unwrap()
                 .to_owned();
-            let page = get(&app, "/login", &[("cookie", &cookie)]).await;
+            let page = get(&app, &login(&cookie), &[("cookie", &cookie)]).await;
             assert!(page.body.contains("Cluster Dashboard"), "{extra}");
             assert_offers(&page, "id=\"sign-in\"", &expected);
         }
@@ -853,7 +937,11 @@ mod tests {
         let providers = registry(&["github"]);
         let app = app_with(Arc::clone(&providers)).await;
         let cookie = pending_request(&app).await;
-        let pages = [("/login", "id=\"sign-in\""), ("/setup", "id=\"setup\"")];
+        let login = login(&cookie);
+        let pages = [
+            (login.as_str(), "id=\"sign-in\""),
+            ("/setup", "id=\"setup\""),
+        ];
         let check = async |expected: &[(&str, &str)]| {
             for (path, passkey) in pages {
                 let page = get(&app, path, &[("cookie", &cookie)]).await;

@@ -32,6 +32,34 @@ mod tests {
     }
 
     #[test]
+    fn unusable_server_settings_fail_before_rendering() {
+        for setting in ["--refresh-idle=13h", "--token-lifetime=20s", "--unknown"] {
+            let output = run(&[
+                "manifests",
+                "--issuer=https://login.example.com",
+                "--image=identity",
+                "--output=json",
+                "--serve-arg",
+                setting,
+            ]);
+            assert!(!output.status.success(), "{setting}");
+            assert_eq!(report(&output).kind, "invalid_command_line");
+        }
+    }
+
+    #[test]
+    fn server_settings_are_checked_together() {
+        let output = run(&[
+            "manifests",
+            "--issuer=https://login.example.com",
+            "--image=identity",
+            "--serve-arg=--refresh-idle=13h",
+            "--serve-arg=--refresh-absolute=24h",
+        ]);
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    #[test]
     fn a_missing_value_exits_4_and_names_the_flag() {
         let output = run(&["manifests", "--output", "json"]);
         assert_eq!(output.status.code(), Some(4));
