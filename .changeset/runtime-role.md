@@ -1,7 +1,7 @@
 ---
-default: security
+default: patch
 ---
 
-# The server Role follows the operations each resource needs
+# The server's Role lists only the operations it uses
 
-Identity updates sessions through their status and deletes them individually. It reads credentials by name or by listing them, and follows provider changes with a list and watch.
+The Helm chart and `zeabur-identityctl rbac` write a shorter Role for the server. Apply it with the upgrade, as usual.

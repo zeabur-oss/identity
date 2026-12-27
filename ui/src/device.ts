@@ -68,7 +68,7 @@ async function confirm(approval: string): Promise<void> {
   const shown = { client, audience, "user-code": user_code, user: username }
   for (const [id, value] of Object.entries(shown))
     write(document.getElementById(`confirm-${id}`), value)
-  show(["enter-header"], false)
+  show(["enter-header", "retry"], false)
   show(["confirm-header", "confirm"], true)
   document.getElementById("confirm-header")?.focus()
   listen("approve", approval, true)
