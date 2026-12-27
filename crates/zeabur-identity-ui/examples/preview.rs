@@ -464,7 +464,7 @@ async fn device_decision(body: String) -> Response {
 fn problem(h: &HeaderMap, refusal: &str) -> Response {
     let m = lang(None, h).messages();
     let (status, detail, field) = match refusal {
-        "setup-invalid" => (StatusCode::UNAUTHORIZED, m.setup_invalid, None),
+        "setup-invalid" => (StatusCode::UNAUTHORIZED, m.err_setup_link.cause, None),
         "device-code-not-found" => (StatusCode::BAD_REQUEST, m.device_code_not_found, None),
         "password-held" => (StatusCode::TOO_MANY_REQUESTS, m.password_held, None),
         "held-here" => (

@@ -189,7 +189,6 @@ pub struct Messages {
     pub setup_done_title: &'static str,
     pub setup_done_body: &'static str,
     pub setup_done_continue_body: &'static str,
-    pub setup_invalid: &'static str,
     pub setup_missing_token: &'static str,
     pub error_title: &'static str,
     pub error_body: &'static str,

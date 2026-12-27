@@ -1476,7 +1476,11 @@ mod tests {
             let response = h.app.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             let body: Problem = read_json(response).await;
-            assert_eq!(body.detail, messages.messages().setup_invalid, "{lang}");
+            assert_eq!(
+                body.detail,
+                messages.messages().err_setup_link.cause,
+                "{lang}"
+            );
             assert_eq!(body.next.as_deref(), Some("new-link"));
             assert!(!body.refresh);
         }
