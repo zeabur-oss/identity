@@ -493,7 +493,7 @@ async fn callback<B: Backend, H: HttpClient>(
             values.next().is_none().then_some(value.as_str())
         };
         let state = param("state").ok_or(("invalid_pending", ErrorReason::StateMismatch, None))?;
-        let name = crate::find_prompt(&headers, UPSTREAM_COOKIE, state)
+        let name = crate::find_prompt(&headers, UPSTREAM_COOKIE, |id| id == state)
             .ok_or(("invalid_pending", ErrorReason::StateMismatch, None))?
             .to_owned();
         let pending: Option<Pending> = cookie(&headers, &name)

@@ -256,12 +256,16 @@ fn prompt_cookie(prefix: &str, purpose: &str, binding: Option<&str>, id: &str) -
     format!("{prefix}-{}.{id}", hex(owner.get(..8).unwrap_or(&owner)))
 }
 
-/// The name of the cookie that holds the prompt `id`.
-fn find_prompt<'a>(headers: &'a HeaderMap, prefix: &str, id: &str) -> Option<&'a str> {
+/// The name of the cookie whose prompt has the ID that `is` accepts.
+fn find_prompt<'a>(
+    headers: &'a HeaderMap,
+    prefix: &str,
+    is: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
     cookies(headers).map(|(name, _)| name).find(|name| {
         name.strip_prefix(prefix)
             .and_then(|rest| rest.split_once('.'))
-            .is_some_and(|(_, found)| found == id)
+            .is_some_and(|(_, id)| !id.is_empty() && is(id))
     })
 }
 
@@ -284,16 +288,16 @@ fn set_prompt(
     set_cookie_with(response, name, sealed, max_age.as_secs(), same_site);
 }
 
+/// The name of the cookie of the prompt that `client_data` answers. It holds the prompt's
+/// challenge as text, and the check of the answer compares the two again.
 fn ceremony_cookie(headers: &HeaderMap, client_data: &[u8]) -> Result<String, Problem> {
-    #[derive(Deserialize)]
-    struct ClientData {
-        challenge: String,
-    }
-    let data: ClientData =
-        serde_json::from_slice(client_data).map_err(|_invalid| CEREMONY_EXPIRED)?;
-    find_prompt(headers, CEREMONY_COOKIE, &data.challenge)
-        .map(str::to_owned)
-        .ok_or(CEREMONY_EXPIRED)
+    find_prompt(headers, CEREMONY_COOKIE, |id| {
+        client_data
+            .windows(id.len())
+            .any(|part| part == id.as_bytes())
+    })
+    .map(str::to_owned)
+    .ok_or(CEREMONY_EXPIRED)
 }
 
 /// Answers with the options of a prompt and seals its state into a cookie.
