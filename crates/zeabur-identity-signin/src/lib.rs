@@ -310,7 +310,7 @@ pub(crate) fn clean_label(label: Option<&str>) -> Option<String> {
 /// any. The account page shows a passkey without a label by its creation date.
 pub(crate) fn new_passkey(
     passkey: &Passkey,
-    user: &str,
+    user: &User,
     response: &RegisterPublicKeyCredential,
     label: Option<&str>,
     now: UnixTime,
@@ -318,7 +318,8 @@ pub(crate) fn new_passkey(
     let credential_id: Vec<u8> = AsRef::<[u8]>::as_ref(passkey.cred_id()).to_vec();
     Ok(NewPasskey {
         name: credential_name(&credential_id),
-        user: user.to_owned(),
+        user: user.name.clone(),
+        user_subject: user.subject.clone(),
         credential_id: URL_SAFE_NO_PAD.encode(&credential_id),
         record: serde_json::to_string(passkey).map_err(Problem::internal)?,
         label: clean_label(label),
@@ -668,34 +669,30 @@ async fn setup_finish<B: Backend>(
         {
             return Err(CEREMONY_EXPIRED);
         }
-        // Consume the token before storing the passkey: if two registrations race, only the one
-        // that consumed the token may add a credential.
-        if service.setup.consume(&token).await.map_err(Problem::internal)? == Consume::AlreadyUsed {
-            return Err(SETUP_INVALID);
-        }
         let stored = new_passkey(
             &passkey,
-            &token.user,
+            &owner,
             &request.credential,
             request.label.as_deref(),
             now,
         )?;
-        match service
-            .credentials
-            .create(&stored)
-            .await
-            .map_err(Problem::internal)?
-        {
-            CreateCredential::Created => {}
-            CreateCredential::AlreadyExists => {
-                return Err(Problem::new(
+        let create = async |dry_run| {
+            match service.credentials.create(&stored, dry_run).await.map_err(Problem::internal)? {
+                CreateCredential::Created => Ok(()),
+                CreateCredential::AlreadyExists => Err(Problem::new(
                     StatusCode::CONFLICT,
                     "passkey-exists",
                     "This passkey is already registered. Sign in with it instead.",
                 )
-                .detail(|m| m.setup_passkey_exists));
+                .detail(|m| m.setup_passkey_exists)),
             }
+        };
+        create(true).await?;
+        // Only the registration that consumes the token may store a credential.
+        if service.setup.consume(&token).await.map_err(Problem::internal)? == Consume::AlreadyUsed {
+            return Err(SETUP_INVALID);
         }
+        create(false).await?;
         let audit = Audit {
             credential: Some(stored.name.clone()),
             aaguid: stored.aaguid.clone(),

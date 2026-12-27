@@ -2,7 +2,7 @@
 //!
 //! The cluster admin runs `zeabur-identityctl setup-link` with their own kubeconfig. It creates the
 //! `User` as an admin account (`accountType: Admin`). With `--reset` the `User` must exist, and the
-//! command also removes the user's pending links, old passkeys and sessions. It writes the Secret
+//! command also removes the user's pending links, credentials and sessions. It writes the Secret
 //! `zeabur-identity-setup` holding only the SHA-256 of a fresh 256-bit token. Zeabur Identity's
 //! service account can only `get` and `delete` that Secret, so it can redeem a token but never
 //! create one.
@@ -16,7 +16,7 @@
 //! every earlier one. Redeeming a link first deletes the user's other links. The token travels in
 //! the URL fragment, which browsers do not send to servers or proxies.
 //!
-//! A user who already has passkeys or linked accounts gets a setup link or an invitation only with
+//! A user who already has credentials gets a setup link or an invitation only with
 //! `--reset`, which also deletes the user's credentials and grants. Otherwise the link's holder
 //! could add a passkey to an account that someone else controls. A credential owned by an earlier
 //! `User` of the same name does not count.
@@ -28,13 +28,10 @@
 //! `Event` fails, no link is stored.
 //!
 //! Reset deletes the user's setup Secret and invitations first, then credentials, then grants. Each
-//! link can enrol another passkey, so none may remain. A setup Secret of another user stays.
-//! Credentials are listed after the links are gone, and each is deleted by its UID. One owned by
-//! an earlier `User` of the same name stays, and so does one stored after the list. Reset always
-//! does all of these steps, because a retry cannot use a missing credential as evidence that the
-//! grants are gone. No setup Secret is written until every deletion succeeds. An enrolment that
-//! redeemed its link before the reset but stores its passkey after the credentials are listed
-//! survives the reset. That window is one request long.
+//! invitation, credential and grant is deleted by UID. Objects owned by a different User UID
+//! and objects created after their kind was listed stay. A setup Secret of another user stays.
+//! A retry repeats all three steps. No link is issued until every deletion succeeds.
+//! An enrolment already in progress can still store a credential after the list.
 //! `kubectl get zbcred -l identity.zeabur.com/user=<name>` shows such a credential. The reset
 //! revokes refresh tokens on a security event, as [RFC 9700 §4.14.2] permits.
 //!
@@ -48,8 +45,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::Secret;
-use kube::api::{Api, DeleteParams, ListParams, ObjectMeta, PostParams};
-use kube::{Client, Resource as _, ResourceExt as _};
+use kube::api::{Api, ListParams, ObjectMeta, PostParams};
+use kube::{Client, Resource, ResourceExt as _};
 use thiserror::Error;
 use zeabur_identity_api::credential::Credential;
 use zeabur_identity_api::grant::Grant;
@@ -269,9 +266,13 @@ async fn other_links(
         let of_user = ListParams::default().fields(&format!("spec.user={}", token.user));
         let links = list_all(invitations, of_user).await;
         others.invitations = links.map_err(StoreError::backend)?;
-        others
-            .invitations
-            .retain(|link| Some(link.name_any().as_str()) != own);
+        others.invitations.retain(|link| {
+            link.metadata.name.as_deref() != own
+                && !owned_by_another(
+                    &link.metadata,
+                    token.user_subject.as_deref().unwrap_or_default(),
+                )
+        });
     }
     Ok(others)
 }
@@ -405,15 +406,17 @@ async fn delete_setup_secret(
     .await
 }
 
-/// The credentials with the label of `user`, without those owned by another `User` UID.
-async fn credentials_of(
-    api: &Api<Credential>,
+async fn objects_of<K>(
+    api: &Api<K>,
     selector: &ListParams,
     subject: &str,
-) -> Result<Vec<Credential>, LinkError> {
-    let mut credentials = list_all(api, selector.clone()).await?;
-    credentials.retain(|credential| !owned_by_another(&credential.metadata, subject));
-    Ok(credentials)
+) -> Result<Vec<K>, LinkError>
+where
+    K: Resource + Clone + serde::de::DeserializeOwned + std::fmt::Debug,
+{
+    let mut objects = list_all(api, selector.clone()).await?;
+    objects.retain(|object| !owned_by_another(object.meta(), subject));
+    Ok(objects)
 }
 
 /// Refuses a link for `user` if the user can already sign in, unless `reset` is true. With
@@ -429,9 +432,7 @@ pub(crate) async fn prepare_enrolment(
     let selector = ListParams::default().labels(&format!("{USER_LABEL}={username}"));
     let credentials: Api<Credential> = Api::namespaced(client.clone(), namespace);
     if !reset {
-        let count = credentials_of(&credentials, &selector, &subject)
-            .await?
-            .len();
+        let count = objects_of(&credentials, &selector, &subject).await?.len();
         return if count == 0 {
             Ok(())
         } else {
@@ -444,17 +445,17 @@ pub(crate) async fn prepare_enrolment(
     // Pending links first: each could enrol a passkey into the recovered account.
     delete_setup_secret(client, namespace, &subject).await?;
     let invitations: Api<Invitation> = Api::namespaced(client.clone(), namespace);
-    invitations
-        .delete_collection(&DeleteParams::default(), &selector)
-        .await?;
-    for credential in credentials_of(&credentials, &selector, &subject).await? {
+    for invitation in objects_of(&invitations, &selector, &subject).await? {
+        delete_same(&invitations, &invitation).await?;
+    }
+    for credential in objects_of(&credentials, &selector, &subject).await? {
         delete_same(&credentials, &credential).await?;
     }
     // End the user's refresh-token families too: whoever held the old passkeys is out.
     let grants: Api<Grant> = Api::namespaced(client.clone(), namespace);
-    grants
-        .delete_collection(&DeleteParams::default(), &selector)
-        .await?;
+    for grant in objects_of(&grants, &selector, &subject).await? {
+        delete_same(&grants, &grant).await?;
+    }
     Ok(())
 }
 

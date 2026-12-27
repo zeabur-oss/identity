@@ -698,6 +698,8 @@ pub struct NewPasskey {
     pub name: String,
     /// `User` object name.
     pub user: String,
+    /// UID of the user who registered the passkey.
+    pub user_subject: String,
     /// Credential ID, base64url.
     pub credential_id: String,
     /// The serialized relying-party credential record (public key and flags).
@@ -745,7 +747,7 @@ pub enum Rename {
 pub enum Removal {
     /// Deleted.
     Removed,
-    /// It is the user's only passkey, so it stays.
+    /// It is the user's only working passkey, so it stays.
     LastPasskey,
     /// The user has no such passkey.
     NotFound,
@@ -758,7 +760,7 @@ pub enum Removal {
 pub enum Unlink {
     /// Deleted.
     Unlinked,
-    /// It is the user's only credential, so it stays.
+    /// It is the user's only working credential, so it stays.
     LastCredential,
     /// The user has no such linked account.
     NotFound,
@@ -771,7 +773,7 @@ pub enum Unlink {
 pub enum PasswordRemoval {
     /// Deleted, with its authenticator and recovery codes.
     Removed,
-    /// The user has no passkey or linked account, so it stays.
+    /// The user has no other working credential, so it stays.
     LastCredential,
     /// The password or the user's other credentials changed since they were read. Nothing was
     /// deleted. Retrying is safe.
@@ -970,7 +972,7 @@ pub enum Saved {
 /// Outcome of [`CredentialStore::set_password`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SetPassword {
-    /// Written. The password's new credential version.
+    /// The new credential version. A check returns no usable version.
     Saved(String),
     /// The stored password is not what the caller may write over; nothing was written.
     Conflict,
@@ -979,6 +981,8 @@ pub enum SetPassword {
 /// What [`CredentialStore::set_password`] may write over.
 #[derive(Debug, Clone, Copy)]
 pub enum PasswordWrite<'a> {
+    /// Checks whether adding this password would succeed without writing it.
+    Check,
     /// Adds a password; [`SetPassword::Conflict`] if the user has one.
     Add,
     /// Replaces this stored password; [`SetPassword::Conflict`] if it changed since it was read.
@@ -996,20 +1000,22 @@ pub enum CreateCredential {
 
 /// Passkeys and linked identities.
 pub trait CredentialStore: Send + Sync + 'static {
-    /// Stores a passkey unless its credential ID is already registered.
+    /// Creates a passkey unless already registered. A dry run checks without storing it.
     fn create(
         &self,
         passkey: &NewPasskey,
+        dry_run: bool,
     ) -> impl Future<Output = Result<CreateCredential, StoreError>> + Send;
     /// Reads a passkey by object name.
     fn get(
         &self,
         name: &str,
     ) -> impl Future<Output = Result<Option<StoredPasskey>, StoreError>> + Send;
-    /// Links an upstream account unless it is linked already (to anyone).
+    /// Links an account unless already linked. A dry run checks without storing it.
     fn link(
         &self,
         external: &NewExternal,
+        dry_run: bool,
     ) -> impl Future<Output = Result<CreateCredential, StoreError>> + Send;
     /// The user an upstream account (by credential name) is linked to. Callers check
     /// [`LinkedAccount::signs_in_as`] before they sign anyone in.
@@ -1033,12 +1039,12 @@ pub trait CredentialStore: Send + Sync + 'static {
         label: &str,
     ) -> impl Future<Output = Result<Rename, StoreError>> + Send;
 
-    /// Deletes one of `user`'s passkeys unless it is their last. Two concurrent removals of
-    /// different passkeys must never both succeed when only two exist.
+    /// Protects the last passkey in `working` even when two removals race.
     fn remove(
         &self,
         user: &User,
         name: &str,
+        working: &[&str],
     ) -> impl Future<Output = Result<Removal, StoreError>> + Send;
 
     /// The upstream accounts that sign in as `user`, read from storage: linked to the user's
@@ -1048,13 +1054,12 @@ pub trait CredentialStore: Send + Sync + 'static {
         user: &User,
     ) -> impl Future<Output = Result<Vec<LinkedSummary>, StoreError>> + Send;
 
-    /// Deletes one of `user`'s linked accounts if the user keeps another credential (a passkey,
-    /// a password or another linked account). Two concurrent unlinks must never both succeed when
-    /// they would leave the user with no credential.
+    /// Deletes a linked account unless it is the last remaining credential in `working`.
     fn unlink(
         &self,
         user: &User,
         name: &str,
+        working: &[&str],
     ) -> impl Future<Output = Result<Unlink, StoreError>> + Send;
 
     /// Records that the passkey `name` signed in at `now`. Best effort: callers skip it when
@@ -1091,13 +1096,12 @@ pub trait CredentialStore: Send + Sync + 'static {
         state: &PasswordState,
     ) -> impl Future<Output = Result<Saved, StoreError>> + Send;
 
-    /// Deletes the password of `user`, with its authenticator, if it is still `stored` and the
-    /// user keeps a passkey or a linked account. A removal racing an unlink must never leave the
-    /// user with no credential.
+    /// Deletes `stored` unless it changed or is the last remaining credential in `working`.
     fn remove_password(
         &self,
         user: &User,
         stored: &StoredPassword,
+        working: &[&str],
     ) -> impl Future<Output = Result<PasswordRemoval, StoreError>> + Send;
 }
 
@@ -1225,10 +1229,13 @@ impl CredentialStore for MemoryCredentialStore {
     fn create(
         &self,
         passkey: &NewPasskey,
+        dry_run: bool,
     ) -> impl Future<Output = Result<CreateCredential, StoreError>> + Send {
         let mut passkeys = self.passkeys.lock().unwrap_or_else(PoisonError::into_inner);
         let outcome = if passkeys.contains_key(&passkey.name) {
             CreateCredential::AlreadyExists
+        } else if dry_run {
+            CreateCredential::Created
         } else {
             passkeys.insert(
                 passkey.name.clone(),
@@ -1261,6 +1268,7 @@ impl CredentialStore for MemoryCredentialStore {
     fn link(
         &self,
         external: &NewExternal,
+        dry_run: bool,
     ) -> impl Future<Output = Result<CreateCredential, StoreError>> + Send {
         let mut externals = self
             .externals
@@ -1268,6 +1276,7 @@ impl CredentialStore for MemoryCredentialStore {
             .unwrap_or_else(PoisonError::into_inner);
         let outcome = match externals.entry(external.name()) {
             Entry::Occupied(_) => CreateCredential::AlreadyExists,
+            Entry::Vacant(_) if dry_run => CreateCredential::Created,
             Entry::Vacant(entry) => {
                 entry.insert((
                     LinkedAccount {
@@ -1340,18 +1349,18 @@ impl CredentialStore for MemoryCredentialStore {
         &self,
         user: &User,
         name: &str,
+        working: &[&str],
     ) -> impl Future<Output = Result<Removal, StoreError>> + Send {
         let mut passkeys = self.passkeys.lock().unwrap_or_else(PoisonError::into_inner);
-        let owned = passkeys
-            .values()
-            .filter(|stored| stored.passkey.user == user.name)
-            .count();
+        let other = passkeys.iter().any(|(key, stored)| {
+            key != name && stored.passkey.user == user.name && working.contains(&key.as_str())
+        });
         let target = passkeys
             .get(name)
             .is_some_and(|stored| stored.passkey.user == user.name);
         let outcome = if !target {
             Removal::NotFound
-        } else if owned < 2 {
+        } else if working.contains(&name) && !other {
             Removal::LastPasskey
         } else {
             passkeys.remove(name);
@@ -1387,6 +1396,7 @@ impl CredentialStore for MemoryCredentialStore {
         &self,
         user: &User,
         name: &str,
+        working: &[&str],
     ) -> impl Future<Output = Result<Unlink, StoreError>> + Send {
         let passkeys = self.passkeys.lock().unwrap_or_else(PoisonError::into_inner);
         let mut externals = self
@@ -1394,27 +1404,28 @@ impl CredentialStore for MemoryCredentialStore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let owned = |linked: &LinkedAccount| linked.signs_in_as(user);
-        let password = usize::from(
-            self.passwords
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains_key(&password_credential_name(&user.subject)),
-        );
-        let others = passkeys
-            .values()
-            .filter(|stored| stored.passkey.user == user.name)
-            .count()
-            + password
-            + externals
-                .iter()
-                .filter(|(other, (linked, ..))| other.as_str() != name && owned(linked))
-                .count();
+        let password = password_credential_name(&user.subject);
+        let others = working.iter().any(|&other| {
+            other != name
+                && (passkeys
+                    .get(other)
+                    .is_some_and(|key| key.passkey.user == user.name)
+                    || externals
+                        .get(other)
+                        .is_some_and(|(linked, ..)| owned(linked))
+                    || (other == password
+                        && self
+                            .passwords
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .contains_key(other)))
+        });
         let outcome = if !externals
             .get(name)
             .is_some_and(|(linked, ..)| owned(linked))
         {
             Unlink::NotFound
-        } else if others == 0 {
+        } else if working.contains(&name) && !others {
             Unlink::LastCredential
         } else {
             externals.remove(name);
@@ -1478,10 +1489,12 @@ impl CredentialStore for MemoryCredentialStore {
             .unwrap_or_else(PoisonError::into_inner);
         let current = passwords.get(&name).map(|p| p.version.clone());
         let allowed = match write {
-            PasswordWrite::Add => current.is_none(),
+            PasswordWrite::Check | PasswordWrite::Add => current.is_none(),
             PasswordWrite::Replace(read) => current.as_deref() == Some(read.version.as_str()),
         };
-        let outcome = if allowed {
+        let outcome = if allowed && matches!(write, PasswordWrite::Check) {
+            SetPassword::Saved(String::new())
+        } else if allowed {
             let credential_version = self.next_version();
             passwords.insert(
                 name.clone(),
@@ -1528,6 +1541,7 @@ impl CredentialStore for MemoryCredentialStore {
         &self,
         user: &User,
         stored: &StoredPassword,
+        working: &[&str],
     ) -> impl Future<Output = Result<PasswordRemoval, StoreError>> + Send {
         // The same lock order as `unlink`.
         let passkeys = self.passkeys.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1539,16 +1553,18 @@ impl CredentialStore for MemoryCredentialStore {
             .passwords
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let others = passkeys
-            .values()
-            .any(|other| other.passkey.user == user.name)
-            || externals
-                .values()
-                .any(|(linked, ..)| linked.signs_in_as(user));
+        let others = working.iter().any(|&other| {
+            passkeys
+                .get(other)
+                .is_some_and(|key| key.passkey.user == user.name)
+                || externals
+                    .get(other)
+                    .is_some_and(|(linked, ..)| linked.signs_in_as(user))
+        });
         let name = password_credential_name(&user.subject);
         let outcome = if passwords.get(&name).map(|p| p.version.as_str()) != Some(&stored.version) {
             PasswordRemoval::Conflict
-        } else if !others {
+        } else if working.contains(&name.as_str()) && !others {
             PasswordRemoval::LastCredential
         } else {
             passwords.remove(&name);
@@ -1640,8 +1656,12 @@ impl SetupStore for MemorySetupStore {
         let mut slot = self.token.lock().unwrap_or_else(PoisonError::into_inner);
         let stored = own.map_or(slot.as_ref(), |name| invitations.get(name));
         let outcome = if stored.is_some_and(|stored| stored.version == token.version) {
-            invitations.retain(|_, link| link.user != token.user);
-            slot.take_if(|setup| setup.user == token.user);
+            invitations.retain(|_, link| {
+                link.user != token.user || link.user_subject != token.user_subject
+            });
+            slot.take_if(|setup| {
+                setup.user == token.user && setup.user_subject == token.user_subject
+            });
             Consume::Consumed
         } else {
             Consume::AlreadyUsed

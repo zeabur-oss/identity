@@ -53,6 +53,9 @@ mod tests {
         events: Vec<Event>,
         /// Answer every `PUT` of an object, but not of a status, with a server error.
         refuse_replace: bool,
+        fail_create: Option<StatusCode>,
+        lose_reply: bool,
+        creates: Vec<Credential>,
         /// Credential status writes that wait at the barrier before being applied.
         held: usize,
         barrier: Option<Arc<Barrier>>,
@@ -245,6 +248,24 @@ mod tests {
             body: &bytes,
         };
         match *collection {
+            "credentials" if method == Method::POST => {
+                let object: Credential = serde_json::from_slice(&bytes).unwrap();
+                backend.creates.push(object.clone());
+                if let Some(code) = backend.fail_create.take() {
+                    return status(code, "Refused");
+                }
+                if query.contains("dryRun=All") {
+                    if backend.credentials.contains_key(&object.name_any()) {
+                        return status(StatusCode::CONFLICT, "AlreadyExists");
+                    }
+                    return (StatusCode::CREATED, Json(object)).into_response();
+                }
+                let response = apply::<Credential>(backend, &request);
+                if std::mem::take(&mut backend.lose_reply) {
+                    return StatusCode::CREATED.into_response();
+                }
+                response
+            }
             "credentials" => apply::<Credential>(backend, &request),
             "grants" => apply::<Grant>(backend, &request),
             "users" => apply::<UserObject>(backend, &request),
@@ -591,7 +612,7 @@ mod tests {
                 Rename::NotFound
             ));
             assert!(matches!(
-                store.remove(&alice(), foreign).await.unwrap(),
+                store.remove(&alice(), foreign, &["a", "b"]).await.unwrap(),
                 Removal::NotFound
             ));
         }
@@ -669,7 +690,7 @@ mod tests {
             user: "alice".into(),
             user_subject: "uid-old-alice".into(),
         };
-        assert!(store.link(&stale).await.is_err());
+        assert!(store.link(&stale, false).await.is_err());
         assert!(!mock.state.lock().await.names().contains(&stale.name()));
     }
 
@@ -698,12 +719,129 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_api_checks_the_password_without_storing_it() {
+        let mut backend = Backend::default();
+        backend.insert(alice_object());
+        backend.fail_create = Some(StatusCode::FORBIDDEN);
+        let mock = mock(backend).await;
+        let store = credentials(&mock);
+        let user = alice();
+        let check = || store.set_password(&user, "hash", None, PasswordWrite::Check);
+        assert!(check().await.is_err());
+        assert!(matches!(check().await.unwrap(), SetPassword::Saved(_)));
+        assert!(mock.state.lock().await.credentials.is_empty());
+        store
+            .set_password(&user, "hash", None, PasswordWrite::Add)
+            .await
+            .unwrap();
+        let state = mock.state.lock().await;
+        assert_eq!(state.creates.len(), 3);
+        assert_eq!(state.creates[1].spec, state.creates[2].spec);
+        assert_eq!(state.creates[1].metadata, state.creates[2].metadata);
+    }
+
+    #[tokio::test]
+    async fn a_temporary_refusal_or_a_lost_reply_stores_one_password() {
+        for failure in [
+            Some(StatusCode::TOO_MANY_REQUESTS),
+            Some(StatusCode::SERVICE_UNAVAILABLE),
+            None,
+        ] {
+            let mut backend = Backend::default();
+            backend.insert(alice_object());
+            backend.fail_create = failure;
+            backend.lose_reply = failure.is_none();
+            let mock = mock(backend).await;
+            let store = credentials(&mock);
+            let result = store
+                .set_password(&alice(), "hash", None, PasswordWrite::Add)
+                .await
+                .unwrap();
+            let stored = store.password(&alice()).await.unwrap().unwrap();
+            assert_eq!(result, SetPassword::Saved(stored.credential_version));
+            let state = mock.state.lock().await;
+            assert_eq!(state.credentials.len(), 1);
+            assert_eq!(state.creates.len(), 2);
+            assert_eq!(state.creates[0].spec, state.creates[1].spec);
+            assert_eq!(state.creates[0].metadata, state.creates[1].metadata);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_retry_does_not_claim_another_password_or_another_users_write() {
+        for same_owner in [true, false] {
+            let mut backend = Backend::default();
+            backend.insert(alice_object());
+            let mut other = password();
+            if !same_owner {
+                other.metadata.owner_references = Some(vec![owner("another-alice")]);
+                other.spec.kind = CredentialKind::Password(Password {
+                    hash: "hash".into(),
+                    totp: None,
+                });
+            }
+            backend.insert(other);
+            backend.fail_create = Some(StatusCode::SERVICE_UNAVAILABLE);
+            let mock = mock(backend).await;
+            let saved = credentials(&mock)
+                .set_password(&alice(), "hash", None, PasswordWrite::Add)
+                .await
+                .unwrap();
+            assert_eq!(saved, SetPassword::Conflict);
+            assert_eq!(mock.state.lock().await.creates.len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_working_credentials_count_towards_a_removal() {
+        let mut backend = two_passkeys();
+        backend.insert(password());
+        backend.insert(github("g", &[ALICE_UID]));
+        let mock = mock(backend).await;
+        let store = credentials(&mock);
+        let user = alice();
+        let stored = store.password(&user).await.unwrap().unwrap();
+        assert_eq!(
+            store.remove(&user, "a", &["a"]).await.unwrap(),
+            Removal::LastPasskey
+        );
+        assert_eq!(
+            store.unlink(&user, "g", &["g"]).await.unwrap(),
+            Unlink::LastCredential
+        );
+        assert_eq!(
+            store
+                .remove_password(&user, &stored, &[&stored.name])
+                .await
+                .unwrap(),
+            PasswordRemoval::LastCredential
+        );
+        assert_eq!(
+            store.remove(&user, "b", &["a"]).await.unwrap(),
+            Removal::Removed
+        );
+        assert_eq!(
+            store.unlink(&user, "g", &["a"]).await.unwrap(),
+            Unlink::Unlinked
+        );
+        assert_eq!(
+            store.remove_password(&user, &stored, &["a"]).await.unwrap(),
+            PasswordRemoval::Removed
+        );
+        let state = mock.state.lock().await;
+        assert_eq!(state.credentials["a"].status.as_ref().unwrap().revision, 3);
+    }
+
+    #[tokio::test]
     async fn the_last_passkey_is_never_removed() {
         let mut backend = Backend::default();
         backend.insert(passkey("a", "alice", None));
         let mock = mock(backend).await;
         assert!(matches!(
-            credentials(&mock).remove(&alice(), "a").await.unwrap(),
+            credentials(&mock)
+                .remove(&alice(), "a", &["a"])
+                .await
+                .unwrap(),
             Removal::LastPasskey
         ));
         assert_eq!(mock.state.lock().await.names(), ["a"]);
@@ -723,8 +861,10 @@ mod tests {
             let mock = mock(backend).await;
             let store = credentials(&mock);
             let (user_a, user_b) = (alice(), alice());
-            let (first, second) =
-                tokio::join!(store.remove(&user_a, "a"), store.remove(&user_b, "b"));
+            let (first, second) = tokio::join!(
+                store.remove(&user_a, "a", &["a", "b", "c"]),
+                store.remove(&user_b, "b", &["a", "b", "c"])
+            );
             let outcomes = [first.unwrap(), second.unwrap()];
             let removed = outcomes
                 .iter()
@@ -745,15 +885,15 @@ mod tests {
         let mock = mock(backend).await;
         let store = credentials(&mock);
         assert!(matches!(
-            store.remove(&alice(), "a").await.unwrap(),
+            store.remove(&alice(), "a", &["a", "b", "c"]).await.unwrap(),
             Removal::Removed
         ));
         assert!(matches!(
-            store.remove(&alice(), "b").await.unwrap(),
+            store.remove(&alice(), "b", &["a", "b", "c"]).await.unwrap(),
             Removal::Removed
         ));
         assert!(matches!(
-            store.remove(&alice(), "c").await.unwrap(),
+            store.remove(&alice(), "c", &["a", "b", "c"]).await.unwrap(),
             Removal::LastPasskey
         ));
         assert_eq!(mock.state.lock().await.names(), ["c"]);
@@ -778,12 +918,15 @@ mod tests {
         assert_eq!(listed, ["g-own"]);
         for name in ["g-old", "g-none", "a"] {
             assert!(matches!(
-                store.unlink(&alice(), name).await.unwrap(),
+                store.unlink(&alice(), name, &["a", "g-own"]).await.unwrap(),
                 Unlink::NotFound
             ));
         }
         assert!(matches!(
-            store.unlink(&alice(), "g-own").await.unwrap(),
+            store
+                .unlink(&alice(), "g-own", &["a", "g-own"])
+                .await
+                .unwrap(),
             Unlink::Unlinked
         ));
         assert_eq!(mock.state.lock().await.names(), ["a", "g-none", "g-old"]);
@@ -795,7 +938,10 @@ mod tests {
         backend.insert(github("g", &[ALICE_UID]));
         let mock = mock(backend).await;
         assert!(matches!(
-            credentials(&mock).unlink(&alice(), "g").await.unwrap(),
+            credentials(&mock)
+                .unlink(&alice(), "g", &["g"])
+                .await
+                .unwrap(),
             Unlink::LastCredential
         ));
         assert_eq!(mock.state.lock().await.names(), ["g"]);
@@ -812,8 +958,10 @@ mod tests {
         let mock = mock(backend).await;
         let store = credentials(&mock);
         let (user_a, user_b) = (alice(), alice());
-        let (first, second) =
-            tokio::join!(store.unlink(&user_a, "g1"), store.unlink(&user_b, "g2"));
+        let (first, second) = tokio::join!(
+            store.unlink(&user_a, "g1", &["g1", "g2"]),
+            store.unlink(&user_b, "g2", &["g1", "g2"])
+        );
         let outcomes = [first.unwrap(), second.unwrap()];
         assert!(
             !outcomes.iter().all(|o| matches!(o, Unlink::Unlinked)),
@@ -831,7 +979,10 @@ mod tests {
         let store = credentials(&mock);
         let stored = store.password(&alice()).await.unwrap().unwrap();
         assert!(matches!(
-            store.remove_password(&alice(), &stored).await.unwrap(),
+            store
+                .remove_password(&alice(), &stored, &[&stored.name, "g"])
+                .await
+                .unwrap(),
             PasswordRemoval::LastCredential
         ));
 
@@ -843,12 +994,18 @@ mod tests {
         };
         store.save_state(&stored, &state).await.unwrap();
         assert!(matches!(
-            store.remove_password(&alice(), &stored).await.unwrap(),
+            store
+                .remove_password(&alice(), &stored, &[&stored.name, "g"])
+                .await
+                .unwrap(),
             PasswordRemoval::Conflict
         ));
         let stored = store.password(&alice()).await.unwrap().unwrap();
         assert!(matches!(
-            store.remove_password(&alice(), &stored).await.unwrap(),
+            store
+                .remove_password(&alice(), &stored, &[&stored.name, "g"])
+                .await
+                .unwrap(),
             PasswordRemoval::Removed
         ));
         assert!(store.password(&alice()).await.unwrap().is_none());
@@ -964,9 +1121,10 @@ mod tests {
         let store = credentials(&mock);
         let stored = store.password(&alice()).await.unwrap().unwrap();
         let (user_a, user_b) = (alice(), alice());
+        let working = [stored.name.as_str(), "g"];
         let (removal, unlink) = tokio::join!(
-            store.remove_password(&user_a, &stored),
-            store.unlink(&user_b, "g")
+            store.remove_password(&user_a, &stored, &working),
+            store.unlink(&user_b, "g", &working)
         );
         let (removal, unlink) = (removal.unwrap(), unlink.unwrap());
         assert!(

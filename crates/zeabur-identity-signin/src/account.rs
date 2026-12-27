@@ -13,12 +13,12 @@
 //! removing a passkey also needs a user-verified passkey assertion from the last
 //! [`REAUTH_WINDOW`], made with one of the user's own passkeys and recorded on the session.
 //! Removing a passkey revokes every session and grant that signed in or re-authenticated with
-//! it, and the last passkey cannot be removed (see `CredentialStore::remove`).
+//! it, and the last working passkey cannot be removed (see `CredentialStore::remove`).
 //!
 //! Linking an upstream account starts here and finishes at the provider's callback (see
 //! [`crate::upstream`]). The start needs the same fresh confirmation as adding a passkey.
 //! Unlinking needs it too. It revokes every session and grant that signed in with the account,
-//! and the user's last credential cannot be unlinked (see `CredentialStore::unlink`).
+//! and the user's last working credential cannot be unlinked (see `CredentialStore::unlink`).
 //!
 //! Adding a password needs the same fresh confirmation. Changing or removing it needs the current
 //! password instead, checked as at sign-in. Replacing the authenticator or its recovery codes needs
@@ -107,7 +107,7 @@ const NOT_FOUND: Problem = Problem::new(
 const LAST_PASSKEY: Problem = Problem::new(
     StatusCode::CONFLICT,
     "last-passkey",
-    "This is your only passkey. Add another before removing it.",
+    "This is the only passkey you can still sign in with. Add another one first.",
 )
 .detail(|m| m.last_passkey_error)
 .refresh();
@@ -127,7 +127,7 @@ const PASSKEY_EXISTS: Problem = Problem::new(
 pub(crate) const LAST_CREDENTIAL: Problem = Problem::new(
     StatusCode::CONFLICT,
     "last-credential",
-    "This is your only way to sign in. Add a passkey before you remove it.",
+    "This is the only way you can still sign in. Set up another one first.",
 )
 .detail(|m| m.last_credential_error);
 
@@ -610,6 +610,23 @@ fn working_methods<'a>(
     working
 }
 
+pub(crate) fn working_names<'a>(
+    account: &Account,
+    passkeys: &'a [PasskeySummary],
+    linked: &'a [LinkedSummary],
+    password: Option<&'a StoredPassword>,
+    providers: &[Descriptor],
+) -> Vec<&'a str> {
+    let keys: Vec<_> = passkeys.iter().map(|p| (p, passkey_flags(p))).collect();
+    working_methods(account, &keys, linked, password, providers)
+        .into_iter()
+        .filter_map(|method| match method {
+            WorkingMethod::Passkey(name) | WorkingMethod::Linked(name) => Some(name),
+            WorkingMethod::Password => password.map(|p| p.name.as_str()),
+        })
+        .collect()
+}
+
 async fn page<B: Backend>(
     State(service): State<Shared<B>>,
     RawQuery(query): RawQuery,
@@ -1076,7 +1093,7 @@ async fn add<B: Backend>(
         }
         let stored = new_passkey(
             &passkey,
-            &account.user.name,
+            &account.user,
             &request.credential,
             request.label.as_deref(),
             now,
@@ -1085,7 +1102,7 @@ async fn add<B: Backend>(
         audit.aaguid.clone_from(&stored.aaguid);
         match service
             .credentials
-            .create(&stored)
+            .create(&stored, false)
             .await
             .map_err(Problem::internal)?
         {
@@ -1227,9 +1244,10 @@ async fn remove<B: Backend>(
         audit.credential = Some(target.name.clone());
         audit.aaguid.clone_from(&target.aaguid);
         let sessions = signed_in_with(&service, &account.user, &target.name).await;
+        let working = working_names(&account, &passkeys, &[], None, &[]);
         match service
             .credentials
-            .remove(&account.user, &target.name)
+            .remove(&account.user, &target.name, &working)
             .await
             .map_err(Problem::internal)?
         {
@@ -1274,9 +1292,26 @@ async fn unlink<B: Backend>(
         let target = linked.iter().find(|l| l.name == name).ok_or(NOT_FOUND)?;
         audit.credential = Some(target.name.clone());
         let sessions = signed_in_with(&service, &account.user, &target.name).await;
+        let passkeys = service
+            .credentials
+            .passkeys(&account.user)
+            .await
+            .map_err(Problem::internal)?;
+        let password = service
+            .credentials
+            .password(&account.user)
+            .await
+            .map_err(Problem::internal)?;
+        let working = working_names(
+            &account,
+            &passkeys,
+            &linked,
+            password.as_ref(),
+            &service.providers.descriptors(),
+        );
         match service
             .credentials
-            .unlink(&account.user, &target.name)
+            .unlink(&account.user, &target.name, &working)
             .await
             .map_err(Problem::internal)?
         {

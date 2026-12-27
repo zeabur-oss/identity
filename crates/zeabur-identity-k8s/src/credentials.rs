@@ -7,13 +7,13 @@
 //! starts empty after a change.
 //! A linked upstream account carries an owner reference with the UID of its `User`. Sign-in
 //! accepts the account only for a `User` with that UID: see [`LinkedAccount::signs_in_as`].
-//! Removing a passkey must never leave a user with none, and unlinking an account must never
-//! leave a user with no credential, also when two changes race: see
-//! [`KubeCredentialStore::remove`], [`KubeCredentialStore::unlink`] and
+//! Concurrent removals must preserve the last working passkey and the last working credential.
+//! See [`KubeCredentialStore::remove`], [`KubeCredentialStore::unlink`] and
 //! [`KubeCredentialStore::remove_password`].
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::time::Duration;
 
 use k8s_openapi::api::core::v1::{Event, EventSource, ObjectReference};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
@@ -31,7 +31,7 @@ use zeabur_identity_store::{
     AccountEvent, CreateCredential, CredentialStore, LinkedAccount, LinkedSummary, NewExternal,
     NewPasskey, PasskeySummary, PasswordRemoval, PasswordState, PasswordWrite, Removal, Rename,
     Saved, SetPassword, StoreError, StoredPasskey, StoredPassword, StoredTotp, Unlink, User,
-    password_credential_name, retry_on_conflict,
+    WRITE_ATTEMPTS, password_credential_name, retry_on_conflict,
 };
 
 use super::MANAGED_BY;
@@ -282,10 +282,70 @@ fn summary(object: &Credential) -> Option<PasskeySummary> {
     })
 }
 
+async fn create_credential(
+    api: &Api<Credential>,
+    object: &Credential,
+    dry_run: bool,
+) -> Result<CreateOutcome<Credential>, StoreError> {
+    if dry_run {
+        let params = PostParams {
+            dry_run: true,
+            ..PostParams::default()
+        };
+        return match api.create(&params, object).await {
+            Ok(checked) => Ok(CreateOutcome::Created(checked)),
+            Err(error) if status_code(&error) == Some(409) => Ok(CreateOutcome::AlreadyExists),
+            Err(error) => Err(StoreError::backend(error)),
+        };
+    }
+
+    let mut attempts = 0;
+    retry_on_conflict(|| {
+        attempts += 1;
+        let attempt = attempts;
+        async move {
+            if attempt > 1 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            let result =
+                tokio::time::timeout(Duration::from_secs(5), create_once(api, object)).await;
+            match result {
+                Ok(Ok(CreateOutcome::AlreadyExists)) if attempt > 1 => {
+                    // A previous create may have succeeded without a reply.
+                    let stored = api
+                        .get_opt(&object.name_any())
+                        .await
+                        .map_err(StoreError::backend)?;
+                    if let Some(stored) = stored
+                        && let Some(owner) = user_owner_uid(&object.metadata)
+                        && user_owner_uid(&stored.metadata) == Some(owner)
+                        && stored.spec == object.spec
+                    {
+                        return Ok(Some(CreateOutcome::Created(stored)));
+                    }
+                    Ok(Some(CreateOutcome::AlreadyExists))
+                }
+                Ok(Ok(outcome)) => Ok(Some(outcome)),
+                Ok(Err(error))
+                    if attempt < WRITE_ATTEMPTS
+                        && matches!(status_code(&error), None | Some(429 | 500..=599)) =>
+                {
+                    Ok(None)
+                }
+                Ok(Err(error)) => Err(StoreError::backend(error)),
+                Err(_) if attempt < WRITE_ATTEMPTS => Ok(None),
+                Err(error) => Err(StoreError::backend(error)),
+            }
+        }
+    })
+    .await
+}
+
 impl CredentialStore for KubeCredentialStore {
     fn create(
         &self,
         passkey: &NewPasskey,
+        dry_run: bool,
     ) -> impl Future<Output = Result<CreateCredential, StoreError>> + Send {
         let api = self.api.clone();
         let mut object = Credential {
@@ -310,13 +370,14 @@ impl CredentialStore for KubeCredentialStore {
             status: None,
         };
         async move {
-            object.metadata.owner_references = user_owner(&api, &object.spec.user)
+            let owner = user_owner(&api, &object.spec.user)
                 .await?
-                .map(|owner| vec![owner]);
-            match create_once(&api, &object)
-                .await
-                .map_err(StoreError::backend)?
-            {
+                .filter(|owner| owner.uid == passkey.user_subject)
+                .ok_or_else(|| {
+                    StoreError::Backend("the user changed during registration".to_owned())
+                })?;
+            object.metadata.owner_references = Some(vec![owner]);
+            match create_credential(&api, &object, dry_run).await? {
                 CreateOutcome::Created(_) => Ok(CreateCredential::Created),
                 CreateOutcome::AlreadyExists => Ok(CreateCredential::AlreadyExists),
             }
@@ -354,6 +415,7 @@ impl CredentialStore for KubeCredentialStore {
     fn link(
         &self,
         external: &NewExternal,
+        dry_run: bool,
     ) -> impl Future<Output = Result<CreateCredential, StoreError>> + Send {
         let api = self.api.clone();
         let mut object = Credential {
@@ -380,10 +442,7 @@ impl CredentialStore for KubeCredentialStore {
                 .filter(|owner| owner.uid == user_subject)
                 .ok_or_else(|| StoreError::Backend("the user changed during linking".to_owned()))?;
             object.metadata.owner_references = Some(vec![owner]);
-            match create_once(&api, &object)
-                .await
-                .map_err(StoreError::backend)?
-            {
+            match create_credential(&api, &object, dry_run).await? {
                 CreateOutcome::Created(_) => Ok(CreateCredential::Created),
                 CreateOutcome::AlreadyExists => Ok(CreateCredential::AlreadyExists),
             }
@@ -460,20 +519,13 @@ impl CredentialStore for KubeCredentialStore {
         }
     }
 
-    /// Deletes `name` if the user keeps at least one other passkey, in three steps against the
-    /// API server: list the user's passkeys; bump `status.revision` on every other one with a
-    /// compare-and-swap on the listed `resourceVersion`; delete `name` with preconditions on its
-    /// listed UID and `resourceVersion`. Any lost race aborts with [`Removal::Conflict`].
-    ///
-    /// Two removals cannot both succeed and leave nothing: each must write every passkey it
-    /// keeps and then delete one it listed unchanged. If removal A deletes `a` while B deletes
-    /// `b`, A's write to `b` either comes before B lists (B then sees `a` gone and refuses as the
-    /// last passkey, or sees `b` changed and its delete fails) or after (B's earlier write to
-    /// `a` makes A's delete fail). Creating a passkey concurrently only adds one.
+    /// Each removal bumps the other working passkeys and deletes its target at the listed
+    /// version. Two removals of the last two working passkeys cannot both win.
     fn remove(
         &self,
         user: &User,
         name: &str,
+        working: &[&str],
     ) -> impl Future<Output = Result<Removal, StoreError>> + Send {
         let api = self.api.clone();
         let (user, name) = (user.clone(), name.to_owned());
@@ -482,13 +534,19 @@ impl CredentialStore for KubeCredentialStore {
             let Some(target) = passkeys.iter().find(|object| object.name_any() == name) else {
                 return Ok(Removal::NotFound);
             };
-            if passkeys.len() < 2 {
-                return Ok(Removal::LastPasskey);
-            }
             let keep: Vec<&Credential> = passkeys
                 .iter()
-                .filter(|object| object.name_any() != name)
+                .filter(|object| {
+                    object
+                        .metadata
+                        .name
+                        .as_deref()
+                        .is_some_and(|other| other != name && working.contains(&other))
+                })
                 .collect();
+            if working.contains(&name.as_str()) && keep.is_empty() {
+                return Ok(Removal::LastPasskey);
+            }
             if delete_keeping(&api, target, &keep).await? {
                 Ok(Removal::Removed)
             } else {
@@ -527,15 +585,12 @@ impl CredentialStore for KubeCredentialStore {
         }
     }
 
-    /// Deletes the linked account `name` if the user keeps a passkey, a password or another
-    /// linked account.
-    /// It uses the same steps as [`KubeCredentialStore::remove`], and keeps every other
-    /// credential of the user. Thus two unlinks cannot both succeed and leave nothing. A
-    /// passkey removal never deletes the last passkey, so it cannot empty the user either.
+    /// Protects every other working credential as in [`KubeCredentialStore::remove`].
     fn unlink(
         &self,
         user: &User,
         name: &str,
+        working: &[&str],
     ) -> impl Future<Output = Result<Unlink, StoreError>> + Send {
         let api = self.api.clone();
         let (user, name) = (user.clone(), name.to_owned());
@@ -549,9 +604,16 @@ impl CredentialStore for KubeCredentialStore {
             let keep: Vec<&Credential> = passkeys
                 .iter()
                 .chain(password.iter())
-                .chain(externals.iter().filter(|object| object.name_any() != name))
+                .chain(externals.iter())
+                .filter(|object| {
+                    object
+                        .metadata
+                        .name
+                        .as_deref()
+                        .is_some_and(|other| other != name && working.contains(&other))
+                })
                 .collect();
-            if keep.is_empty() {
+            if working.contains(&name.as_str()) && keep.is_empty() {
                 return Ok(Unlink::LastCredential);
             }
             if delete_keeping(&api, target, &keep).await? {
@@ -672,10 +734,10 @@ impl CredentialStore for KubeCredentialStore {
     ) -> impl Future<Output = Result<SetPassword, StoreError>> + Send {
         let api = self.api.clone();
         let user = user.clone();
-        let adding = matches!(write, PasswordWrite::Add);
+        let dry_run = matches!(write, PasswordWrite::Check);
         let replacing = match write {
             PasswordWrite::Replace(read) => Some(read.version.clone()),
-            PasswordWrite::Add => None,
+            PasswordWrite::Check | PasswordWrite::Add => None,
         };
         let mut object = Credential {
             metadata: ObjectMeta {
@@ -701,9 +763,12 @@ impl CredentialStore for KubeCredentialStore {
         };
         async move {
             let name = object.name_any();
-            let current = api.get_opt(&name).await.map_err(StoreError::backend)?;
-            let read = current.as_ref().map(version);
-            if (adding && read.is_some()) || (replacing.is_some() && replacing != read) {
+            let current = if replacing.is_some() {
+                api.get_opt(&name).await.map_err(StoreError::backend)?
+            } else {
+                None
+            };
+            if replacing != current.as_ref().map(version) {
                 return Ok(SetPassword::Conflict);
             }
             let owner = user_owner(&api, &user.name)
@@ -714,10 +779,7 @@ impl CredentialStore for KubeCredentialStore {
                 })?;
             object.metadata.owner_references = Some(vec![owner]);
             let Some(current) = current else {
-                return match create_once(&api, &object)
-                    .await
-                    .map_err(StoreError::backend)?
-                {
+                return match create_credential(&api, &object, dry_run).await? {
                     CreateOutcome::Created(made) => {
                         Ok(SetPassword::Saved(credential_version(&made)))
                     }
@@ -771,13 +833,12 @@ impl CredentialStore for KubeCredentialStore {
         }
     }
 
-    /// Deletes the password if it is still `stored` and the user keeps a passkey or a linked
-    /// account. It uses the same steps as [`KubeCredentialStore::unlink`] and keeps every other
-    /// credential of the user, so a removal and an unlink cannot both succeed and leave nothing.
+    /// Checks the password version and protects the same credentials as an unlink.
     fn remove_password(
         &self,
         user: &User,
         stored: &StoredPassword,
+        working: &[&str],
     ) -> impl Future<Output = Result<PasswordRemoval, StoreError>> + Send {
         let api = self.api.clone();
         let (user, read) = (user.clone(), stored.version.clone());
@@ -790,8 +851,18 @@ impl CredentialStore for KubeCredentialStore {
             };
             let passkeys = owned_passkeys(&api, &user).await?;
             let externals = owned_externals(&api, &user).await?;
-            let keep: Vec<&Credential> = passkeys.iter().chain(externals.iter()).collect();
-            if keep.is_empty() {
+            let keep: Vec<&Credential> = passkeys
+                .iter()
+                .chain(externals.iter())
+                .filter(|object| {
+                    object
+                        .metadata
+                        .name
+                        .as_deref()
+                        .is_some_and(|other| working.contains(&other))
+                })
+                .collect();
+            if working.contains(&stored.name.as_str()) && keep.is_empty() {
                 return Ok(PasswordRemoval::LastCredential);
             }
             if delete_keeping(&api, &target, &keep).await? {
