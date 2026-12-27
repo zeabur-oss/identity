@@ -536,8 +536,8 @@ struct AccountItems<'a> {
     unlinked: &'a [ProviderButton<'a>],
     providers_held_back: bool,
     password: Option<PasswordView>,
-    /// The user can still sign in without the password.
-    password_removable: bool,
+    /// Why the user cannot remove the password.
+    password_required: Option<&'static str>,
     password_addable: bool,
     passkey_confirms: bool,
     /// For a user with one way to sign in, of the passkeys, the password and the linked accounts.
@@ -549,14 +549,6 @@ struct AccountItems<'a> {
 impl AccountItems<'_> {
     fn has_other_sessions(&self) -> bool {
         self.sessions.iter().any(|s| !s.current)
-    }
-
-    const fn password_state(&self, m: &Messages) -> &'static str {
-        if self.password_removable {
-            m.password_on
-        } else {
-            m.password_only_way
-        }
     }
 }
 
@@ -655,10 +647,11 @@ pub fn account_page(lang: Lang, view: Option<AccountView<'_>>) -> Response {
         unlinked: view.providers,
         providers_held_back: view.providers_held_back,
         password: view.password,
-        password_removable: view
+        password_required: view
             .working_methods
             .iter()
-            .any(|method| *method != WorkingMethod::Password),
+            .all(|method| *method == WorkingMethod::Password)
+            .then_some(m.password_only_way),
         password_addable: view.password_addable,
         passkey_confirms: view.passkey_confirms,
         second_way: second_way(&view, m),

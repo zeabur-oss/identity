@@ -320,6 +320,15 @@ const PASSWORD_SESSIONS: [SessionRow<'static>; 2] = [
     },
 ];
 
+fn working_methods<'a>(view: &AccountView<'a>, linked: bool) -> Vec<WorkingMethod<'a>> {
+    let passkeys = view.passkeys.iter().map(|p| WorkingMethod::Passkey(p.name));
+    let accounts = view.linked.iter().map(|l| WorkingMethod::Linked(l.name));
+    passkeys
+        .chain(accounts.filter(|_| linked))
+        .chain(view.password.map(|_| WorkingMethod::Password))
+        .collect()
+}
+
 async fn account(Path(state): Path<String>, RawQuery(q): RawQuery, h: HeaderMap) -> Response {
     const PLAIN: PasswordView = PasswordView {
         authenticator: false,
@@ -416,15 +425,7 @@ async fn account(Path(state): Path<String>, RawQuery(q): RawQuery, h: HeaderMap)
         "signed-out" => return account_page(lang(q.as_deref(), &h), None),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
-    let mut working: Vec<_> = view
-        .passkeys
-        .iter()
-        .map(|p| WorkingMethod::Passkey(p.name))
-        .collect();
-    if state != "disabled-provider" {
-        working.extend(view.linked.iter().map(|l| WorkingMethod::Linked(l.name)));
-    }
-    working.extend(view.password.map(|_| WorkingMethod::Password));
+    let working = working_methods(&view, state != "disabled-provider");
     view.working_methods = &working;
     account_page(lang(q.as_deref(), &h), Some(view))
 }
@@ -506,22 +507,21 @@ fn problem(h: &HeaderMap, refusal: &str) -> Response {
         "held-here" => "password-held",
         _ => refusal,
     };
-    let mut body = json!({
+    let next = match kind {
+        "setup-invalid" => Some("new-link"),
+        "code-needed" => Some("code"),
+        "reauth-required" => Some("reauth"),
+        _ => None,
+    };
+    let body = json!({
         "type": format!("urn:zeabur-identity:problem:{kind}"),
         "title": "",
         "status": status.as_u16(),
         "detail": detail,
+        "field": field,
+        "next": next,
+        "weakness": (kind == "password-weak").then_some("common"),
     });
-    if let Some(field) = field {
-        body["field"] = json!(field);
-    }
-    match kind {
-        "setup-invalid" => body["next"] = json!("new-link"),
-        "code-needed" => body["next"] = json!("code"),
-        "reauth-required" => body["next"] = json!("reauth"),
-        "password-weak" => body["weakness"] = json!("common"),
-        _ => {}
-    }
     (
         status,
         [(header::CONTENT_TYPE, "application/problem+json")],
@@ -546,6 +546,16 @@ struct SetupOptions {
 struct Setup {
     password: String,
     #[serde(default)]
+    totp: Option<Totp>,
+}
+
+/// A change on the account page.
+#[derive(Deserialize)]
+struct Change {
+    current: Option<String>,
+    code: Option<String>,
+    new: Option<String>,
+    password: Option<String>,
     totp: Option<Totp>,
 }
 
@@ -624,28 +634,29 @@ const RECOVERY_CODES: [&str; 10] = [
 ];
 
 async fn account_change(method: Method, h: HeaderMap, body: String) -> Response {
-    let Ok(request) = serde_json::from_str::<serde_json::Value>(&body) else {
+    let Ok(change) = serde_json::from_str::<Change>(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    match request["current"].as_str() {
+    match change.current.as_deref() {
         Some("wrong") => return problem(&h, "current-password-wrong"),
         Some("held") => return problem(&h, "held-here"),
         Some("confirm") => return problem(&h, "reauth-required"),
         _ => {}
     }
-    if request["code"] == "000000" {
+    if change.code.as_deref() == Some("000000") {
         return problem(&h, "code-failed");
     }
-    if request["totp"]["code"] == "000000" {
+    if change.totp.is_some_and(|totp| totp.code == "000000") {
         return problem(&h, "new-code");
     }
-    if ["new", "password"]
-        .iter()
-        .any(|key| request[*key].as_str().is_some_and(|p| p.contains("common")))
+    if [&change.new, &change.password]
+        .into_iter()
+        .flatten()
+        .any(|password| password.contains("common"))
     {
         return problem(&h, "password-weak");
     }
-    if method == Method::DELETE || request["new"].is_string() {
+    if method == Method::DELETE || change.new.is_some() {
         return ok(&json!({ "signed_out": false }));
     }
     ok(&json!({ "recovery_codes": RECOVERY_CODES }))
@@ -698,6 +709,35 @@ async fn setup_password(h: HeaderMap, body: String) -> Response {
         .into_response()
 }
 
+fn account_routes() -> Router {
+    Router::new()
+        .route(
+            "/account",
+            get(|q: RawQuery, h: HeaderMap| account(Path("all".to_owned()), q, h)),
+        )
+        .route("/account/{state}", get(account))
+        .route("/account/session/password", post(login_password))
+        .route("/account/reauth/options", post(login_options))
+        .route(
+            "/account/password/options",
+            post(|| async { ok(&json!({ "totp": enrolment() })) }),
+        )
+        .route(
+            "/account/authenticator/options",
+            post(|| async { ok(&enrolment()) }),
+        )
+        // `POST /account/password` adds a password; `GET` is the page state that has one.
+        .route(
+            "/account/password",
+            get(|q: RawQuery, h: HeaderMap| account(Path("password".to_owned()), q, h))
+                .post(account_change)
+                .put(account_change)
+                .delete(account_change),
+        )
+        .route("/account/authenticator", put(account_change))
+        .route("/account/recovery-codes", post(account_change))
+}
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new()
@@ -741,32 +781,7 @@ async fn main() -> std::io::Result<()> {
         .route("/setup/options", post(setup_options))
         .route("/setup/password", post(setup_password))
         .route("/setup/password/options", post(setup_password_options))
-        .route(
-            "/account",
-            get(|q: RawQuery, h: HeaderMap| account(Path("all".to_owned()), q, h)),
-        )
-        .route("/account/{state}", get(account))
-        .route("/account/session/password", post(login_password))
-        .route("/account/reauth/options", post(login_options))
         .route("/upstream/{provider}/start", post(setup_options))
-        .route(
-            "/account/password/options",
-            post(|| async { ok(&json!({ "totp": enrolment() })) }),
-        )
-        .route(
-            "/account/authenticator/options",
-            post(|| async { ok(&enrolment()) }),
-        )
-        // `POST /account/password` adds a password; `GET` is the page state that has one.
-        .route(
-            "/account/password",
-            get(|q: RawQuery, h: HeaderMap| account(Path("password".to_owned()), q, h))
-                .post(account_change)
-                .put(account_change)
-                .delete(account_change),
-        )
-        .route("/account/authenticator", put(account_change))
-        .route("/account/recovery-codes", post(account_change))
         .route(
             "/device",
             get(|RawQuery(q): RawQuery, h: HeaderMap| async move {
@@ -808,6 +823,7 @@ async fn main() -> std::io::Result<()> {
                 },
             ),
         )
+        .merge(account_routes())
         .merge(zeabur_identity_ui::assets::router());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8090").await?;
     axum::serve(listener, app).await

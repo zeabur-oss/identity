@@ -162,9 +162,9 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
         <ul class="flex flex-col divide-y divide-main">
           {%- if let Some(password) = view.password %}
           <li class="px-4 py-3">
-            {% call row("Password", m.password_title, view.password_state(m)) %}
+            {% call row("Password", m.password_title, view.password_required.unwrap_or(m.password_on)) %}
             <button type="button" data-opens="change" class="noscript:hidden {{ ds::button("secondary", "xs") }}">{{ m.change }}</button>
-            {%- if view.password_removable %}
+            {%- if view.password_required.is_none() %}
             <button type="button" data-opens="confirm" class="noscript:hidden {{ ds::button("secondary-destructive", "xs") }}">{{ m.remove }}</button>
             {%- endif %}
             {% endcall %}
@@ -222,7 +222,7 @@ lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_10rem] lg:gap-x-4
       {% endcall %}
       </div>
       {%- endcall %}
-      {%- if view.password_removable %}
+      {%- if view.password_required.is_none() %}
       {% call ui::dialog("confirm", "password-remove-title", m.password_remove_title, m.remove, m.cancel, "destructive") %}
       <div class="flex flex-col gap-4">
       <p data-slot="dialog-description" class="{{ ds::dialog_description() }} text-pretty">{{ password.removal(m, !view.passkeys.is_empty()) }}
