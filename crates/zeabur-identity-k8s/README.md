@@ -45,6 +45,8 @@ server, the `zeabur-identityctl` admin CLI and the `zeabur-identity-e2e` tests.
   arrive. Known clients and users are read directly on every request: secrets, permissions and
   disabled flags are never cached. A subject lookup verifies the directly read user's UID, so
   deleting and recreating an object under the same name cannot substitute a different user.
+  If a `User`'s name differs from its username, the directory checks whether another `User` in
+  the namespace has that username as its name or username.
   All-namespaces indexes use each object's metadata namespace for direct reads; duplicate client
   names across namespaces fail closed rather than selecting an arbitrary client.
   Watch errors are logged and retry with backoff, never a per-ID GET fallback. Directory GETs

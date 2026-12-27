@@ -3,9 +3,33 @@
 
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 use kube::Resource;
-use kube::api::{Api, ObjectMeta, Patch, PatchParams};
+use kube::api::{Api, ListParams, ObjectMeta, Patch, PatchParams};
 use zeabur_identity_api::user::{AccountType, User};
 use zeabur_identity_store::StoreError;
+
+/// A field selector on `spec.username` alone would miss an object named `username`.
+pub(crate) async fn username_conflict(
+    users: &Api<User>,
+    username: &str,
+    except: Option<&str>,
+) -> Result<Option<String>, kube::Error> {
+    let mut params = ListParams::default().limit(crate::objects::PAGE_SIZE);
+    loop {
+        let page = users.list(&params).await?;
+        for other in page.items {
+            if let Some(other_name) = other.metadata.name
+                && Some(other_name.as_str()) != except
+                && (other_name == username || other.spec.username == username)
+            {
+                return Ok(Some(other_name));
+            }
+        }
+        let Some(token) = page.metadata.continue_.filter(|token| !token.is_empty()) else {
+            return Ok(None);
+        };
+        params.continue_token = Some(token);
+    }
+}
 
 /// An `ownerReference` to the current `User` named `name`, so that Kubernetes' garbage
 /// collector deletes the dependent with that User ([Owners and Dependents]).

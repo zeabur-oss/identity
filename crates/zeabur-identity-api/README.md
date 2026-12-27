@@ -36,6 +36,8 @@ Zeabur Identity has two roles. The types in this crate belong to one or both of 
 
 ## What another program may write
 
+For each new `User`, `metadata.name` must match `spec.username`.
+
 | Object | Supported | Not supported |
 |---|---|---|
 | `User` | Create it, change `spec` (groups, `disabled`, `accountType`), delete it. | Put `admins` in `spec.groups`: an account gets the admin group only from `accountType: Admin`. |

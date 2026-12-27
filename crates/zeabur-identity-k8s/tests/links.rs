@@ -37,8 +37,7 @@ mod tests {
 
     #[derive(Default)]
     struct Backend {
-        /// No user has the name alice until one is created.
-        no_user: bool,
+        users: Vec<UserObject>,
         /// Credentials of alice, as listed.
         credentials: Vec<Credential>,
         /// Writes, as `(method, last path segment)`, in order.
@@ -171,19 +170,19 @@ mod tests {
             state.lock().unwrap().writes.push(write);
         }
         match (method, segment.as_str()) {
-            (Method::GET, "alice") if state.lock().unwrap().no_user => not_found(),
+            (Method::GET, "alice") => state
+                .lock()
+                .unwrap()
+                .users
+                .iter()
+                .find(|user| user.metadata.name.as_deref() == Some("alice"))
+                .map_or_else(not_found, ok),
+            (Method::GET, "users") => ok(&ObjectList {
+                types: TypeMeta::list::<UserObject>(),
+                metadata: ListMeta::default(),
+                items: state.lock().unwrap().users.clone(),
+            }),
             (Method::POST, "users") => store_new::<UserObject>(&bytes),
-            (Method::GET, "alice") => {
-                let mut user = UserObject::new(
-                    "alice",
-                    UserSpec {
-                        username: "alice".into(),
-                        ..UserSpec::default()
-                    },
-                );
-                user.metadata.uid = Some("uid-alice".into());
-                ok(&user)
-            }
             (Method::GET, "credentials") => ok(&ObjectList {
                 types: TypeMeta {
                     api_version: "identity.zeabur.com/v1alpha1".into(),
@@ -294,7 +293,16 @@ mod tests {
     }
 
     async fn fake(credentials: Vec<Credential>) -> (kube::Client, Arc<Mutex<Backend>>) {
+        let mut alice = UserObject::new(
+            "alice",
+            UserSpec {
+                username: "alice".into(),
+                ..UserSpec::default()
+            },
+        );
+        alice.metadata.uid = Some("uid-alice".into());
         let state = Arc::new(Mutex::new(Backend {
+            users: vec![alice],
             credentials,
             ..Backend::default()
         }));
@@ -551,11 +559,50 @@ mod tests {
         }
     }
 
+    async fn check_taken_username(link: Link) {
+        let (client, state) = fake(Vec::new()).await;
+        state.lock().unwrap().users[0].metadata.name = Some("legacy".into());
+        let error = issue(client, link, Duration::from_hours(1), false)
+            .await
+            .unwrap_err();
+        assert!(state.lock().unwrap().writes.is_empty());
+        assert!(matches!(error, LinkError::UsernameTaken { .. }));
+        let message = error.to_string();
+        assert!(
+            message.contains("--username legacy") && message.contains("alice"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn setup_link_refuses_a_taken_username() {
+        check_taken_username(Link::Setup).await;
+    }
+
+    #[tokio::test]
+    async fn invite_refuses_a_taken_username() {
+        check_taken_username(Link::Invitation).await;
+    }
+
+    #[tokio::test]
+    async fn links_still_use_an_existing_object_name() {
+        for link in [Link::Setup, Link::Invitation] {
+            let (client, state) = fake(Vec::new()).await;
+            state.lock().unwrap().users[0].spec.username = "another".into();
+            issue(client, link, Duration::from_hours(1), false)
+                .await
+                .unwrap();
+            let writes = &state.lock().unwrap().writes;
+            assert!(!created(writes, "users"));
+            assert!(created(writes, stored(link)));
+        }
+    }
+
     #[tokio::test]
     async fn a_reset_needs_an_existing_user() {
         for link in [Link::Setup, Link::Invitation] {
             let (client, state) = fake(Vec::new()).await;
-            state.lock().unwrap().no_user = true;
+            state.lock().unwrap().users.clear();
             let error = issue(client.clone(), link, Duration::from_hours(1), true)
                 .await
                 .unwrap_err()

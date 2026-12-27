@@ -418,8 +418,8 @@ mod tests {
         for (name, username, groups) in [
             ("u1", "Alice", &[][..]),
             ("u2", "-alice", &[][..]),
-            ("u3", "bob", &["system:masters"][..]),
-            ("u4", "bob", &["admins"][..]),
+            ("u3", "u3", &["system:masters"][..]),
+            ("u4", "u4", &["admins"][..]),
         ] {
             let error = users
                 .create(&pp, &user(name, username, groups))

@@ -156,7 +156,7 @@ Kubernetes identifies each `User` as `zeabur:<username>`. If two objects have th
 ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
 ```
 
-`invite` and `setup-link` use the username as the object name. Kubernetes checks the username’s length and format. The admission policy above requires the sync tool to keep both names identical.
+Kubernetes checks the username’s length and format and requires the names to match when you create a `User`.
 
 If the directory identifies people by email address, generate a short name that follows the rules. For example, convert `alice.chen@example.com` to `alice.chen`. Different people can produce the same short name, so the sync program must still check the directory ID before updating a user.
 

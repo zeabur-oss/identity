@@ -65,7 +65,7 @@ use zeabur_identity_store::{
 use super::MANAGED_BY;
 use super::credentials::KubeCredentialStore;
 use super::objects::{DeleteOutcome, delete_if_unchanged, delete_same, list_all};
-use super::users::{owned_by_another, user_owner_uid};
+use super::users::{owned_by_another, user_owner_uid, username_conflict};
 
 /// Name of the setup Secret.
 pub const SETUP_SECRET: &str = "zeabur-identity-setup";
@@ -313,6 +313,16 @@ pub enum LinkError {
     /// The setup Secret changed at every attempt to delete it.
     #[error("unable to end the earlier setup link: {0}")]
     Store(#[from] StoreError),
+    /// Another `User` already has the requested username.
+    #[error(
+        "User {user} already has the username {username}. Use --username {user} for that person's link or choose another username."
+    )]
+    UsernameTaken {
+        /// The requested username.
+        username: String,
+        /// The name of the existing `User` object.
+        user: String,
+    },
     /// The user can already sign in; a link would let its holder add another passkey.
     #[error(
         "user {user} can already sign in (passkeys and linked accounts: {count}); pass --reset to remove them, their sessions, and pending invitations"
@@ -343,6 +353,19 @@ pub enum LinkError {
     /// The `Event` on the `User` failed, so the link was not stored.
     #[error("unable to record the link as an Event on the user, so no link was made: {0}")]
     Event(StoreError),
+}
+
+/// The CRD requires the username as the object name, so concurrent creates compete for one name.
+/// With an older CRD, the directory refuses a conflicting account when it reads the user.
+pub(crate) async fn create_user(users: &Api<User>, user: &User) -> Result<User, LinkError> {
+    let username = &user.spec.username;
+    if let Some(owner) = username_conflict(users, username, None).await? {
+        return Err(LinkError::UsernameTaken {
+            username: username.clone(),
+            user: owner,
+        });
+    }
+    Ok(users.create(&PostParams::default(), user).await?)
 }
 
 /// Refuses a lifetime longer than [`MAX_VALID_FOR`].
@@ -473,6 +496,7 @@ pub struct SetupLink {
 ///
 /// # Errors
 ///
+/// [`LinkError::UsernameTaken`] if a new user's username belongs to another `User`.
 /// [`LinkError`] if `valid_for` is longer than [`MAX_VALID_FOR`], the API calls fail, or the user
 /// already has passkeys or linked accounts and `reset` is false, or does not exist and `reset` is
 /// true. Records a `SetupLinkIssued` `Event` on the `User`.
@@ -539,7 +563,7 @@ pub async fn store_setup_token(
                 account_type: AccountType::Admin,
             },
         );
-        users.create(&pp, &user).await?
+        create_user(&users, &user).await?
     };
 
     prepare_enrolment(&client, namespace, &user, reset).await?;

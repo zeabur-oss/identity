@@ -35,7 +35,8 @@ Replace the example URL with your own issuer. `zeabur-identityctl` reads `ZEABUR
 - `zeabur-identityctl invite --username <name> [--admin] [--reset]`: creates the `User` if
   needed and a one-time enrolment link (7 days by default and at most), printed for you to send.
   A user who already has a passkey or a linked account gets a link only with `--reset`, which
-  works as for `setup-link`.
+  works as for `setup-link`. For an existing `User`, pass its object name to `--username`
+  in either command, even if it differs from `spec.username`.
 - `zeabur-identityctl account-type <name> <admin|regular>`: changes a user's account type. The
   change applies at the user's next sign-in or refresh.
 - `zeabur-identityctl client create <client-id> --type <public|confidential> --redirect-uri <uri>`:

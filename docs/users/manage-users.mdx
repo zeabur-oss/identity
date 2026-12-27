@@ -32,7 +32,9 @@ Zeabur Identity stores users, passkeys, and sessions as Kubernetes objects in it
 | `Invitation` | `zbinvite` | An unused one-time link | `zeabur-identityctl invite`; Zeabur Identity deletes it after the link is used or expires |
 | `Grant` | `zbgrant` | A signed-in session: applications use `g-…`, and the account page uses `s-…` | Zeabur Identity, at each sign-in |
 
-`Credential`, `Invitation`, and `Grant` all carry the label `identity.zeabur.com/user=<username>`. Use `-l identity.zeabur.com/user=alice` to select these objects for `alice`.
+For each new `User`, `metadata.name` must match `spec.username`.
+
+`Credential`, `Invitation`, and `Grant` all carry the label `identity.zeabur.com/user=<metadata.name>`. Use `-l identity.zeabur.com/user=alice` to select these objects for `alice`.
 
 By default, tokens for regular accounts expire after 10 minutes, and tokens for admin accounts expire after 5 minutes. For session settings, see [Admin accounts and sessions](./admin-sessions.mdx).
 
@@ -55,6 +57,8 @@ link=$(zeabur-identityctl invite --username "$USER_NAME" --display-name "$DISPLA
 This command creates the user `alice`, adds her to the `dev` group, and outputs a one-time setup link. To add multiple groups, repeat `--group`.
 
 The link expires after 7 days. You can't extend its lifetime. To shorten it, specify `--valid-for 24h`.
+
+For an existing `User`, give `invite` and `setup-link` the object name even if it differs from the username.
 
 `--group`, `--admin`, and `--display-name` only configure new users. An existing user can use the invitation to add a passkey, set a password or link an upstream account, subject to the sign-in policy. The invitation doesn't change their groups or display name.
 

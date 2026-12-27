@@ -91,6 +91,7 @@ zeabur-identityctl setup-link --username admin
 - 用 `zeabur-identityctl client create` [注册客户端](docs/zh-CN/users/clients.mdx)，例如 Grafana 或 Argo CD。
 - [管理用户](docs/zh-CN/users/manage-users.mdx)：用户组、管理员权限、丢失通行密钥、移除成员；也可以写一个小脚本[从目录同步用户](docs/zh-CN/users/provisioning.mdx)。
 - 用 `zeabur-identityctl invite --username alice` 生成一次性链接，再发给对方。服务器要像上面一样加上 `--invitations` 启动，否则链接无法使用。
+  如果自行创建 `User`，`metadata.name` 必须与 `spec.username` 相同。
 
 ### 交给 Agent 安装
 
