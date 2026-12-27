@@ -171,12 +171,21 @@ async fn compare(
             mfa_enforced: has("mfa"),
         }
     };
+    check_method(&user, settings, method)?;
+    Ok((user, settings))
+}
+
+/// Checks a method against the user and settings returned by [`check`].
+///
+/// # Errors
+///
+/// [`Failure::Refused`] if the account rule excludes this method.
+pub fn check_method(user: &User, settings: Settings, method: Method) -> Result<(), Failure> {
     account::allows(user.account_type, settings, method).map_err(|reason| {
-        Refused(match reason {
+        Failure::Refused(match reason {
             account::Refusal::TwoFactor => "TwoFactor",
             account::Refusal::Passkey => "Passkey",
             account::Refusal::DeviceBoundPasskey => "DeviceBoundPasskey",
         })
-    })?;
-    Ok((user, settings))
+    })
 }
