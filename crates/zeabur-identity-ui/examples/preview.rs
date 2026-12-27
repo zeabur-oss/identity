@@ -14,8 +14,8 @@ use serde::Deserialize;
 use serde_json::json;
 use zeabur_identity_ui::pages::{
     AccountView, AppLink, ErrorReason, LinkedRow, PasskeyRow, PasswordView, ProviderButton,
-    SessionRow, Storage, account_page, device_page, error_page, login_page, notice_page, page_lang,
-    setup_page,
+    SessionRow, Storage, WorkingMethod, account_page, device_page, error_page, login_page,
+    notice_page, page_lang, setup_page,
 };
 
 const GITHUB: ProviderButton<'static> = ProviderButton {
@@ -292,6 +292,7 @@ async fn account(Path(state): Path<String>, RawQuery(q): RawQuery, h: HeaderMap)
     // Three passkeys, a password with an authenticator, and no provider.
     let all = AccountView {
         username: "alice",
+        working_methods: &[],
         passkeys: &PASSKEYS,
         linked: &[],
         providers: &[],
@@ -322,7 +323,7 @@ async fn account(Path(state): Path<String>, RawQuery(q): RawQuery, h: HeaderMap)
         providers: &MANY_UNLINKED,
         ..all
     };
-    let view = match state.as_str() {
+    let mut view = match state.as_str() {
         "all" => all,
         "one" => one,
         "many" => many,
@@ -353,6 +354,14 @@ async fn account(Path(state): Path<String>, RawQuery(q): RawQuery, h: HeaderMap)
         "signed-out" => return account_page(lang(q.as_deref(), &h), None),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
+    let mut working: Vec<_> = view
+        .passkeys
+        .iter()
+        .map(|p| WorkingMethod::Passkey(p.name))
+        .collect();
+    working.extend(view.linked.iter().map(|l| WorkingMethod::Linked(l.name)));
+    working.extend(view.password.map(|_| WorkingMethod::Password));
+    view.working_methods = &working;
     account_page(lang(q.as_deref(), &h), Some(view))
 }
 
