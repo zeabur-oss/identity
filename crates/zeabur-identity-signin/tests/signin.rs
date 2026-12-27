@@ -2671,8 +2671,18 @@ mod tests {
             let reply = sign_in(&h, "dana", GOOD, Some(&device_cookie)).await;
             assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
 
-            // The refusal leaves the link usable for a passkey.
-            let (credential, ceremony) = start_enrolment(&h, &mut device(), DEVICE_LINK).await;
+            // The refusal leaves the link usable for a passkey, and both then sign in.
+            let mut added = add_device(&h).await;
+            let reply = super::sign_in(&h, &mut added).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            let reply = sign_in(&h, "dana", GOOD, Some(&device_cookie)).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        }
+
+        /// Adds a passkey on another device with `DEVICE_LINK`.
+        async fn add_device(h: &Harness) -> Device {
+            let mut added = device();
+            let (credential, ceremony) = start_enrolment(h, &mut added, DEVICE_LINK).await;
             let body = Enrol {
                 token: DEVICE_LINK,
                 credential: &credential,
@@ -2680,6 +2690,19 @@ mod tests {
             };
             let reply = post(&h.app, "/setup", &body, &[(CEREMONY_COOKIE, &ceremony)]).await;
             assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+            added
+        }
+
+        #[tokio::test]
+        async fn a_link_adds_another_device_for_someone_who_can_sign_in() {
+            let h = harness().await;
+            let mut first = account::enrol_dana(&h).await;
+            another_link(&h, "dana", DANA_UID);
+            let mut added = add_device(&h).await;
+            for device in [&mut first, &mut added] {
+                let reply = super::sign_in(&h, device).await;
+                assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            }
         }
 
         #[tokio::test]
