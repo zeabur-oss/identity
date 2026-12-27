@@ -16,6 +16,7 @@ mod verification;
 mod contract;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
@@ -35,7 +36,7 @@ use zeabur_identity_api::credential::MAX_LABEL;
 use zeabur_identity_api::token_hash;
 use zeabur_identity_core::account::{Method, Refusal, allows};
 use zeabur_identity_core::clock::{Clock, UnixTime};
-use zeabur_identity_core::crypto::{ct_eq, hex, random};
+use zeabur_identity_core::crypto::{ct_eq, hex, random, sha256};
 use zeabur_identity_core::protocol::SETUP_PATH;
 use zeabur_identity_oauth::endpoints::{FLOW_COOKIE, flow_id, open_flow};
 use zeabur_identity_oauth::{AuthorizationServer, OneTimeIds, Use};
@@ -64,7 +65,7 @@ pub const CEREMONY_COOKIE: &str = "__Host-zeabur-identity-webauthn";
 const REGISTRATION_PURPOSE: &str = "zeabur-identity/registration/v1";
 const SIGN_IN_PURPOSE: &str = "zeabur-identity/sign-in/v1";
 /// How long a ceremony may take (WebAuthn Level 3 recommends 300 s for UV-required ceremonies).
-pub(crate) const CEREMONY_LIFETIME: std::time::Duration = std::time::Duration::from_mins(5);
+pub(crate) const CEREMONY_LIFETIME: Duration = Duration::from_mins(5);
 
 /// The stores and clock the sign-in routes use.
 pub trait Backend: Send + Sync + 'static {
@@ -248,27 +249,79 @@ fn clear_flow(response: &mut Response, sealed: &str) {
     );
 }
 
-fn ceremony_cookie(client_data: &[u8]) -> Result<String, Problem> {
+/// The name of a cookie for one prompt: what the prompt is for, then the prompt itself. A `.`
+/// is in neither.
+fn prompt_cookie(prefix: &str, purpose: &str, binding: Option<&str>, id: &str) -> String {
+    let owner = sha256(format!("{purpose} {}", binding.unwrap_or_default()).as_bytes());
+    format!("{prefix}-{}.{id}", hex(owner.get(..8).unwrap_or(&owner)))
+}
+
+/// The name of the cookie that holds the prompt `id`.
+fn find_prompt<'a>(headers: &'a HeaderMap, prefix: &str, id: &str) -> Option<&'a str> {
+    cookies(headers).map(|(name, _)| name).find(|name| {
+        name.strip_prefix(prefix)
+            .and_then(|rest| rest.split_once('.'))
+            .is_some_and(|(_, found)| found == id)
+    })
+}
+
+/// Sets the cookie of a new prompt and clears the earlier ones for the same thing, so prompts that
+/// nobody finished do not pile up.
+fn set_prompt(
+    response: &mut Response,
+    headers: &HeaderMap,
+    name: &str,
+    sealed: &str,
+    max_age: Duration,
+    same_site: &str,
+) {
+    let owner = name.split_once('.').map(|(owner, _)| owner);
+    for (old, _) in cookies(headers) {
+        if owner.is_some() && old.split_once('.').map(|(owner, _)| owner) == owner {
+            clear_cookie(response, old, same_site);
+        }
+    }
+    set_cookie_with(response, name, sealed, max_age.as_secs(), same_site);
+}
+
+fn ceremony_cookie(headers: &HeaderMap, client_data: &[u8]) -> Result<String, Problem> {
     #[derive(Deserialize)]
     struct ClientData {
         challenge: String,
     }
     let data: ClientData =
         serde_json::from_slice(client_data).map_err(|_invalid| CEREMONY_EXPIRED)?;
-    Ok(format!("{CEREMONY_COOKIE}-{}", data.challenge))
+    find_prompt(headers, CEREMONY_COOKIE, &data.challenge)
+        .map(str::to_owned)
+        .ok_or(CEREMONY_EXPIRED)
 }
 
-fn ceremony_options(options: &impl Serialize, challenge: &[u8], sealed: &str) -> Response {
+/// Answers with the options of a prompt and seals its state into a cookie.
+fn ceremony_options<T: Serialize, D, G, C>(
+    oauth: &AuthorizationServer<D, G, C>,
+    headers: &HeaderMap,
+    purpose: &str,
+    binding: Option<String>,
+    (options, challenge, state): (&impl Serialize, &[u8], T),
+    now: UnixTime,
+) -> Result<Response, Problem> {
+    let name = prompt_cookie(
+        CEREMONY_COOKIE,
+        purpose,
+        binding.as_deref(),
+        &URL_SAFE_NO_PAD.encode(challenge),
+    );
+    let sealed = seal(oauth, purpose, state, binding, now)?;
     let mut response = json(StatusCode::OK, options);
-    let name = format!("{CEREMONY_COOKIE}-{}", URL_SAFE_NO_PAD.encode(challenge));
-    set_cookie_with(
+    set_prompt(
         &mut response,
+        headers,
         &name,
-        sealed,
-        CEREMONY_LIFETIME.as_secs(),
+        &sealed,
+        CEREMONY_LIFETIME,
         "Strict",
     );
-    response
+    Ok(response)
 }
 
 pub(crate) fn set_cookie_with(
@@ -616,6 +669,7 @@ pub(crate) async fn valid_setup_token<S: SetupStore, D: Directory>(
 
 async fn setup_options<B: Backend>(
     State(service): State<Shared<B>>,
+    headers: HeaderMap,
     request: Result<Body<SameOrigin, SetupOptionsRequest>, Problem>,
 ) -> Response {
     let mut identity = None;
@@ -637,18 +691,14 @@ async fn setup_options<B: Backend>(
             .passkeys
             .begin_registration(handle, &user.username, display, Vec::new())
             .map_err(Problem::internal)?;
-        let sealed = seal::<PasskeyRegistration, _, _, _>(
+        ceremony_options(
             &service.oauth,
+            &headers,
             REGISTRATION_PURPOSE,
-            state,
             Some(token.token_hash),
+            (&options, options.public_key.challenge.as_ref(), state),
             now,
-        )?;
-        Ok(ceremony_options(
-            &options,
-            options.public_key.challenge.as_ref(),
-            &sealed,
-        ))
+        )
     }
     .await;
     let record = Record {
@@ -674,7 +724,7 @@ async fn setup_finish<B: Backend>(
     let result: Result<Response, Problem> = async {
         let Body(SameOrigin, request) = request?;
         let now = service.oauth.now();
-        let name = ceremony_cookie(&request.credential.response.client_data_json)?;
+        let name = ceremony_cookie(&headers, &request.credential.response.client_data_json)?;
         let ceremony: Ceremony<PasskeyRegistration> =
             open(&service.oauth, &headers, &name, REGISTRATION_PURPOSE, now)?;
         let (token, owner) = valid_setup_token(
@@ -764,6 +814,7 @@ pub(crate) struct SignInRequest {
 /// Starts a discoverable assertion bound to `purpose` and its request.
 fn assertion_options<B: Backend>(
     service: &SignIn<B>,
+    headers: &HeaderMap,
     purpose: &str,
     binding: Option<String>,
     now: UnixTime,
@@ -772,13 +823,14 @@ fn assertion_options<B: Backend>(
         .passkeys
         .begin_sign_in()
         .map_err(Problem::internal)?;
-    let sealed =
-        seal::<DiscoverableAuthentication, _, _, _>(&service.oauth, purpose, state, binding, now)?;
-    Ok(ceremony_options(
-        &options,
-        options.public_key.challenge.as_ref(),
-        &sealed,
-    ))
+    ceremony_options(
+        &service.oauth,
+        headers,
+        purpose,
+        binding,
+        (&options, options.public_key.challenge.as_ref(), state),
+        now,
+    )
 }
 
 /// Verifies an assertion against a ceremony started for `purpose`, then spends the ceremony.
@@ -817,6 +869,7 @@ async fn login_options<B: Backend>(
         open_flow(&service.oauth, flow).ok_or(NO_REQUEST)?;
         assertion_options(
             &service,
+            &headers,
             SIGN_IN_PURPOSE,
             Some(flow_id(flow)),
             service.oauth.now(),
@@ -850,7 +903,7 @@ async fn login_finish<B: Backend>(
         let Body(SameOrigin, request) = request?;
         let now = service.oauth.now();
         let flow = request_flow(&headers)?;
-        let name = ceremony_cookie(&request.credential.response.client_data_json)?;
+        let name = ceremony_cookie(&headers, &request.credential.response.client_data_json)?;
         let verified = finish_assertion(
             &service,
             &headers,

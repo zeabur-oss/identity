@@ -241,7 +241,7 @@ async fn start<B: Backend, H: HttpClient>(
             open_flow(&sign_in.oauth, flow).ok_or(NO_REQUEST)?;
             Target::SignIn(flow_id(flow))
         };
-        begin(&service, &provider, target, now).await
+        begin(&service, &provider, &headers, target, now).await
     }
     .await;
     let record = Record {
@@ -260,6 +260,7 @@ async fn start<B: Backend, H: HttpClient>(
 async fn begin<B: Backend, H: HttpClient>(
     service: &Upstream<B, H>,
     provider: &Provider,
+    headers: &HeaderMap,
     target: Target,
     now: UnixTime,
 ) -> Result<Response, Problem> {
@@ -298,13 +299,13 @@ async fn begin<B: Backend, H: HttpClient>(
                 .map_err(Problem::internal)
         })?;
     let mut response = json(StatusCode::OK, &StartResponse { redirect_to: url });
-    crate::set_cookie_with(
-        &mut response,
-        &format!("{UPSTREAM_COOKIE}-{}", pending.state),
-        &sealed,
-        LIFETIME.as_secs(),
-        "Lax",
-    );
+    let binding = match &pending.target {
+        Target::SignIn(id) => id,
+        Target::Link(token) => token,
+        Target::Account(bound) => &bound.session,
+    };
+    let name = crate::prompt_cookie(UPSTREAM_COOKIE, PURPOSE, Some(binding), &pending.state);
+    crate::set_prompt(&mut response, headers, &name, &sealed, LIFETIME, "Lax");
     Ok(response)
 }
 
@@ -317,6 +318,7 @@ pub(crate) struct AccountStartRequest {
 /// `POST /account/links/start`: begins linking an upstream account to the signed-in user.
 async fn account_start<B: Backend, H: HttpClient>(
     State(service): State<Shared<B, H>>,
+    headers: HeaderMap,
     requester: Requester,
     request: Result<Body<Account, AccountStartRequest>, Problem>,
 ) -> Response {
@@ -342,7 +344,7 @@ async fn account_start<B: Backend, H: HttpClient>(
             user: account.user.name.clone(),
             subject: account.user.subject.clone(),
         };
-        begin(&service, &provider, Target::Account(bound), now).await
+        begin(&service, &provider, &headers, Target::Account(bound), now).await
     }
     .await;
     let record = Record::account("account.upstream_link_started", user.as_ref(), &audit);
@@ -491,7 +493,9 @@ async fn callback<B: Backend, H: HttpClient>(
             values.next().is_none().then_some(value.as_str())
         };
         let state = param("state").ok_or(("invalid_pending", ErrorReason::StateMismatch, None))?;
-        let name = format!("{UPSTREAM_COOKIE}-{state}");
+        let name = crate::find_prompt(&headers, UPSTREAM_COOKIE, state)
+            .ok_or(("invalid_pending", ErrorReason::StateMismatch, None))?
+            .to_owned();
         let pending: Option<Pending> = cookie(&headers, &name)
             .and_then(|sealed| oauth.sealer.open(PURPOSE, sealed))
             .and_then(|json| serde_json::from_slice(&json).ok());

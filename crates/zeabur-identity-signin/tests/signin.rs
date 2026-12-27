@@ -559,7 +559,10 @@ mod tests {
                 .find_map(|v| {
                     let v = v.to_str().ok()?;
                     let (key, value) = v.split(';').next()?.split_once('=')?;
-                    if key.starts_with(&format!("{CEREMONY_COOKIE}-")) && name == CEREMONY_COOKIE {
+                    if key.starts_with(&format!("{CEREMONY_COOKIE}-"))
+                        && name == CEREMONY_COOKIE
+                        && !value.is_empty()
+                    {
                         return Some(format!("{key}={value}"));
                     }
                     if !(key == name
@@ -1425,6 +1428,77 @@ mod tests {
             reply.headers[header::CONTENT_TYPE],
             "application/problem+json"
         );
+    }
+
+    /// The names of the cookies that `reply` clears.
+    fn cleared(reply: &Reply) -> Vec<String> {
+        reply
+            .headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().unwrap().split_once("=;"))
+            .map(|(name, _)| name.to_owned())
+            .collect()
+    }
+
+    /// Reloading the page or cancelling a prompt leaves one prompt for each sign-in.
+    #[tokio::test]
+    async fn a_new_prompt_replaces_the_earlier_one_of_the_same_sign_in() {
+        let h = harness().await;
+        let authorize = format!(
+            "/authorize?client_id=kubectl&redirect_uri=http%3A%2F%2F127.0.0.1%3A8000%2F&response_type=code&code_challenge={CHALLENGE}&code_challenge_method=S256"
+        );
+        let mut flows = Vec::new();
+        for _ in 0..2 {
+            let reply = call(&h.app, Method::GET, &authorize, None, &[], None).await;
+            flows.push(reply.cookie(FLOW_COOKIE).unwrap());
+        }
+        let mut prompts = Vec::new();
+        for flow in &flows {
+            let reply = post(&h.app, "/login/options", &Empty {}, &[(FLOW_COOKIE, flow)]).await;
+            prompts.push(reply.cookie(CEREMONY_COOKIE).unwrap());
+        }
+        let again = post(
+            &h.app,
+            "/login/options",
+            &Empty {},
+            &[
+                (FLOW_COOKIE, &flows[0]),
+                (CEREMONY_COOKIE, &prompts[0]),
+                (CEREMONY_COOKIE, &prompts[1]),
+            ],
+        )
+        .await;
+        let (first, _) = prompts[0].split_once('=').unwrap();
+        assert_eq!(cleared(&again), [first]);
+        assert_ne!(again.cookie(CEREMONY_COOKIE).unwrap(), prompts[0]);
+    }
+
+    #[tokio::test]
+    async fn a_browser_keeps_the_newest_pending_sign_ins() {
+        let h = harness().await;
+        let authorize = format!(
+            "/authorize?client_id=kubectl&redirect_uri=http%3A%2F%2F127.0.0.1%3A8000%2F&response_type=code&code_challenge={CHALLENGE}&code_challenge_method=S256"
+        );
+        let mut held: Vec<String> = Vec::new();
+        for _ in 0..12 {
+            let request = Request::get(&authorize)
+                .header(header::COOKIE, held.join("; "))
+                .body(Body::empty())
+                .unwrap();
+            let response = h.app.clone().oneshot(request).await.unwrap();
+            for cookie in response.headers().get_all(header::SET_COOKIE) {
+                let (name, rest) = cookie.to_str().unwrap().split_once('=').unwrap();
+                let value = rest.split(';').next().unwrap();
+                if value.is_empty() {
+                    assert!(held[0].starts_with(name), "the oldest goes first");
+                    held.remove(0);
+                } else {
+                    held.push(format!("{name}={value}"));
+                }
+            }
+        }
+        assert_eq!(held.len(), 8);
     }
 
     #[tokio::test]

@@ -67,7 +67,7 @@ use crate::upstream::provider::{Descriptor, GITHUB_ISSUER, GOOGLE_ISSUER};
 use crate::{
     Accepted, BAD_REQUEST, Backend, CEREMONY_EXPIRED, Ceremony, PASSKEY_FAILED, Refused, SignIn,
     accepted, assertion_options, ceremony_cookie, ceremony_options, check_account, clean_label,
-    clear_cookie, cookie, finish_assertion, json, new_passkey, open, seal, set_cookie_with, touch,
+    clear_cookie, cookie, finish_assertion, json, new_passkey, open, set_cookie_with, touch,
 };
 
 /// Cookie holding the account session, `<grant name>.<secret>` (`SameSite=Lax`, so a link to
@@ -755,10 +755,17 @@ fn passkey_row<'a>(
 
 async fn session_options<B: Backend>(
     State(service): State<Shared<B>>,
+    headers: HeaderMap,
     origin: Result<SameOrigin, Problem>,
 ) -> Response {
     let result = origin.and_then(|SameOrigin| {
-        assertion_options(&service, SIGN_IN_PURPOSE, None, service.oauth.now())
+        assertion_options(
+            &service,
+            &headers,
+            SIGN_IN_PURPOSE,
+            None,
+            service.oauth.now(),
+        )
     });
     result.unwrap_or_else(IntoResponse::into_response)
 }
@@ -825,7 +832,7 @@ async fn session_create<B: Backend>(
     };
     let result: Result<Response, Refused> = async {
         let Body(SameOrigin, request) = request?;
-        let name = ceremony_cookie(&request.credential.response.client_data_json)?;
+        let name = ceremony_cookie(&headers, &request.credential.response.client_data_json)?;
         let verified = finish_assertion(
             &service,
             &headers,
@@ -891,12 +898,19 @@ async fn sign_out<B: Backend>(
 
 async fn reauth_options<B: Backend>(
     State(service): State<Shared<B>>,
+    headers: HeaderMap,
     account: Result<Account, Problem>,
 ) -> Response {
     let now = service.oauth.now();
     let result: Result<Response, Problem> = async {
         let account = account?;
-        assertion_options(&service, REAUTH_PURPOSE, Some(account.token.name), now)
+        assertion_options(
+            &service,
+            &headers,
+            REAUTH_PURPOSE,
+            Some(account.token.name),
+            now,
+        )
     }
     .await;
     result.unwrap_or_else(IntoResponse::into_response)
@@ -917,7 +931,7 @@ async fn reauth<B: Backend>(
     let result: Result<Response, Refused> = async {
         let Body(account, request) = request?;
         audit.session = Some(account.token.name.clone());
-        let name = ceremony_cookie(&request.credential.response.client_data_json)?;
+        let name = ceremony_cookie(&headers, &request.credential.response.client_data_json)?;
         let verified = finish_assertion(
             &service,
             &headers,
@@ -963,6 +977,7 @@ async fn reauth<B: Backend>(
 
 async fn add_options<B: Backend>(
     State(service): State<Shared<B>>,
+    headers: HeaderMap,
     account: Result<Account, Problem>,
 ) -> Response {
     let now = service.oauth.now();
@@ -984,18 +999,14 @@ async fn add_options<B: Backend>(
             .passkeys
             .begin_registration(handle, &user.username, display, exclude)
             .map_err(Problem::internal)?;
-        let sealed = seal::<PasskeyRegistration, _, _, _>(
+        ceremony_options(
             &service.oauth,
+            &headers,
             REGISTRATION_PURPOSE,
-            state,
             Some(account.token.name.clone()),
+            (&options, options.public_key.challenge.as_ref(), state),
             now,
-        )?;
-        Ok(ceremony_options(
-            &options,
-            options.public_key.challenge.as_ref(),
-            &sealed,
-        ))
+        )
     }
     .await;
     result.unwrap_or_else(IntoResponse::into_response)
@@ -1017,7 +1028,7 @@ async fn add<B: Backend>(
         let Body(account, request) = request?;
         audit.session = Some(account.token.name.clone());
         require_fresh(&account, now)?;
-        let name = ceremony_cookie(&request.credential.response.client_data_json)?;
+        let name = ceremony_cookie(&headers, &request.credential.response.client_data_json)?;
         let ceremony: Ceremony<PasskeyRegistration> =
             open(&service.oauth, &headers, &name, REGISTRATION_PURPOSE, now)?;
         if ceremony.binding.as_deref() != Some(account.token.name.as_str()) {

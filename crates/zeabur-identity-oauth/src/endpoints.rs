@@ -59,6 +59,8 @@ use crate::discovery::{
 /// It is `SameSite=Lax` because the client sends the browser here with a cross-site top-level
 /// navigation.
 pub const FLOW_COOKIE: &str = "__Host-zeabur-identity-flow";
+/// Pending sign-ins that a browser keeps at once. Each request carries all of their cookies.
+const MAX_FLOWS: usize = 8;
 /// Associated data for sealed flows.
 pub const FLOW_PURPOSE: &str = "zeabur-identity/flow/v1";
 /// Associated data for sealed PAR requests.
@@ -129,7 +131,13 @@ async fn authorize_get<D: Directory, G: GrantStore, C: Clock>(
     RawQuery(query): RawQuery,
 ) -> Response {
     let lang = Lang::negotiate(None, accept_language(&headers));
-    authorize(&server, lang, query.unwrap_or_default().as_bytes()).await
+    authorize(
+        &server,
+        &headers,
+        lang,
+        query.unwrap_or_default().as_bytes(),
+    )
+    .await
 }
 
 async fn authorize_post<D: Directory, G: GrantStore, C: Clock>(
@@ -141,7 +149,7 @@ async fn authorize_post<D: Directory, G: GrantStore, C: Clock>(
     if !is_form(&headers) {
         return local_error(lang, ErrorReason::MalformedRequest, &NOT_FORM);
     }
-    authorize(&server, lang, &body).await
+    authorize(&server, &headers, lang, &body).await
 }
 
 /// A pushed authorization request, sealed into its request URI.
@@ -155,6 +163,7 @@ struct Pushed {
 
 async fn authorize<D: Directory, G: GrantStore, C: Clock>(
     server: &AuthorizationServer<D, G, C>,
+    headers: &HeaderMap,
     lang: Lang,
     input: &[u8],
 ) -> Response {
@@ -215,11 +224,43 @@ async fn authorize<D: Directory, G: GrantStore, C: Clock>(
     match start_flow(server, request) {
         Ok((location, cookie)) => {
             let mut response = redirect(&location);
+            for old in surplus_flows(headers) {
+                response.headers_mut().append(header::SET_COOKIE, old);
+            }
             response.headers_mut().append(header::SET_COOKIE, cookie);
             response
         }
         Err(error) => local_error(lang, ErrorReason::MalformedRequest, &error),
     }
+}
+
+/// Clears the oldest pending sign-ins, so that at most [`MAX_FLOWS`] stay with a new one. A browser
+/// sends the cookies of one path from the oldest ([RFC 6265] §5.4).
+///
+/// [RFC 6265]: https://www.rfc-editor.org/rfc/rfc6265#section-5.4
+fn surplus_flows(headers: &HeaderMap) -> Vec<HeaderValue> {
+    let mut names: Vec<&str> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .map(|(name, _)| name)
+        .filter(|name| {
+            name.strip_prefix(FLOW_COOKIE)
+                .is_some_and(|id| id.starts_with('-'))
+        })
+        .collect();
+    names.truncate((names.len() + 1).saturating_sub(MAX_FLOWS));
+    names
+        .iter()
+        .filter_map(|name| {
+            HeaderValue::try_from(format!(
+                "{name}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"
+            ))
+            .ok()
+        })
+        .collect()
 }
 
 /// The public selector for a sealed request. Only the `HttpOnly` cookie holds the request.

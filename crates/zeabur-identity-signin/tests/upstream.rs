@@ -1606,7 +1606,7 @@ mod tests {
         for (provider, cookies) in [
             (
                 "google",
-                format!("{UPSTREAM_COOKIE}-{}={expired}", pending.state),
+                format!("{UPSTREAM_COOKIE}-x.{}={expired}", pending.state),
             ),
             (
                 "google",
@@ -1645,8 +1645,9 @@ mod tests {
             .split_once('=')
             .unwrap()
             .0
-            .strip_prefix(&format!("{UPSTREAM_COOKIE}-"))
-            .unwrap();
+            .split_once('.')
+            .unwrap()
+            .1;
         let denied = callback(
             &h,
             "google",
@@ -2626,7 +2627,7 @@ mod tests {
                 )
                 .unwrap();
             let cookies = format!(
-                "{FLOW_COOKIE}={flow}; {UPSTREAM_COOKIE}-{}={resealed}",
+                "{FLOW_COOKIE}={flow}; {UPSTREAM_COOKIE}-x.{}={resealed}",
                 pending.state
             );
             let reply = callback(&h, "google", &query, &cookies).await;
