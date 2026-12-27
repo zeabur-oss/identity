@@ -43,7 +43,7 @@ flex flex-wrap items-center gap-2 px-3 py-3 sm:px-4
 {%- endmacro -%}
 
 {%- macro card_row() -%}
-flex min-h-14 min-w-0 items-center gap-x-6 gap-y-2 px-3 py-2.5 type-body wrap-anywhere max-sm:gap-x-4 max-sm:has-[[data-slot=input],textarea,[data-slot=button]~[data-slot=button]:not([data-icon-only])]:flex-wrap sm:px-4
+flex min-h-14 min-w-0 items-center gap-x-6 gap-y-2 px-3 py-2.5 type-body wrap-anywhere max-sm:gap-x-4 max-sm:has-[[data-slot=input],[data-slot=combobox-input],textarea,[data-slot=button]~[data-slot=button]:not([data-icon-only])]:flex-wrap sm:px-4
 {%- endmacro -%}
 
 {%- macro card_row_label() -%}
@@ -55,7 +55,7 @@ mt-0.5 type-meta text-secondary
 {%- endmacro -%}
 
 {%- macro card_row_control() -%}
-ms-auto min-w-0 max-w-full shrink-0 empty:hidden max-sm:has-[[data-slot=input],textarea,[data-slot=button]~[data-slot=button]:not([data-icon-only])]:w-full max-sm:[&:has([data-slot=button]~[data-slot=button]:not([data-icon-only]))_[data-slot=button]:not([data-icon-only])]:flex-1
+ms-auto min-w-0 max-w-full shrink-0 empty:hidden max-sm:has-[[data-slot=input],[data-slot=combobox-input],textarea,[data-slot=button]~[data-slot=button]:not([data-icon-only])]:w-full max-sm:[&:has([data-slot=button]~[data-slot=button]:not([data-icon-only]))_[data-slot=button]:not([data-icon-only])]:flex-1
 {%- endmacro -%}
 
 {%- macro empty_line() -%}
