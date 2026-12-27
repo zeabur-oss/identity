@@ -10,6 +10,7 @@ by digest, signing, `SHA256SUMS` and most of verification) are `@zeabur-oss/rele
 |---|---|
 | `check` | Every workspace crate (including `zeabur-identityctl`), `Cargo.lock` and `ui/package.json` carry the version, and `CHANGELOG.md` has its `## X.Y.Z (YYYY-MM-DD)` section. |
 | `build` | Per platform (Linux amd64 and arm64, each natively), `scripts/release-build.sh`: static musl binaries, the CLI archive, CycloneDX SBOMs and the image, then `scripts/release-smoke.sh` runs that archive and image on a disposable k3s cluster. |
+| `package` | Pins the chart to the digest that the image will have, packages it and saves it for `publish`. |
 | `publish` | Pushes each smoked image to `ghcr.io/zeabur-oss/identity` by digest and the multi-platform index as the version tag, signs them and records them in `digests.txt`, then attests their SBOMs with cosign. `attest` adds build provenance. |
 | `release` | Creates the draft release with the release files (including `resources.json`, the archive's `zeabur-identityctl resources`) and `SHA256SUMS` with its Sigstore bundle. |
 | `verify` | On fresh amd64 and arm64 runners: checks the draft's files, their signatures and provenance, then `scripts/release-verify.sh` checks the image's index, signatures and SBOM and runs the downloaded CLI and the image on k3s. |
@@ -63,10 +64,12 @@ artifacts. Do not rebuild, re-sign, overwrite or publish anything. Fix the check
 on a Linux machine of each architecture, as shown below. It reads the image digest from the signed `digests.txt` and binds the image to it
 before pulling.
 
-If publication itself fails, inspect the logs and any partial draft or registry uploads before
-deciding how to recover. Do not blindly rerun publication or move an existing version tag. A
-version whose tag exists but which was never published is withdrawn, not reused: bump to the next
-patch version and note the withdrawn one in `CHANGELOG.md`, as 0.1.1 does for 0.1.0.
+If the `publish` job itself stops, read its log. After a network or registry error, select
+**Re-run failed jobs**: the job uses the saved image archives and chart, compares them by digest
+with what the registry has, and copies only what is missing. Do not re-run all jobs, because that
+packages the chart again with another digest. If the log says that a tag has other content, do not
+move or delete the tag. That version is withdrawn, not reused: bump to the next patch version and
+note the withdrawn one in `CHANGELOG.md`, as 0.1.1 does for 0.1.0.
 
 ## Try the artifacts on a test machine
 
