@@ -306,7 +306,9 @@ async fn run<S: KeyStore, B: Backend<Clock = SystemClock>>(
     (listener, resolver, secrets): (TlsListener, Arc<Resolver>, Api<Secret>),
     shutdown_tx: watch::Sender<bool>,
 ) -> Result<(), ServeError> {
-    let manager = Arc::new(KeyManager::new(keys, SystemClock, config.rotation));
+    let mut rotation = config.rotation;
+    rotation.token_lifetime = config.lifetimes.longest_signed_token();
+    let manager = Arc::new(KeyManager::new(keys, SystemClock, rotation));
     // Refuse to start without keys rather than serve an empty JWK set.
     manager.reconcile().await?;
 
@@ -336,7 +338,7 @@ async fn run<S: KeyStore, B: Backend<Clock = SystemClock>>(
         );
     }
 
-    let metadata = ProviderMetadata::new(&config.issuer, &config.issuer).to_bytes();
+    let metadata = ProviderMetadata::new(&config.issuer, &config.issuer);
     let server = Arc::new(AuthorizationServer {
         issuer: config.issuer.clone(),
         lifetimes: config.lifetimes,

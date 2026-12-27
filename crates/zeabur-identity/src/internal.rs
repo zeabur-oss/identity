@@ -18,7 +18,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
 use k8s_openapi::api::core::v1::Secret;
 use kube::Api;
 use tokio::sync::watch;
@@ -52,7 +51,8 @@ pub async fn run(
     keys: PublishedKeys,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    let (metadata_tx, metadata_rx) = watch::channel(Bytes::new());
+    let (metadata_tx, metadata_rx) =
+        watch::channel(ProviderMetadata::new(&config.issuer, &config.issuer));
     let server = start(listener, &config, metadata_rx, keys, &shutdown);
     tokio::pin!(server);
     tokio::select! {
@@ -67,7 +67,7 @@ async fn reload(
     resolver: Arc<Resolver>,
     config: InternalConfig,
     secrets: Api<Secret>,
-    metadata_tx: watch::Sender<Bytes>,
+    metadata_tx: watch::Sender<ProviderMetadata>,
 ) -> ! {
     let mut reported_missing = false;
     let mut interval = tokio::time::interval(RELOAD_INTERVAL);
@@ -111,7 +111,7 @@ async fn reload(
             );
             continue;
         };
-        let document = ProviderMetadata::new(&config.issuer, &url).to_bytes();
+        let document = ProviderMetadata::new(&config.issuer, &url);
         // Publish metadata before enabling the first successful TLS handshake.
         metadata_tx.send_if_modified(|current| {
             let changed = *current != document;
@@ -127,7 +127,7 @@ async fn reload(
 fn start(
     listener: TlsListener,
     config: &InternalConfig,
-    metadata: watch::Receiver<Bytes>,
+    metadata: watch::Receiver<ProviderMetadata>,
     keys: PublishedKeys,
     shutdown: &watch::Receiver<bool>,
 ) -> impl Future<Output = ()> + Send + 'static + use<> {
@@ -213,7 +213,7 @@ mod tests {
             url: Some(internal_url(Ipv4Addr::LOCALHOST.into()).unwrap()),
             max_age: Duration::from_mins(5),
         };
-        let (metadata, _) = watch::channel(Bytes::new());
+        let (metadata, _) = watch::channel(ProviderMetadata::new(&config.issuer, &config.issuer));
         // The second read starts only after the first reload has finished.
         tokio::select! {
             _ = reload(Arc::clone(&resolver), config, secrets, metadata) => unreachable!(),
@@ -250,7 +250,7 @@ mod tests {
         let listener =
             TlsListener::new(tcp, server_config(Arc::clone(&resolver)).unwrap()).unwrap();
         let issuer = BaseUrl::parse("issuer", "https://login.example.com").unwrap();
-        let metadata = ProviderMetadata::new(&issuer, &url).to_bytes();
+        let metadata = ProviderMetadata::new(&issuer, &url);
         let (_keys_tx, keys) = watch::channel(None);
         let (_metadata_tx, metadata) = watch::channel(metadata);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);

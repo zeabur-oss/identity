@@ -99,7 +99,7 @@ mod tests {
                 redirect_uris: vec![uri],
                 audiences: vec![],
                 secret_hash: None,
-                id_token_alg: zeabur_identity_keys::Algorithm::Es256,
+                id_token_alg: zeabur_identity_keys::Algorithm::Es384,
                 home_url: None,
             };
             prop_assert!(zeabur_identity_oauth::authorize::redirect_uri_allowed(

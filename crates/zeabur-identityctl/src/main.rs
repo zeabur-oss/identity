@@ -154,7 +154,7 @@ fn client_create(args: ClientCreateArgs, format: OutputFormat) -> Result<(), Fai
             ClientKind::Confidential => ClientType::Confidential,
         },
         id_token_signing_alg: args.id_token_signing_alg.map(|alg| match alg {
-            SigningAlg::Es256 => zeabur_identity_keys::Algorithm::Es256,
+            SigningAlg::Es384 => zeabur_identity_keys::Algorithm::Es384,
             SigningAlg::Rs256 => zeabur_identity_keys::Algorithm::Rs256,
         }),
         grant_types: args

@@ -18,11 +18,18 @@ use super::{Algorithm, base64url};
 #[derive(Clone, PartialEq, Eq)]
 pub enum PublicKey {
     /// A P-256 point (RFC 7518 §6.2.1), affine coordinates as 32-byte big-endian integers.
-    Ec {
+    P256 {
         /// The x coordinate.
         x: [u8; 32],
         /// The y coordinate.
         y: [u8; 32],
+    },
+    /// A P-384 point with full-width coordinates (RFC 7518 §6.2.1).
+    P384 {
+        /// The x coordinate.
+        x: [u8; 48],
+        /// The y coordinate.
+        y: [u8; 48],
     },
     /// An RSA public key (RFC 7518 §6.3.1), big-endian without leading zeros.
     Rsa {
@@ -40,22 +47,54 @@ impl std::fmt::Debug for PublicKey {
 }
 
 impl PublicKey {
+    /// The only algorithm accepted for this public key.
+    #[must_use]
+    pub const fn algorithm(&self) -> Algorithm {
+        match self {
+            Self::P256 { .. } => Algorithm::Es256,
+            Self::P384 { .. } => Algorithm::Es384,
+            Self::Rsa { .. } => Algorithm::Rs256,
+        }
+    }
+
+    pub(crate) fn ec(curve: &str, x: &[u8], y: &[u8]) -> Option<Self> {
+        match curve {
+            "P-256" => Some(Self::P256 {
+                x: x.try_into().ok()?,
+                y: y.try_into().ok()?,
+            }),
+            "P-384" => Some(Self::P384 {
+                x: x.try_into().ok()?,
+                y: y.try_into().ok()?,
+            }),
+            _ => None,
+        }
+    }
+
+    fn params(&self) -> JwkParams {
+        let ec = |crv, x: &[u8], y: &[u8]| JwkParams::Ec {
+            crv,
+            x: base64url(x),
+            y: base64url(y),
+        };
+        match self {
+            Self::P256 { x, y } => ec("P-256", x, y),
+            Self::P384 { x, y } => ec("P-384", x, y),
+            Self::Rsa { n, e } => JwkParams::Rsa {
+                n: base64url(n),
+                e: base64url(e),
+            },
+        }
+    }
+
     /// The RFC 7638 §3.2 JSON object: the required members in lexicographic order, without
     /// whitespace. base64url output never needs JSON escaping, so plain formatting is exact.
     fn thumbprint_input(&self) -> String {
-        match self {
-            Self::Ec { x, y } => format!(
-                r#"{{"crv":"P-256","kty":"EC","x":"{}","y":"{}"}}"#,
-                base64url(x),
-                base64url(y)
-            ),
-            Self::Rsa { n, e } => {
-                format!(
-                    r#"{{"e":"{}","kty":"RSA","n":"{}"}}"#,
-                    base64url(e),
-                    base64url(n)
-                )
+        match self.params() {
+            JwkParams::Ec { crv, x, y } => {
+                format!(r#"{{"crv":"{crv}","kty":"EC","x":"{x}","y":"{y}"}}"#)
             }
+            JwkParams::Rsa { n, e } => format!(r#"{{"e":"{e}","kty":"RSA","n":"{n}"}}"#),
         }
     }
 
@@ -67,28 +106,15 @@ impl PublicKey {
 
     /// The JWK to publish for this key.
     #[must_use]
-    pub fn to_jwk(&self, alg: Algorithm) -> Jwk {
-        let (kty, params) = match self {
-            Self::Ec { x, y } => (
-                "EC",
-                JwkParams::Ec {
-                    crv: "P-256",
-                    x: base64url(x),
-                    y: base64url(y),
-                },
-            ),
-            Self::Rsa { n, e } => (
-                "RSA",
-                JwkParams::Rsa {
-                    n: base64url(n),
-                    e: base64url(e),
-                },
-            ),
-        };
+    pub fn to_jwk(&self) -> Jwk {
+        let params = self.params();
         Jwk {
-            kty,
+            kty: match params {
+                JwkParams::Ec { .. } => "EC",
+                JwkParams::Rsa { .. } => "RSA",
+            },
             usage: "sig",
-            alg,
+            alg: self.algorithm(),
             kid: self.thumbprint(),
             params,
         }
@@ -182,35 +208,41 @@ mod tests {
     /// RFC 7638 has no EC example; compare with an independent implementation.
     #[test]
     fn ec_thumbprint_matches_an_independent_implementation() {
-        let key = PublicKey::Ec {
-            x: [1; 32],
-            y: [2; 32],
-        };
-        let jwk: jsonwebtoken::jwk::Jwk =
-            serde_json::from_slice(&serde_json::to_vec(&key.to_jwk(Algorithm::Es256)).unwrap())
-                .unwrap();
-        assert_eq!(
-            key.thumbprint(),
-            jwk.thumbprint(jsonwebtoken::jwk::ThumbprintHash::SHA256)
-                .unwrap()
-        );
+        for key in [
+            PublicKey::P256 {
+                x: [1; 32],
+                y: [2; 32],
+            },
+            PublicKey::P384 {
+                x: [1; 48],
+                y: [2; 48],
+            },
+        ] {
+            let jwk: jsonwebtoken::jwk::Jwk =
+                serde_json::from_slice(&serde_json::to_vec(&key.to_jwk()).unwrap()).unwrap();
+            assert_eq!(
+                key.thumbprint(),
+                jwk.thumbprint(jsonwebtoken::jwk::ThumbprintHash::SHA256)
+                    .unwrap()
+            );
+        }
     }
 
     #[test]
     fn jwk_serialisation() {
-        let jwk = PublicKey::Ec {
-            x: [1; 32],
-            y: [2; 32],
+        let jwk = PublicKey::P384 {
+            x: [1; 48],
+            y: [2; 48],
         }
-        .to_jwk(Algorithm::Es256);
+        .to_jwk();
         // A private member (`d`) or `key_ops` in the output fails the parse.
         let value: PublicJwk = serde_json::from_slice(&serde_json::to_vec(&jwk).unwrap()).unwrap();
         assert_eq!(value.kty, "EC");
         assert_eq!(value.usage, "sig");
-        assert_eq!(value.alg, "ES256");
-        assert_eq!(value.crv, "P-256");
+        assert_eq!(value.alg, "ES384");
+        assert_eq!(value.crv, "P-384");
         assert_eq!(value.kid, jwk.kid);
-        assert_eq!(value.x, base64url(&[1; 32]));
-        assert_eq!(value.y, base64url(&[2; 32]));
+        assert_eq!(value.x, base64url(&[1; 48]));
+        assert_eq!(value.y, base64url(&[2; 48]));
     }
 }

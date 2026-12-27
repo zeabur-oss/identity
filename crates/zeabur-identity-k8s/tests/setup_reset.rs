@@ -266,7 +266,7 @@ mod tests {
             redirect_uris: vec![],
             audiences: vec!["kubernetes".into()],
             secret_hash: None,
-            id_token_alg: Algorithm::Es256,
+            id_token_alg: Algorithm::Es384,
             home_url: None,
         });
         directory.put_user(User {

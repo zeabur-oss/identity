@@ -40,21 +40,16 @@ impl GrantType {
     pub const DEFAULT: [Self; 1] = [Self::AuthorizationCode];
 }
 
-/// A JWS signing algorithm this issuer uses.
-///
-/// kube-apiserver accepts only the RS, ES and PS families ([kube-apiserver OIDC]), so EdDSA is
-/// not offered. ES256 is the default for every token: smaller tokens and faster signing than
-/// RS256, and [RFC 7518] §3.1 marks it "Recommended+". RS256 exists only because
-/// [OIDC Discovery] §3 requires it in `id_token_signing_alg_values_supported`.
-///
-/// [kube-apiserver OIDC]: https://github.com/kubernetes/kubernetes/blob/master/staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go
-/// [RFC 7518]: https://www.rfc-editor.org/rfc/rfc7518
-/// [OIDC Discovery]: https://openid.net/specs/openid-connect-discovery-1_0.html
+/// A JWS algorithm for token signing or verification.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
 pub enum Algorithm {
-    /// ECDSA using P-256 and SHA-256 (RFC 7518 §3.4).
+    /// ECDSA using P-384 and SHA-384 (RFC 7518 §3.4).
+    #[serde(rename = "ES384")]
+    Es384,
+    /// Upstream keys, stored keys and existing client registrations only.
+    #[schemars(skip)]
     #[serde(rename = "ES256")]
     Es256,
     /// RSASSA-PKCS1-v1_5 using SHA-256 (RFC 7518 §3.3).
@@ -63,13 +58,17 @@ pub enum Algorithm {
 }
 
 impl Algorithm {
-    /// All algorithms, in the order they are advertised.
-    pub const ALL: [Self; 2] = [Self::Es256, Self::Rs256];
+    /// Algorithms accepted from upstream providers.
+    pub const ALL: [Self; 3] = [Self::Es384, Self::Rs256, Self::Es256];
+
+    /// Algorithms offered to clients.
+    pub const SIGNING: [Self; 2] = [Self::Es384, Self::Rs256];
 
     /// The JWA name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Es384 => "ES384",
             Self::Es256 => "ES256",
             Self::Rs256 => "RS256",
         }
@@ -187,7 +186,7 @@ pub struct OAuthClientSpec {
     #[schemars(regex(pattern = SECRET_HASH_PATTERN))]
     pub secret_hash: Option<String>,
 
-    /// Algorithm for ID tokens: `ES256` (default) or `RS256` for clients that need it.
+    /// Algorithm for ID tokens: `ES384` (default) or `RS256` for clients that need it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id_token_signing_alg: Option<Algorithm>,
 

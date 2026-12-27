@@ -2181,6 +2181,84 @@ mod tests {
         }
     }
 
+    /// Start with the previous image so kube-apiserver caches its real keys.
+    async fn upgrade_signer(
+        admin: &Client,
+        namespace: &str,
+        issuer: &BaseUrl,
+        image: String,
+        address: &str,
+        device: &mut Device,
+    ) {
+        let before = sign_in(address, device, "openid").await;
+        assert_eq!(header(&before.access).alg, "ES256");
+        assert_eq!(header(before.id.as_deref().unwrap()).alg, "ES256");
+        wait_for(
+            "the old key in kube-apiserver",
+            APISERVER_PICKUP,
+            || async { kube_accepts(&before.access) },
+        )
+        .await;
+        let old = kid(&before.access);
+        let deployments = Api::namespaced(admin.clone(), namespace);
+        let options = deployment::Options {
+            image,
+            ..deployment::Options::default()
+        };
+        apply_to(
+            &deployments,
+            &deployment::deployment(namespace, issuer, &options),
+        )
+        .await;
+        rolled_out(&deployments, rbac::NAME, "the upgraded issuer").await;
+        let pending = sign_in(address, device, "openid").await;
+        assert_eq!(kid(&pending.access), old);
+        assert_eq!(kid(pending.id.as_deref().unwrap()), old);
+        assert!(kube_accepts(&before.access));
+        assert!(kube_accepts(&pending.access));
+
+        let store = SecretKeyStore::new(Api::namespaced(admin.clone(), namespace), KEY_SECRET);
+        let rings = stored_rings(&store).await;
+        let next = rings
+            .iter()
+            .flat_map(KeyRing::published)
+            .find(|record| record.key.alg() == Algorithm::Es384)
+            .unwrap();
+        assert_eq!(
+            next.activates_at,
+            next.created_at.saturating_add(Duration::from_hours(24))
+        );
+        let published = published_kids(address).await;
+        assert!(published.contains(&old));
+        assert!(published.contains(&next.key.kid().to_owned()));
+
+        // Keep the real cache lifetime. Shorten only the wait for activation.
+        let switch = SystemClock.now().saturating_add(PUBLISH_AHEAD);
+        let shorter = edit(&rings, Algorithm::Es384, |keys| {
+            keys.iter_mut()
+                .find(|record| record.key.kid() == next.key.kid())
+                .unwrap()
+                .activates_at = switch;
+        });
+        store_rings(&store, &shorter).await;
+        tokio::time::sleep(PUBLISH_AHEAD.saturating_sub(Duration::from_secs(30))).await;
+        let last = sign_in(address, device, "openid").await;
+        assert_eq!(kid(&last.access), old);
+        assert!(kube_accepts(&last.access));
+        tokio::time::sleep(Duration::from_secs(32)).await;
+        let first = sign_in(address, device, "openid").await;
+        assert_eq!(kid(&first.access), next.key.kid());
+        assert_eq!(kid(first.id.as_deref().unwrap()), next.key.kid());
+        assert!(kube_accepts(&first.access));
+        assert!(kube_accepts(&last.access));
+        assert!(published_kids(address).await.contains(&old));
+
+        tokio::time::sleep(Duration::from_mins(10)).await;
+        wait_published(address, &[&old], false).await;
+        let after = sign_in(address, device, "openid").await;
+        assert!(kube_accepts(&after.access));
+    }
+
     /// Rehearses changes of the signing keys and of the ID-token algorithm against
     /// kube-apiserver and one OIDC client, oauth2-proxy (`docs/internal/signing-rehearsal.md`
     /// has the results). It edits the signing-key Secret as an operator who restores a backup
@@ -2195,7 +2273,14 @@ mod tests {
         let admin = Client::try_default().await.unwrap();
         let issuer = BaseUrl::parse("issuer", ISSUER).unwrap();
         let namespace = format!("zeabur-identity-rehearsal-{}", std::process::id());
-        install(&admin, &namespace, &issuer, &image).await;
+        let previous = std::env::var("ZEABUR_IDENTITY_E2E_PREVIOUS_IMAGE").ok();
+        install(
+            &admin,
+            &namespace,
+            &issuer,
+            previous.as_ref().unwrap_or(&image),
+        )
+        .await;
         let request = kube_config::Request {
             namespace: namespace.clone(),
             distro: Distro::K3s,
@@ -2209,8 +2294,6 @@ mod tests {
             &kube_config::prepare(admin.clone(), &request).await.unwrap(),
         );
 
-        // Today: go-oidc allows only RS256 unless told otherwise, so this client gets RS256 ID
-        // tokens. Access tokens are always ES256.
         let clients: Api<OAuthClient> = Api::namespaced(admin.clone(), &namespace);
         clients
             .create(
@@ -2224,7 +2307,7 @@ mod tests {
                         redirect_uris: vec![REDIRECT.into()],
                         audiences: vec!["kubernetes".into()],
                         secret_hash: None,
-                        id_token_signing_alg: Some(Algorithm::Rs256),
+                        id_token_signing_alg: None,
                         home_url: None,
                     },
                 ),
@@ -2233,6 +2316,12 @@ mod tests {
             .unwrap();
         let (address, _) = public_address(&admin, &namespace).await;
         let mut device = enrol_admin(&admin, &namespace, &issuer, &address).await;
+
+        if previous.is_some() {
+            upgrade_signer(&admin, &namespace, &issuer, image, &address, &mut device).await;
+        }
+        // Without discovery, the relying party starts with RS256 only.
+        set_id_token_alg(&clients, Algorithm::Rs256).await;
 
         // The OIDC client reads the JWK set from the internal listener, as kube-apiserver does.
         let cluster_ip = Api::<Service>::namespaced(admin.clone(), &namespace)
@@ -2247,9 +2336,9 @@ mod tests {
         deploy_relying_party(&admin, &namespace, &jwks, &[]).await;
         let (rp, _) = node_port(&admin, &namespace, RP, RP, RP_PORT).await;
 
-        let first = sign_in(&address, &mut device, "openid").await;
+        let first = sign_in_with_id_alg(&address, &mut device, Algorithm::Rs256).await;
         let first_id = first.id.clone().unwrap();
-        assert_eq!(header(&first.access).alg, "ES256");
+        assert_eq!(header(&first.access).alg, "ES384");
         assert_eq!(header(&first_id).alg, "RS256");
         wait_for(
             "kube-apiserver to accept the token",
@@ -2266,13 +2355,13 @@ mod tests {
         // its own; each changes one thing from a token that verifies.
         let store = SecretKeyStore::new(Api::namespaced(admin.clone(), &namespace), KEY_SECRET);
         let before = stored_rings(&store).await;
-        let es1 = active(&before, Algorithm::Es256);
+        let es1 = active(&before, Algorithm::Es384);
         let rs1 = active(&before, Algorithm::Rs256);
         assert_eq!(es1.kid(), kid(&first.access));
         assert_eq!(rs1.kid(), kid(&first_id));
         assert!(kube_accepts(&resign(&es1, &first.access, unchanged)));
         assert!(rp_accepts(&rp, &resign(&rs1, &first_id, unchanged)).await);
-        let stranger_es = SigningKey::generate(Algorithm::Es256).unwrap();
+        let stranger_es = SigningKey::generate(Algorithm::Es384).unwrap();
         let outsider_rs = SigningKey::generate(Algorithm::Rs256).unwrap();
         let rs256_on_es_kid = Header {
             alg: "RS256".into(),
@@ -2295,7 +2384,7 @@ mod tests {
                 resign(&stranger_es, &first.access, unchanged),
             ),
             (
-                "RS256 under an ES256 key ID",
+                "RS256 under an ES384 key ID",
                 mint(&rs1, &rs256_on_es_kid, &claims),
             ),
             (
@@ -2311,7 +2400,7 @@ mod tests {
         }
         for (what, token) in [
             (
-                "ES256, which it does not allow",
+                "ES384, which it does not allow",
                 resign(&es1, &first_id, unchanged),
             ),
             ("another issuer", resign(&rs1, &first_id, other_issuer)),
@@ -2331,9 +2420,9 @@ mod tests {
         // fetches the JWK set when it meets an unknown key ID and its copy has expired; by then
         // every copy it can hold has the new keys.
         let activates_at = SystemClock.now().saturating_add(PUBLISH_AHEAD);
-        let es2 = new_key(Algorithm::Es256, activates_at);
+        let es2 = new_key(Algorithm::Es384, activates_at);
         let rs2 = new_key(Algorithm::Rs256, activates_at);
-        let next = edit(&before, Algorithm::Es256, |keys| keys.push(es2.clone()));
+        let next = edit(&before, Algorithm::Es384, |keys| keys.push(es2.clone()));
         let next = edit(&next, Algorithm::Rs256, |keys| keys.push(rs2.clone()));
         store_rings(&store, &next).await;
         wait_published(&address, &[es2.key.kid(), rs2.key.kid()], true).await;
@@ -2358,7 +2447,7 @@ mod tests {
         // Rollback: the old keys sign again from now on, and the new keys stay published as
         // retired keys. Verifiers already hold the old keys, so nothing waits.
         let now = SystemClock.now();
-        let rolled_back = edit(&stored_rings(&store).await, Algorithm::Es256, |keys| {
+        let rolled_back = edit(&stored_rings(&store).await, Algorithm::Es384, |keys| {
             keys.iter_mut()
                 .filter(|record| record.key.kid() == es1.kid())
                 .for_each(|record| record.activates_at = now);
@@ -2390,9 +2479,9 @@ mod tests {
         // A stale cache: a key that signs at once, as after restoring an old backup over newer
         // keys. kube-apiserver fetched the JWK set within the last minutes and refuses the key
         // until its copy expires; go-oidc v3 fetches the set on any unknown key ID.
-        let instant_es = new_key(Algorithm::Es256, SystemClock.now());
+        let instant_es = new_key(Algorithm::Es384, SystemClock.now());
         let surprise_rs = new_key(Algorithm::Rs256, SystemClock.now());
-        let sudden = edit(&stored_rings(&store).await, Algorithm::Es256, |keys| {
+        let sudden = edit(&stored_rings(&store).await, Algorithm::Es384, |keys| {
             keys.push(instant_es.clone());
         });
         let sudden = edit(&sudden, Algorithm::Rs256, |keys| {
@@ -2432,7 +2521,7 @@ mod tests {
         // Retirement: the keys of the second step leave the JWK set. A verifier keeps trusting a
         // key it holds until it fetches the set again: kube-apiserver after its copy expires and a
         // token with an unknown key ID arrives, go-oidc v3 on any unknown key ID.
-        let retired = edit(&stored_rings(&store).await, Algorithm::Es256, |keys| {
+        let retired = edit(&stored_rings(&store).await, Algorithm::Es384, |keys| {
             keys.retain(|record| record.key.kid() != es2.key.kid());
         });
         let retired = edit(&retired, Algorithm::Rs256, |keys| {
@@ -2449,10 +2538,10 @@ mod tests {
             "oauth2-proxy still trusts a retired key after fetching the JWK set"
         );
 
-        // The ID-token algorithm, changed in the wrong order: the client does not allow ES256
+        // The ID-token algorithm, changed in the wrong order: the client does not allow ES384
         // yet, so sign-in breaks until the change is rolled back.
-        set_id_token_alg(&clients, Algorithm::Es256).await;
-        let es_tokens = sign_in_with_id_alg(&address, &mut device, Algorithm::Es256).await;
+        set_id_token_alg(&clients, Algorithm::Es384).await;
+        let es_tokens = sign_in_with_id_alg(&address, &mut device, Algorithm::Es384).await;
         assert!(!rp_accepts(&rp, es_tokens.id.as_deref().unwrap()).await);
         set_id_token_alg(&clients, Algorithm::Rs256).await;
         let rs_tokens = sign_in_with_id_alg(&address, &mut device, Algorithm::Rs256).await;
@@ -2460,13 +2549,13 @@ mod tests {
 
         // In the right order: the client allows both, Zeabur Identity switches, the client drops
         // RS256.
-        deploy_relying_party(&admin, &namespace, &jwks, &["RS256", "ES256"]).await;
+        deploy_relying_party(&admin, &namespace, &jwks, &["RS256", "ES384"]).await;
         assert!(rp_accepts(&rp, rs_tokens.id.as_deref().unwrap()).await);
-        set_id_token_alg(&clients, Algorithm::Es256).await;
-        let es_tokens = sign_in_with_id_alg(&address, &mut device, Algorithm::Es256).await;
+        set_id_token_alg(&clients, Algorithm::Es384).await;
+        let es_tokens = sign_in_with_id_alg(&address, &mut device, Algorithm::Es384).await;
         assert!(rp_accepts(&rp, es_tokens.id.as_deref().unwrap()).await);
         assert!(rp_accepts(&rp, rs_tokens.id.as_deref().unwrap()).await);
-        deploy_relying_party(&admin, &namespace, &jwks, &["ES256"]).await;
+        deploy_relying_party(&admin, &namespace, &jwks, &["ES384"]).await;
         assert!(rp_accepts(&rp, es_tokens.id.as_deref().unwrap()).await);
         assert!(!rp_accepts(&rp, rs_tokens.id.as_deref().unwrap()).await);
 

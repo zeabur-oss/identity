@@ -1,7 +1,7 @@
 //! HTTP routes for the public listener: the metadata documents, the JWK set, `/healthz` and
 //! `/readyz`.
 //!
-//! Documents are precomputed and served from memory with `Cache-Control: public, max-age=N`.
+//! Documents are served from memory with `Cache-Control: public, max-age=N`.
 //! kube-apiserver's verifier re-fetches keys only after that cache expires, so new keys must be
 //! published at least `N` seconds before they sign (the key manager's publish-ahead period).
 //! The JWK set answers 503 until keys exist, never an empty set, and `/readyz` follows it.
@@ -9,29 +9,32 @@
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use tokio::sync::watch;
+use zeabur_identity_core::clock::{Clock as _, SystemClock};
+use zeabur_identity_keys::Algorithm;
 use zeabur_identity_keys::manager::PublishedKeys;
 
-use crate::discovery::{JWKS_PATH, OAUTH_METADATA_PATH, OPENID_CONFIGURATION_PATH};
+use crate::discovery::{
+    JWKS_PATH, OAUTH_METADATA_PATH, OPENID_CONFIGURATION_PATH, ProviderMetadata,
+};
 
 /// Shared state of the public listener.
 #[derive(Debug, Clone)]
 pub struct AppState {
-    metadata: watch::Receiver<Bytes>,
+    metadata: watch::Receiver<ProviderMetadata>,
     keys: PublishedKeys,
     cache_control: HeaderValue,
 }
 
 impl AppState {
-    /// `metadata` is the serialized provider metadata; `max_age` bounds how long clients may
+    /// `metadata` is the provider metadata; `max_age` bounds how long clients may
     /// cache the metadata and the JWK set.
     #[must_use]
-    pub fn new(metadata: Bytes, keys: PublishedKeys, max_age: Duration) -> Self {
+    pub fn new(metadata: ProviderMetadata, keys: PublishedKeys, max_age: Duration) -> Self {
         Self::dynamic(watch::channel(metadata).1, keys, max_age)
     }
 
@@ -39,7 +42,7 @@ impl AppState {
     /// whose `jwks_uri` follows its certificate Secret).
     #[must_use]
     pub fn dynamic(
-        metadata: watch::Receiver<Bytes>,
+        metadata: watch::Receiver<ProviderMetadata>,
         keys: PublishedKeys,
         max_age: Duration,
     ) -> Self {
@@ -86,14 +89,24 @@ fn public_json(state: &AppState) -> HeaderMap {
 }
 
 async fn metadata(State(state): State<AppState>) -> Response {
-    let metadata = state.metadata.borrow().clone();
-    (public_json(&state), metadata).into_response()
+    let mut metadata = state.metadata.borrow().clone();
+    if state
+        .keys
+        .borrow()
+        .as_ref()
+        .is_some_and(|keys| keys.publishes_es256(SystemClock.now()))
+    {
+        metadata
+            .id_token_signing_alg_values_supported
+            .push(Algorithm::Es256);
+    }
+    (public_json(&state), metadata.to_bytes()).into_response()
 }
 
 async fn jwks(State(state): State<AppState>) -> Response {
     let published = state.keys.borrow().clone();
     published.map_or_else(unavailable, |published| {
-        (public_json(&state), published.jwks()).into_response()
+        (public_json(&state), published.jwks(SystemClock.now())).into_response()
     })
 }
 
@@ -133,7 +146,7 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::Arc;
 
-    use axum::body::Body;
+    use axum::body::{Body, Bytes};
     use axum::http::{Method, Request};
     use http_body_util::BodyExt as _;
     use serde::Deserialize;
@@ -145,12 +158,12 @@ mod tests {
     use zeabur_identity_keys::store::MemoryKeyStore;
 
     use super::*;
-    use crate::discovery::ProviderMetadata;
 
-    /// The discovery member the test reads.
+    /// The discovery members the test reads.
     #[derive(Deserialize)]
     struct Discovery {
         issuer: String,
+        id_token_signing_alg_values_supported: Vec<String>,
     }
 
     /// A public JWK (RFC 7517 §4, RFC 7518 §6): a private member fails the parse.
@@ -190,7 +203,7 @@ mod tests {
         if reconciled {
             manager.reconcile().await.unwrap();
         }
-        let metadata = ProviderMetadata::new(&issuer, &issuer).to_bytes();
+        let metadata = ProviderMetadata::new(&issuer, &issuer);
         router(AppState::new(
             metadata,
             manager.subscribe(),
@@ -220,6 +233,74 @@ mod tests {
         assert_eq!(oidc, oauth);
         let doc: Discovery = serde_json::from_slice(&oidc).unwrap();
         assert_eq!(doc.issuer, "https://login.example.com");
+        assert_eq!(
+            doc.id_token_signing_alg_values_supported,
+            ["ES384", "RS256"]
+        );
+    }
+
+    #[tokio::test]
+    async fn discovery_lists_es256_while_its_key_is_published() {
+        use zeabur_identity_core::clock::{Clock, UnixTime};
+        use zeabur_identity_keys::rotation::KeyRing;
+        use zeabur_identity_keys::signing::SigningKey;
+        use zeabur_identity_keys::store::{KeyStore as _, encode};
+
+        struct UpgradeAt(UnixTime);
+        impl Clock for UpgradeAt {
+            fn now(&self) -> UnixTime {
+                self.0
+            }
+        }
+
+        let issuer = BaseUrl::parse("issuer", "https://login.example.com").unwrap();
+        let policy = RotationPolicy::DEFAULT;
+        let mut legacy = KeyRing::new(Algorithm::Es256);
+        legacy
+            .tick(UnixTime::default(), &policy, SigningKey::generate)
+            .unwrap();
+        let stored = encode(&[legacy]).unwrap();
+        let overlap = ["ES384", "RS256", "ES256"];
+        for (elapsed, expected) in [
+            (Duration::ZERO, overlap.as_slice()),
+            (policy.publish_ahead, &overlap),
+            (
+                policy.publish_ahead + policy.token_lifetime,
+                &["ES384", "RS256"],
+            ),
+        ] {
+            let store = MemoryKeyStore::default();
+            store.save(&stored, None).await.unwrap();
+            let manager = KeyManager::new(
+                store,
+                UpgradeAt(SystemClock.now().saturating_sub(elapsed)),
+                policy,
+            );
+            manager.reconcile().await.unwrap();
+            let app = router(AppState::new(
+                ProviderMetadata::new(&issuer, &issuer),
+                manager.subscribe(),
+                Duration::from_secs(300),
+            ));
+            let (_, jwks_headers, body) = fetch(&app, JWKS_PATH).await;
+            let set: PublicJwkSet = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                set.keys.iter().any(|key| key.alg == "ES256"),
+                expected.contains(&"ES256")
+            );
+            for path in [OPENID_CONFIGURATION_PATH, OAUTH_METADATA_PATH] {
+                let (_, headers, body) = fetch(&app, path).await;
+                assert_eq!(
+                    headers[header::CACHE_CONTROL],
+                    jwks_headers[header::CACHE_CONTROL]
+                );
+                let doc: Discovery = serde_json::from_slice(&body).unwrap();
+                assert_eq!(
+                    doc.id_token_signing_alg_values_supported, expected,
+                    "{elapsed:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -233,7 +314,7 @@ mod tests {
         let algs: HashSet<&str> = keys.iter().map(|k| k.alg.as_str()).collect();
         assert_eq!(
             algs,
-            HashSet::from(["ES256", "RS256"]),
+            HashSet::from(["ES384", "RS256"]),
             "both advertised algorithms"
         );
         let kids: HashSet<&str> = keys.iter().map(|k| k.kid.as_str()).collect();

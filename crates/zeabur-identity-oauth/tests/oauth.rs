@@ -195,7 +195,8 @@ mod tests {
         );
         manager.reconcile().await.unwrap();
         let keys = manager.subscribe();
-        let jwks: JwkSet = serde_json::from_slice(&keys.borrow().clone().unwrap().jwks()).unwrap();
+        let jwks: JwkSet =
+            serde_json::from_slice(&keys.borrow().clone().unwrap().jwks(clock.now())).unwrap();
         let (keys_sender, keys) = tokio::sync::watch::channel(keys.borrow().clone());
 
         let directory = MemoryDirectory::default();
@@ -208,7 +209,7 @@ mod tests {
             redirect_uris: vec![KUBECTL_REDIRECT.into()],
             audiences: vec!["kubernetes".into()],
             secret_hash: None,
-            id_token_alg: Algorithm::Es256,
+            id_token_alg: Algorithm::Es384,
             home_url: None,
         });
         directory.put_client(Client {
@@ -577,6 +578,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn es256_registration_gets_an_actionable_error() {
+        let h = harness().await;
+        let mut client = h.server.directory.client("kubectl").await.unwrap().unwrap();
+        client.id_token_alg = Algorithm::Es256;
+        h.server.directory.put_client(client);
+        let code = sign_in(&h, "alice", &kubectl_authorize(&[])).await;
+        let reply = exchange(&h, &code).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        let error = reply.json::<ErrorBody>();
+        assert_eq!(error.error, "unauthorized_client");
+        assert!(error.error_description.unwrap().contains("Allow ES384"));
+    }
+
+    #[tokio::test]
     async fn code_flow_issues_tokens_kubernetes_can_use() {
         let h = harness().await;
         let reply = get(&h.app, &kubectl_authorize(&[])).await;
@@ -616,7 +631,7 @@ mod tests {
 
         let (header, at) = verify(&h, body.access_token.as_str(), "kubernetes");
         assert_eq!(header.typ.as_deref(), Some("at+jwt"));
-        assert_eq!(header.alg, jsonwebtoken::Algorithm::ES256);
+        assert_eq!(header.alg, jsonwebtoken::Algorithm::ES384);
         assert_eq!(at.client_id.as_deref(), Some("kubectl"));
         assert_eq!(at.sub, "uid-alice");
         assert_eq!(at.preferred_username.as_deref(), Some("alice"));
@@ -627,6 +642,7 @@ mod tests {
 
         let (header, id) = verify(&h, body.id_token.as_deref().unwrap(), "kubectl");
         assert_eq!(header.typ.as_deref(), Some("JWT"));
+        assert_eq!(header.alg, jsonwebtoken::Algorithm::ES384);
         assert_eq!(id.azp.as_deref(), Some("kubectl"));
         assert_eq!(id.nonce.as_deref(), Some("nonce-1"));
         assert_eq!(id.auth_time, Some(START));
@@ -2009,6 +2025,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn userinfo_accepts_unexpired_tokens_across_the_upgrade() {
+        use zeabur_identity_keys::rotation::KeyRing;
+        use zeabur_identity_keys::signing::SigningKey;
+        use zeabur_identity_keys::store::{KeyStore as _, encode};
+
+        let mut h = harness().await;
+        let policy = RotationPolicy::DEFAULT;
+        let mut legacy = KeyRing::new(Algorithm::Es256);
+        legacy
+            .tick(h.clock.now(), &policy, SigningKey::generate)
+            .unwrap();
+        let store = MemoryKeyStore::default();
+        store.save(&encode(&[legacy]).unwrap(), None).await.unwrap();
+        let manager = KeyManager::new(store, h.clock.clone(), policy);
+        manager.reconcile().await.unwrap();
+        let keys = manager.subscribe().borrow().clone().unwrap();
+        h.jwks = serde_json::from_slice(&keys.jwks(h.clock.now())).unwrap();
+        h.keys_sender.send(Some(keys)).unwrap();
+
+        h.clock.advance(policy.publish_ahead.as_secs() - 1);
+        let code = sign_in(&h, "alice", &kubectl_authorize(&[])).await;
+        let old = exchange(&h, &code).await.tokens();
+        let (header, _) = verify(&h, old.id_token.as_deref().unwrap(), "kubectl");
+        assert_eq!(header.alg, jsonwebtoken::Algorithm::ES256);
+        assert_eq!(
+            verify(&h, &old.access_token, "kubernetes").0.alg,
+            jsonwebtoken::Algorithm::ES256
+        );
+
+        h.clock.advance(1);
+        let new = refresh(&h, old.refresh_token.as_deref().unwrap())
+            .await
+            .tokens();
+        assert_eq!(
+            verify(&h, &new.access_token, "kubernetes").0.alg,
+            jsonwebtoken::Algorithm::ES384
+        );
+        let (header, _) = verify(&h, new.id_token.as_deref().unwrap(), "kubectl");
+        assert_eq!(header.alg, jsonwebtoken::Algorithm::ES384);
+
+        h.clock.advance(598);
+        assert_eq!(
+            userinfo(&h, Some(&old.access_token)).await.status,
+            StatusCode::OK
+        );
+        h.clock.advance(1);
+        assert_eq!(
+            userinfo(&h, Some(&old.access_token)).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            userinfo(&h, Some(&new.access_token)).await.status,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
     async fn userinfo_returns_current_claims_for_access_tokens_only() {
         let h = harness().await;
         let code = sign_in(&h, "alice", &kubectl_authorize(&[])).await;
@@ -2145,7 +2218,7 @@ mod tests {
         let access = tokens.access_token.as_str();
         let (_, mut claims) = verify(&h, access, "kubernetes");
         let keys = h.server.keys.borrow().clone().unwrap();
-        let key = keys.signer(Algorithm::Es256, h.clock.now()).unwrap();
+        let key = keys.signer(Algorithm::Es384, h.clock.now()).unwrap();
 
         // An otherwise valid signed token for an absent subject never yields claims.
         "uid-unknown".clone_into(&mut claims.sub);
@@ -2837,7 +2910,7 @@ mod tests {
             redirect_uris: vec![KUBECTL_REDIRECT.into()],
             audiences: vec![],
             secret_hash: None,
-            id_token_alg: Algorithm::Es256,
+            id_token_alg: Algorithm::Es384,
             home_url: None,
         });
         let reply = device_authorization(&h, &[("client_id", "browser-only")]).await;

@@ -13,10 +13,12 @@ use tokio::time::{self, Instant};
 use zeabur_identity_api::EXPIRES_AT_ANNOTATION;
 use zeabur_identity_api::grant::Grant;
 use zeabur_identity_core::clock::SystemClock;
+use zeabur_identity_core::config::BaseUrl;
 use zeabur_identity_k8s::gc;
 use zeabur_identity_keys::manager::KeyManager;
 use zeabur_identity_keys::rotation::RotationPolicy;
 use zeabur_identity_keys::store::MemoryKeyStore;
+use zeabur_identity_oauth::discovery::ProviderMetadata;
 use zeabur_identity_oauth::metadata::{AppState, router};
 
 use super::*;
@@ -28,8 +30,9 @@ async fn ready_app() -> Router {
         RotationPolicy::DEFAULT,
     );
     manager.reconcile().await.unwrap();
+    let issuer = BaseUrl::parse("issuer", "https://login.example.com").unwrap();
     router(AppState::new(
-        bytes::Bytes::new(),
+        ProviderMetadata::new(&issuer, &issuer),
         manager.subscribe(),
         Duration::from_mins(5),
     ))
