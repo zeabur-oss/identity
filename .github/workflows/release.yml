@@ -39,7 +39,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -69,7 +69,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           nix-cache: false
       - name: Build the CLI and the image, and smoke them on k3s
@@ -90,7 +90,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -132,7 +132,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -212,7 +212,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -234,7 +234,7 @@ jobs:
             zeabur-identityctl >"$RUNNER_TEMP/zeabur-identityctl"
           chmod +x "$RUNNER_TEMP/zeabur-identityctl"
           "$RUNNER_TEMP/zeabur-identityctl" resources >assets/resources.json
-      - uses: zeabur-oss/.github/actions/release-draft@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+      - uses: zeabur-oss/.github/actions/release-draft@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           version: ${{ env.VERSION }}
           name: Zeabur Identity
@@ -256,7 +256,7 @@ jobs:
       contents: write
       attestations: read
     steps:
-      - uses: zeabur-oss/.github/actions/release-verify@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+      - uses: zeabur-oss/.github/actions/release-verify@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           version: ${{ env.VERSION }}
       - name: Verify the image and its SBOM, and smoke them
@@ -270,4 +270,4 @@ jobs:
     needs: verify
     permissions:
       contents: write
-    uses: zeabur-oss/.github/.github/workflows/publish-release.yml@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+    uses: zeabur-oss/.github/.github/workflows/publish-release.yml@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
