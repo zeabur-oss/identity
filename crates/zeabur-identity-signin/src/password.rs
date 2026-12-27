@@ -526,7 +526,9 @@ async fn sign_in_with<B: Backend>(
     let flow = cookie(headers, FLOW_COOKIE).ok_or(NO_REQUEST)?;
     let authentication = authenticate(service, headers, &request, identity).await?;
     let subject = authentication.subject.clone();
-    let location = finish(&service.oauth, flow, authentication).ok_or(NO_REQUEST)?;
+    let location = finish(&service.oauth, flow, authentication)
+        .await
+        .ok_or(NO_REQUEST)?;
     let mut response = json(
         StatusCode::OK,
         &SignedIn {

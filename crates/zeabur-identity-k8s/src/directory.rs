@@ -263,12 +263,12 @@ impl Directory for KubeDirectory {
             return Ok(None);
         };
         let result = api.get_opt(id).await;
-        Ok(result.map_err(StoreError::backend)?.map(client))
+        Ok(result.map_err(StoreError::backend)?.and_then(client))
     }
 
     fn client_name(&self, id: &str) -> Option<String> {
         let indexed = self.indexed_client(id)?;
-        Some(client(OAuthClient::clone(&indexed)).name().to_owned())
+        Some(client(OAuthClient::clone(&indexed))?.name().to_owned())
     }
 
     async fn user(&self, name: &str) -> Result<Option<User>, StoreError> {
@@ -280,7 +280,7 @@ impl Directory for KubeDirectory {
             .client_index
             .state_filter(|object| object.spec.home_url.is_some())
             .iter()
-            .map(|object| client(OAuthClient::clone(object)))
+            .filter_map(|object| client(OAuthClient::clone(object)))
             .collect();
         zeabur_identity_store::apps(&clients)
     }
@@ -306,10 +306,11 @@ impl Directory for KubeDirectory {
     }
 }
 
-fn client(object: OAuthClient) -> Client {
+fn client(object: OAuthClient) -> Option<Client> {
     let id = object.name_any();
     let spec = object.spec;
-    Client {
+    Some(Client {
+        uid: object.metadata.uid?,
         id,
         display_name: spec.display_name,
         kind: spec.kind,
@@ -321,7 +322,7 @@ fn client(object: OAuthClient) -> Client {
         grant_types: spec
             .grant_types
             .unwrap_or_else(|| GrantType::DEFAULT.to_vec()),
-    }
+    })
 }
 
 /// An object without a UID was never stored; it is treated as absent.

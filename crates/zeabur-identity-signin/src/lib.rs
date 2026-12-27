@@ -811,7 +811,9 @@ async fn login_finish<B: Backend>(
             verified.version.clone(),
             now,
         );
-        let location = finish(&service.oauth, &flow, authentication).ok_or(NO_REQUEST)?;
+        let location = finish(&service.oauth, &flow, authentication)
+            .await
+            .ok_or(NO_REQUEST)?;
         touch(&service, &verified, now).await;
         let mut response = json(
             StatusCode::OK,

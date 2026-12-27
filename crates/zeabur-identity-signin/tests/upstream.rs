@@ -518,6 +518,7 @@ mod tests {
         manager.reconcile().await.unwrap();
         let directory = MemoryDirectory::default();
         directory.put_client(Client {
+            uid: "uid-client".into(),
             grant_types: zeabur_identity_api::client::GrantType::DEFAULT.to_vec(),
             id: "kubectl".into(),
             display_name: None,
@@ -1664,7 +1665,7 @@ mod tests {
             created_at: at,
         };
         let credentials = &h.service.sign_in.credentials;
-        if credentials.stored(&passkey.name).is_none() {
+        if credentials.credential_version(&passkey.name).is_none() {
             credentials.create(&passkey).await.unwrap();
         }
         h.service
@@ -1676,6 +1677,9 @@ mod tests {
                     name: token.name().to_owned(),
                     user: user.into(),
                     client: ACCOUNT_CLIENT.into(),
+                    client_uid: None,
+                    grant_type: None,
+                    session_hash: token.hash(),
                     audience: ISSUER.into(),
                     scopes: vec![],
                     auth_time: at,
@@ -1683,7 +1687,7 @@ mod tests {
                     expires_at,
                     initial_hash: token.hash(),
                     subject: Some(format!("uid-{user}")),
-                    credential_version: credentials.stored(&passkey.name).map(|c| c.version),
+                    credential_version: credentials.credential_version(&passkey.name),
                     credential: Some(passkey.name),
                     user_verified: true,
                     device_bound: false,

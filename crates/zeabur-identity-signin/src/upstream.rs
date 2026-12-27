@@ -606,7 +606,7 @@ async fn callback<B: Backend, H: HttpClient>(
             refuse_admin(&oauth.directory, user, &provider).await?;
             let flow = cookie(&headers, FLOW_COOKIE).ok_or(("missing_flow", ErrorReason::RequestExpired, None))?;
             let authentication = provider.sign_in_method().authentication(user, name.clone(), linked.version, now);
-            let location = finish(oauth, flow, authentication)
+            let location = finish(oauth, flow, authentication).await
                 .ok_or(("authorization_failed", ErrorReason::RequestExpired, None))?;
             let mut response = StatusCode::SEE_OTHER.into_response();
             if let Ok(value) = HeaderValue::try_from(location) {

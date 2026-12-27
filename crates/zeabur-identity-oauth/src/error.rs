@@ -83,6 +83,9 @@ impl ErrorCode {
 /// An error with a fixed, human-readable description. Descriptions never echo request input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct OAuthError {
+    /// The reason recorded for this request.
+    #[serde(skip)]
+    pub reason: Option<&'static str>,
     /// Error code.
     pub error: ErrorCode,
     /// Explanation for developers (RFC 6749 §5.2 `error_description`).
@@ -94,6 +97,7 @@ impl OAuthError {
     #[must_use]
     pub const fn new(error: ErrorCode, description: &'static str) -> Self {
         Self {
+            reason: None,
             error,
             error_description: description,
         }

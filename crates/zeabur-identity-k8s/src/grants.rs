@@ -19,11 +19,11 @@ use zeabur_identity_api::{CLIENT_LABEL, EXPIRES_AT_ANNOTATION, EXPIRY_BUCKET_LAB
 use zeabur_identity_core::clock::UnixTime;
 use zeabur_identity_core::crypto::ct_eq;
 use zeabur_identity_store::{
-    Classification, CreateGrant, Grant, GrantStore, NewGrant, Rotation, StoreError,
-    StoredCredential, User, Verification, classify, retry_on_conflict, rotated,
+    Classification, CreateGrant, Grant, GrantStore, NewGrant, Rotation, StoreError, User,
+    Verification, classify, retry_on_conflict, rotated,
 };
 
-use super::credentials::stored;
+use super::credentials::credential_version;
 use super::objects::{
     CreateOutcome, ReplaceOutcome, create_once, list_all, replace_status_if_unchanged, status_code,
 };
@@ -55,24 +55,20 @@ impl KubeGrantStore {
             return Ok(None);
         };
         let grant = from_object(&object);
-        let holds = self.proof_holds(&grant, created_at(&object)).await?;
+        let holds = self.proof_holds(&grant).await?;
         Ok(holds.then_some((object, grant)))
     }
 
-    async fn proof_holds(
-        &self,
-        grant: &Grant,
-        created_at: Option<UnixTime>,
-    ) -> Result<bool, StoreError> {
+    async fn proof_holds(&self, grant: &Grant) -> Result<bool, StoreError> {
         let Some(name) = grant.verification().credential else {
-            return Ok(grant.proof_holds(created_at, None));
+            return Ok(false);
         };
         let credential = self
             .credentials
             .get_opt(&name)
             .await
             .map_err(StoreError::backend)?;
-        Ok(grant.proof_holds(created_at, credential.as_ref().map(stored).as_ref()))
+        Ok(grant.proof_holds(credential.as_ref().map(credential_version).as_deref()))
     }
 
     /// Writes `verification` as the latest authentication of `object`, if nothing changed it.
@@ -103,11 +99,6 @@ fn time(secs: i64) -> UnixTime {
     UnixTime::from_secs(u64::try_from(secs).unwrap_or(0))
 }
 
-fn created_at(object: &GrantObject) -> Option<UnixTime> {
-    let created = object.metadata.creation_timestamp.as_ref();
-    created.map(|t| time(t.0.as_second()))
-}
-
 fn to_object(grant: &NewGrant, idle_expires_at: UnixTime) -> GrantObject {
     let expires = grant.expires_at.as_secs();
     GrantObject {
@@ -132,6 +123,9 @@ fn to_object(grant: &NewGrant, idle_expires_at: UnixTime) -> GrantObject {
         spec: GrantSpec {
             user: grant.user.clone(),
             client: grant.client.clone(),
+            client_uid: grant.client_uid.clone(),
+            grant_type: grant.grant_type,
+            session_hash: Some(grant.session_hash.clone()),
             audience: grant.audience.clone(),
             auth_time: secs(grant.auth_time),
             scopes: grant.scopes.clone(),
@@ -153,7 +147,6 @@ fn status(grant: &Grant) -> GrantStatus {
     GrantStatus {
         rotation: i64::try_from(grant.rotation).unwrap_or(i64::MAX),
         current_hash: grant.current_hash.clone(),
-        previous_hash: grant.previous_hash.clone(),
         idle_expires_at: secs(grant.idle_expires_at),
         reauth: grant.reauth.as_ref().map(|reauth| GrantReauth {
             auth_time: secs(reauth.at),
@@ -170,6 +163,9 @@ fn from_object(object: &GrantObject) -> Grant {
         name: object.name_any(),
         user: spec.user.clone(),
         client: spec.client.clone(),
+        client_uid: spec.client_uid.clone(),
+        grant_type: spec.grant_type,
+        session_hash: spec.session_hash.clone().unwrap_or_default(),
         audience: spec.audience.clone(),
         scopes: spec.scopes.clone(),
         auth_time: time(spec.auth_time),
@@ -187,7 +183,6 @@ fn from_object(object: &GrantObject) -> Grant {
             current_hash: spec.initial_hash.clone(),
             spec: new,
             rotation: 0,
-            previous_hash: None,
             idle_expires_at: time(spec.initial_idle_expires_at),
             reauth: None,
         },
@@ -195,7 +190,6 @@ fn from_object(object: &GrantObject) -> Grant {
             spec: new,
             rotation: u64::try_from(status.rotation).unwrap_or(0),
             current_hash: status.current_hash.clone(),
-            previous_hash: status.previous_hash.clone(),
             idle_expires_at: time(status.idle_expires_at),
             reauth: status.reauth.as_ref().map(|reauth| Verification {
                 at: time(reauth.auth_time),
@@ -216,7 +210,7 @@ impl GrantStore for KubeGrantStore {
         let (store, api) = (self.clone(), self.api.clone());
         let mut object = to_object(grant, idle_expires_at);
         async move {
-            if !store.proof_holds(&from_object(&object), None).await? {
+            if !store.proof_holds(&from_object(&object)).await? {
                 return Ok(CreateGrant::CredentialChanged);
             }
             object.metadata.owner_references = user_owner(&api, &object.spec.user)
@@ -240,6 +234,7 @@ impl GrantStore for KubeGrantStore {
         &self,
         name: &str,
         presented_hash: &str,
+        session_hash: &str,
         next_hash: &str,
         now: UnixTime,
         idle_expires_at: UnixTime,
@@ -256,9 +251,9 @@ impl GrantStore for KubeGrantStore {
                 let Some((mut object, current)) = store.read(name).await? else {
                     return Ok(Some(Rotation::NotFound));
                 };
-                match classify(&current, presented, now) {
+                match classify(&current, presented, session_hash, now) {
                     Classification::Expired => return Ok(Some(Rotation::Expired)),
-                    Classification::Previous => return Ok(Some(Rotation::Replay)),
+                    Classification::Used => return Ok(Some(Rotation::Replay)),
                     Classification::Unknown => return Ok(Some(Rotation::Invalid)),
                     Classification::Current => {}
                 }
@@ -325,22 +320,21 @@ impl GrantStore for KubeGrantStore {
                 .await
                 .map_err(StoreError::backend)?;
             // Read after the families, so a credential that was removed in between is gone.
-            let credentials: BTreeMap<String, StoredCredential> = list_all(&credentials, params)
+            let credentials: BTreeMap<String, String> = list_all(&credentials, params)
                 .await
                 .map_err(StoreError::backend)?
                 .iter()
-                .map(|credential| (credential.name_any(), stored(credential)))
+                .map(|credential| (credential.name_any(), credential_version(credential)))
                 .collect();
             let mut grants: Vec<Grant> = objects
                 .iter()
                 .filter(|object| !owned_by_another(&object.metadata, &user.subject))
-                .map(|object| (created_at(object), from_object(object)))
-                .filter(|(created_at, grant)| {
+                .map(from_object)
+                .filter(|grant| {
                     let proof = grant.verification().credential;
                     let credential = proof.and_then(|name| credentials.get(&name));
-                    grant.belongs_to(&user) && grant.proof_holds(*created_at, credential)
+                    grant.belongs_to(&user) && grant.proof_holds(credential.map(String::as_str))
                 })
-                .map(|(_, grant)| grant)
                 .collect();
             grants.sort_by(|a, b| a.spec.name.cmp(&b.spec.name));
             Ok(grants)

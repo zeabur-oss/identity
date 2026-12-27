@@ -89,13 +89,15 @@ impl SignInMethod {
 }
 
 /// Completes the authorization request sealed in `flow` for `authentication`, and returns where to
-/// send the browser. `None` when the request is gone or expired; the error is logged.
-pub(crate) fn finish<D: Directory, G: GrantStore, C: Clock>(
+/// send the browser. `None` when the request is gone or expired, or the
+/// sign-in no longer holds; the error is logged.
+pub(crate) async fn finish<D: Directory, G: GrantStore, C: Clock>(
     oauth: &AuthorizationServer<D, G, C>,
     flow: &str,
     authentication: Authentication,
 ) -> Option<String> {
     complete_authorization(oauth, flow, authentication)
+        .await
         .inspect_err(|error| {
             tracing::warn!(
                 reason = "authorization_failed",

@@ -9,13 +9,9 @@
 //!
 //! # Account types
 //!
-//! Each `User` is an admin or a regular account ([`account::AccountType`]). Only admin accounts
-//! carry [`ADMIN_GROUP`](zeabur_identity_api::ADMIN_GROUP), which RBAC binds to
-//! `cluster-admin`. The token endpoint applies the account policy ([`account::allows`]) at code
-//! redemption and again at each refresh, so changing a user to admin ends their GitHub or Google
-//! sessions, and raising `admin-sign-in` ends admin sessions that started with a method it no
-//! longer allows. The sign-in methods refuse earlier with a message for the person; this check is
-//! the backstop.
+//! Only admin accounts carry [`ADMIN_GROUP`](zeabur_identity_api::ADMIN_GROUP).
+//! [`standing::check`] checks the sign-in method against the current account rule
+//! when a sign-in completes and whenever the client requests tokens.
 //!
 //! Token and refresh lifetimes come from [`Lifetimes::for_account`](crate::Lifetimes::for_account)
 //! with the user's current type and the current settings. A family always ends
@@ -36,10 +32,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use zeabur_identity_api::client::GrantType as ClientGrant;
-use zeabur_identity_core::account::{self, Method, Settings};
+use zeabur_identity_core::account::Settings;
 use zeabur_identity_core::clock::{Clock, UnixTime};
 use zeabur_identity_store::{
-    Client, CreateGrant, Directory, Grant, GrantStore, NewGrant, Rotation, User,
+    Classification, Client, CreateGrant, Directory, GrantStore, NewGrant, Rotation, User, classify,
 };
 use zeabur_identity_ui::i18n::Lang;
 use zeabur_identity_ui::pages::{ErrorReason, accept_language, error_page};
@@ -51,6 +47,7 @@ use super::device::Poll;
 use super::error::{ErrorCode, OAuthError, no_store};
 use super::params::Params;
 use super::refresh::RefreshToken;
+use super::standing::{self, Failure, SignIn};
 use super::tokens::{self, Subject};
 use super::{AuthorizationServer, Use};
 use crate::discovery::{
@@ -288,27 +285,33 @@ pub fn open_flow<D: Directory, G: GrantStore, C: Clock>(
 ///
 /// # Errors
 ///
-/// `invalid_request` if the flow is missing, forged or expired, or its device grant is no longer
-/// pending.
-pub fn complete_authorization<D: Directory, G: GrantStore, C: Clock>(
+/// `invalid_request` if the sign-in is no longer valid, or `server_error` on storage failure.
+pub async fn complete_authorization<D: Directory, G: GrantStore, C: Clock>(
     server: &AuthorizationServer<D, G, C>,
     sealed_flow: &str,
     authentication: Authentication,
 ) -> Result<String, OAuthError> {
-    let flow: Flow = server
-        .sealer
-        .open(FLOW_PURPOSE, sealed_flow)
-        .and_then(|json| serde_json::from_slice(&json).ok())
-        .ok_or(OAuthError::new(
-            ErrorCode::InvalidRequest,
-            "No valid sign-in request was found. Start again from the app.",
-        ))?;
+    let expired = OAuthError::new(
+        ErrorCode::InvalidRequest,
+        "The sign-in request expired. Start again from the app.",
+    );
+    let flow = open_flow(server, sealed_flow).ok_or(expired)?;
+    let sign_in = match &flow.pending {
+        Pending::Code(request) => SignIn::Code(&authentication, request),
+        Pending::Device(grant) => SignIn::Device(&authentication, &grant.request),
+    };
+    standing::check(&server.directory, sign_in, None)
+        .await
+        .map_err(|failure| match failure {
+            Failure::Storage(error) => store_error(error),
+            Failure::Refused(reason) => OAuthError {
+                reason: Some(reason),
+                ..expired
+            },
+        })?;
     let now = server.now();
     if flow.expires_at <= now {
-        return Err(OAuthError::new(
-            ErrorCode::InvalidRequest,
-            "The sign-in request expired. Start again from the app.",
-        ));
+        return Err(expired);
     }
     let request = match flow.pending {
         Pending::Code(request) => request,
@@ -411,16 +414,6 @@ impl GrantType {
             Self::DeviceCode => "oauth.device_code",
         }
     }
-
-    /// The grant a client must be registered for to use it. Refreshing continues a grant the
-    /// client already holds, so it needs none of its own.
-    const fn client_grant(self) -> Option<ClientGrant> {
-        match self {
-            Self::AuthorizationCode => Some(ClientGrant::AuthorizationCode),
-            Self::DeviceCode => Some(ClientGrant::DeviceCode),
-            Self::RefreshToken => None,
-        }
-    }
 }
 
 async fn token<D: Directory, G: GrantStore, C: Clock>(
@@ -448,20 +441,6 @@ async fn token<D: Directory, G: GrantStore, C: Clock>(
             .map_or("oauth.token_request", GrantType::event);
         let authenticated = authenticate(&server.directory, &headers, &params).await?;
         let client = client.insert(authenticated);
-        if let Some(Some(grant)) = grant
-            && grant
-                .client_grant()
-                .is_some_and(|needed| !client.allows(needed))
-        {
-            // RFC 6749 §5.2.
-            return Err(AuthFailure {
-                error: OAuthError::new(
-                    ErrorCode::UnauthorizedClient,
-                    "This client is not registered for this grant_type.",
-                ),
-                basic: false,
-            });
-        }
         match grant {
             Some(Some(GrantType::AuthorizationCode)) => {
                 exchange_code(&server, client, &params).await
@@ -506,7 +485,7 @@ async fn token<D: Directory, G: GrantStore, C: Clock>(
                 target: "zeabur_identity::audit",
                 event,
                 outcome = "failure",
-                reason = if not_form { "not_form" } else { failure.error.error.as_str() },
+                reason = if not_form { "not_form" } else { failure.error.reason.unwrap_or(failure.error.error.as_str()) },
                 client = client.as_ref().map(|client| client.id.as_str()),
                 "token request failed"
             );
@@ -540,17 +519,6 @@ async fn exchange_code<D: Directory, G: GrantStore, C: Clock>(
     if claims.expires_at <= now {
         return Err(INVALID_GRANT);
     }
-    if claims.request.client_id != client.id {
-        tracing::warn!(
-            target: "zeabur_identity::audit",
-            event = "oauth.client_binding",
-            outcome = "failure",
-            reason = "client_mismatch",
-            client = %client.id,
-            "authorization code client mismatch detected"
-        );
-        return Err(INVALID_GRANT);
-    }
     if params
         .get("redirect_uri")
         .is_some_and(|uri| uri != claims.request.redirect_uri)
@@ -565,79 +533,74 @@ async fn exchange_code<D: Directory, G: GrantStore, C: Clock>(
         return Err(INVALID_GRANT);
     }
 
+    let checked = standing::check(
+        &server.directory,
+        SignIn::Code(&claims.authentication, &claims.request),
+        Some(client),
+    )
+    .await
+    .map_err(grant_error)?;
     let grant_name = code::grant_name(&claims.id);
     if let Use::Again(issued) =
         server
             .used_codes
             .first_use(&claims.id, claims.expires_at, &grant_name, now)
     {
-        // RFC 6749 §4.1.2: deny, and revoke what the first redemption produced.
-        tracing::warn!(
-            target: "zeabur_identity::audit",
-            event = "oauth.replay",
-            outcome = "failure",
-            reason = "code_reused",
-            client = %client.id,
-            "authorization code reuse detected"
-        );
-        server.grants.revoke(&issued).await.map_err(store_error)?;
-        return Err(INVALID_GRANT);
+        // RFC 6749 §4.1.2.
+        return end_session(&server.grants, &issued, "code_reused").await;
     }
 
-    let authentication = Authentication {
-        user: claims.user,
-        subject: claims.subject,
-        auth_time: claims.auth_time,
-        amr: claims.amr,
-        credential: claims.credential,
-        credential_version: claims.credential_version,
-        user_verified: claims.user_verified,
-        device_bound: claims.device_bound,
-    };
     let approved = Approved {
         grant_name,
-        authentication,
+        authentication: claims.authentication,
+        grant_type: ClientGrant::AuthorizationCode,
         audience: claims.request.audience,
         scopes: claims.request.scopes,
         nonce: claims.request.nonce,
     };
-    redeem(server, client, approved, "oauth.code_exchange").await
+    redeem(server, client, approved, checked).await
 }
 
 /// What the user approved, ready to become a `Grant` and tokens.
 struct Approved {
     grant_name: String,
     authentication: Authentication,
+    grant_type: ClientGrant,
     audience: String,
     scopes: Vec<String>,
     nonce: Option<String>,
 }
 
-/// Creates the `Grant` for `approved` and issues its tokens, after checking that the user still
-/// exists with the same UID, is enabled, and may sign in this way, and that the client still has
-/// the audience. The store creates no `Grant` if the credential the user signed in with was removed
-/// or changed since. `event` names the audit event.
+fn grant_error(failure: Failure) -> OAuthError {
+    match failure {
+        Failure::Refused(reason) => OAuthError {
+            reason: Some(reason),
+            ..INVALID_GRANT
+        },
+        Failure::Storage(error) => store_error(error),
+    }
+}
+
+/// Creates the grant and issues tokens for the checked sign-in.
 async fn redeem<D: Directory, G: GrantStore, C: Clock>(
     server: &AuthorizationServer<D, G, C>,
     client: &Client,
     approved: Approved,
-    event: &'static str,
+    (user, settings): (User, Settings),
 ) -> Result<TokenResponse, OAuthError> {
     let now = server.now();
     let Approved {
         grant_name,
         authentication: auth,
+        grant_type,
         audience,
         scopes,
         nonce,
     } = approved;
-    let user = active_user(server, &auth.user)
-        .await?
-        .filter(|user| user.subject == auth.subject)
-        .ok_or(INVALID_GRANT)?;
-    let settings = server.directory.settings().await.map_err(store_error)?;
-    check_policy(settings, &user, &auth.amr, auth.device_bound)?;
-    check_audience(client, &user, &audience)?;
+    let event = match grant_type {
+        ClientGrant::AuthorizationCode => "oauth.code_exchange",
+        ClientGrant::DeviceCode => "oauth.device_code",
+    };
     let lifetimes = server.lifetimes.for_account(user.account_type, settings);
     let refresh_token =
         RefreshToken::generate(&grant_name).map_err(|_crypto| OAuthError::server())?;
@@ -646,6 +609,9 @@ async fn redeem<D: Directory, G: GrantStore, C: Clock>(
         name: grant_name,
         user: user.name.clone(),
         client: client.id.clone(),
+        client_uid: Some(client.uid.clone()),
+        grant_type: Some(grant_type),
+        session_hash: refresh_token.session_hash(),
         audience,
         scopes,
         auth_time: auth.auth_time,
@@ -666,35 +632,14 @@ async fn redeem<D: Directory, G: GrantStore, C: Clock>(
         .map_err(store_error)?
     {
         CreateGrant::Created => {}
-        // What the user signed in with was removed or changed since.
         CreateGrant::CredentialChanged => {
-            tracing::warn!(
-                target: "zeabur_identity::audit",
-                event,
-                outcome = "failure",
-                reason = "credential_changed",
-                user = %user.name,
-                client = %client.id,
-                "the credential of this sign-in was removed or changed"
-            );
-            return Err(INVALID_GRANT);
+            return Err(OAuthError {
+                reason: Some("credential_changed"),
+                ..INVALID_GRANT
+            });
         }
-        // Another process redeemed the same code first.
         CreateGrant::AlreadyExists => {
-            tracing::warn!(
-                target: "zeabur_identity::audit",
-                event = "oauth.replay",
-                outcome = "failure",
-                reason = "code_reused",
-                client = %client.id,
-                "authorization code reuse detected"
-            );
-            server
-                .grants
-                .revoke(&grant.name)
-                .await
-                .map_err(store_error)?;
-            return Err(INVALID_GRANT);
+            return end_session(&server.grants, &grant.name, "code_reused").await;
         }
     }
     let tokens = issue_tokens(
@@ -757,78 +702,24 @@ async fn exchange_device_code<D: Directory, G: GrantStore, C: Clock>(
             request,
             authentication,
         } => {
+            let checked = standing::check(
+                &server.directory,
+                SignIn::Device(&authentication, &request),
+                Some(client),
+            )
+            .await
+            .map_err(grant_error)?;
             let approved = Approved {
+                grant_type: ClientGrant::DeviceCode,
                 grant_name: code::grant_name(&format!("device/{id}")),
                 authentication,
                 audience: request.audience,
                 scopes: request.scopes,
                 nonce: None,
             };
-            redeem(server, client, approved, "oauth.device_code").await
+            redeem(server, client, approved, checked).await
         }
     }
-}
-
-/// Refuses a user whose account type no longer allows how they signed in (see
-/// [`account::allows`]). `amr` contains `swk` only after a passkey sign-in, `pwd` only after a
-/// password sign-in, and `mfa` with `pwd` only when a second factor followed the password. An
-/// upstream sign-in has neither `swk` nor `pwd`, and has `mfa` only through a provider the
-/// operator marks as enforcing a second factor. A missing `mfa` counts as no second factor.
-fn check_policy(
-    settings: Settings,
-    user: &User,
-    amr: &[String],
-    device_bound: bool,
-) -> Result<(), OAuthError> {
-    let has = |method: &str| amr.iter().any(|m| m == method);
-    let method = if has("swk") {
-        Method::Passkey { device_bound }
-    } else if has("pwd") {
-        Method::Password {
-            second_factor: has("mfa"),
-        }
-    } else {
-        Method::Upstream {
-            mfa_enforced: has("mfa"),
-        }
-    };
-    account::allows(user.account_type, settings, method).map_err(|refusal| {
-        tracing::warn!(
-            target: "zeabur_identity::audit",
-            event = "oauth.account_policy",
-            outcome = "failure",
-            reason = ?refusal,
-            user = %user.name,
-            "the account type does not allow this sign-in method"
-        );
-        INVALID_GRANT
-    })
-}
-
-/// Refuses an audience that the client no longer has.
-fn check_audience(client: &Client, user: &User, audience: &str) -> Result<(), OAuthError> {
-    if authorize::has_audience(client, audience) {
-        return Ok(());
-    }
-    tracing::warn!(
-        target: "zeabur_identity::audit",
-        event = "oauth.client_audience",
-        outcome = "failure",
-        reason = "audience_removed",
-        user = %user.name,
-        client = %client.id,
-        audience,
-        "the client no longer has the audience of this sign-in"
-    );
-    Err(INVALID_GRANT)
-}
-
-async fn active_user<D: Directory, G: GrantStore, C: Clock>(
-    server: &AuthorizationServer<D, G, C>,
-    name: &str,
-) -> Result<Option<User>, OAuthError> {
-    let user = server.directory.user(name).await.map_err(store_error)?;
-    Ok(user.filter(|user| !user.disabled))
 }
 
 #[expect(
@@ -883,38 +774,39 @@ fn issue_tokens<D: Directory, G: GrantStore, C: Clock>(
     })
 }
 
-/// Enforces client binding without letting a known grant name authorize family deletion.
-async fn check_refresh_client<D: Directory, G: GrantStore, C: Clock>(
-    server: &AuthorizationServer<D, G, C>,
-    client: &Client,
-    presented: &RefreshToken,
-    stored: &Grant,
-) -> Result<(), OAuthError> {
-    if stored.spec.client == client.id {
-        return Ok(());
-    }
-    tracing::warn!(
-        target: "zeabur_identity::audit",
-        event = "oauth.client_binding",
-        outcome = "failure",
-        reason = "client_mismatch",
-        client = %client.id,
-        "refresh token client mismatch detected"
-    );
-    if presented.proves_possession(stored) {
-        server
-            .grants
-            .revoke(presented.grant())
-            .await
-            .map_err(store_error)?;
-    }
-    Err(INVALID_GRANT)
+async fn end_session(
+    grants: &impl GrantStore,
+    name: &str,
+    reason: &'static str,
+) -> Result<TokenResponse, OAuthError> {
+    let error = match grants.revoke(name).await {
+        Ok(()) => INVALID_GRANT,
+        Err(error) => store_error(error),
+    };
+    Err(OAuthError {
+        reason: Some(reason),
+        ..error
+    })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "keep rotation, user recheck and final issuance outcome in protocol order"
-)]
+fn refresh_scopes(params: &Params, granted: &[String]) -> Result<Vec<String>, OAuthError> {
+    let Some(scope) = params.get("scope") else {
+        return Ok(granted.to_vec());
+    };
+    let requested: Vec<_> = scope
+        .split(' ')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if !requested.iter().all(|s| granted.contains(s)) {
+        return Err(OAuthError::new(
+            ErrorCode::InvalidScope,
+            "A refresh can only narrow the granted scope, not add to it.",
+        ));
+    }
+    Ok(requested)
+}
+
 async fn refresh<D: Directory, G: GrantStore, C: Clock>(
     server: &AuthorizationServer<D, G, C>,
     client: &Client,
@@ -932,52 +824,29 @@ async fn refresh<D: Directory, G: GrantStore, C: Clock>(
         .await
         .map_err(store_error)?
         .ok_or(INVALID_GRANT)?;
-    check_refresh_client(server, client, &presented, &stored).await?;
-    let scopes = match params.get("scope") {
-        None => stored.spec.scopes.clone(),
-        Some(requested) => {
-            let requested: Vec<String> = requested
-                .split(' ')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
-            if !requested.iter().all(|s| stored.spec.scopes.contains(s)) {
-                return Err(OAuthError::new(
-                    ErrorCode::InvalidScope,
-                    "A refresh can only narrow the granted scope, not add to it.",
-                ));
-            }
-            requested
-        }
+    // Detect reuse before checking scope. The store checks again at the atomic rotation.
+    let hash = presented.hash();
+    let session_hash = presented.session_hash();
+    let end = |reason| end_session(&server.grants, presented.grant(), reason);
+    match classify(&stored, &hash, &session_hash, now) {
+        Classification::Current => {}
+        Classification::Used => return end("refresh_reused").await,
+        Classification::Expired => return end("expired").await,
+        Classification::Unknown => return Err(INVALID_GRANT),
+    }
+    let (user, settings) = match standing::check(
+        &server.directory,
+        SignIn::Session(&stored.spec),
+        Some(client),
+    )
+    .await
+    {
+        Ok(checked) => checked,
+        Err(Failure::Storage(error)) => return Err(store_error(error)),
+        Err(Failure::Refused(reason)) => return end(reason).await,
     };
+    let scopes = refresh_scopes(params, &stored.spec.scopes)?;
 
-    // Re-check the user and the client before rotation: disabled or deleted users get nothing
-    // more, the account type and groups come from the user as it is now, and the audience must
-    // still be one of the client's. A new user with the name of a deleted one has a new UID and
-    // does not get the deleted user's sessions. Only a holder of the current or previous token
-    // may end the family here.
-    let settings = server.directory.settings().await.map_err(store_error)?;
-    let user = active_user(server, &stored.spec.user)
-        .await?
-        .filter(|user| stored.belongs_to(user))
-        .ok_or(INVALID_GRANT);
-    let user = match user.and_then(|user| {
-        check_policy(settings, &user, &stored.spec.amr, stored.spec.device_bound)?;
-        check_audience(client, &user, &stored.spec.audience)?;
-        Ok(user)
-    }) {
-        Ok(user) => user,
-        Err(error) => {
-            if presented.proves_possession(&stored) {
-                server
-                    .grants
-                    .revoke(presented.grant())
-                    .await
-                    .map_err(store_error)?;
-            }
-            return Err(error);
-        }
-    };
     let lifetimes = server.lifetimes.for_account(user.account_type, settings);
     let absolute = stored.spec.expires_at.min(
         stored
@@ -985,13 +854,14 @@ async fn refresh<D: Directory, G: GrantStore, C: Clock>(
             .auth_time
             .saturating_add(lifetimes.refresh_absolute),
     );
-    let next = RefreshToken::generate(presented.grant()).map_err(|_crypto| OAuthError::server())?;
+    let next = presented.rotate().map_err(|_crypto| OAuthError::server())?;
     let idle = now.saturating_add(lifetimes.refresh_idle).min(absolute);
     let rotated = server
         .grants
         .rotate(
             presented.grant(),
-            &presented.hash(),
+            &hash,
+            &session_hash,
             &next.hash(),
             now,
             idle,
@@ -1000,35 +870,8 @@ async fn refresh<D: Directory, G: GrantStore, C: Clock>(
         .map_err(store_error)?;
     let grant = match rotated {
         Rotation::Rotated(grant) => grant,
-        Rotation::Replay => {
-            // RFC 9700 §4.14.2: a rotated token was used again; revoke the whole family.
-            tracing::warn!(
-                target: "zeabur_identity::audit",
-                event = "oauth.replay",
-                outcome = "failure",
-                reason = "refresh_reused",
-                client = %client.id,
-                "refresh token reuse detected"
-            );
-            server
-                .grants
-                .revoke(presented.grant())
-                .await
-                .map_err(store_error)?;
-            return Err(INVALID_GRANT);
-        }
-        // The idle or absolute lifetime has passed; delete the family now rather than waiting
-        // for garbage collection.
-        Rotation::Expired => {
-            server
-                .grants
-                .revoke(presented.grant())
-                .await
-                .map_err(store_error)?;
-            return Err(INVALID_GRANT);
-        }
-        // Unknown secret: refuse without revoking, or anyone who can read grant names could end
-        // other users' sessions.
+        Rotation::Replay => return end("refresh_reused").await,
+        Rotation::Expired => return end("expired").await,
         Rotation::Invalid | Rotation::NotFound => return Err(INVALID_GRANT),
     };
     let narrowed = NewGrant {
@@ -1166,7 +1009,8 @@ async fn revoke<D: Directory, G: GrantStore, C: Clock>(
                 })?;
             // RFC 7009 §2.1: verify both the owning client and possession of its token.
             if grant.is_some_and(|grant| {
-                grant.spec.client == client.id && refresh.proves_possession(&grant)
+                client.matches(&grant.spec.client, grant.spec.client_uid.as_deref())
+                    && refresh.proves_possession(&grant)
             }) {
                 server
                     .grants
@@ -1177,7 +1021,7 @@ async fn revoke<D: Directory, G: GrantStore, C: Clock>(
                         basic: false,
                     })?;
             }
-        } else if token.split('.').count() == 3 {
+        } else if !token.starts_with("g-") && token.split('.').count() == 3 {
             // Access and ID tokens are verified offline (kube-apiserver among others) and cannot
             // be revoked; say so instead of pretending (RFC 7009 §2.2.1).
             return Err(AuthFailure {

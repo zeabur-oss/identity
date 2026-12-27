@@ -96,8 +96,7 @@ mod tests {
     }
 
     fn passkey_version(h: &Harness) -> Option<String> {
-        let passkey = h.server.grants.credentials.stored(CREDENTIAL);
-        passkey.map(|passkey| passkey.version)
+        h.server.grants.credentials.credential_version(CREDENTIAL)
     }
 
     impl GrantStore for TestGrantStore {
@@ -117,11 +116,14 @@ mod tests {
             &self,
             name: &str,
             presented: &str,
+            session: &str,
             next: &str,
             now: UnixTime,
             idle: UnixTime,
         ) -> Result<Rotation, StoreError> {
-            self.memory.rotate(name, presented, next, now, idle).await
+            self.memory
+                .rotate(name, presented, session, next, now, idle)
+                .await
         }
 
         async fn revoke(&self, name: &str) -> Result<(), StoreError> {
@@ -190,6 +192,7 @@ mod tests {
 
         let directory = MemoryDirectory::default();
         directory.put_client(Client {
+            uid: "uid-client".into(),
             grant_types: vec![GrantType::AuthorizationCode, GrantType::DeviceCode],
             id: "kubectl".into(),
             display_name: None,
@@ -201,6 +204,7 @@ mod tests {
             home_url: None,
         });
         directory.put_client(Client {
+            uid: "uid-web".into(),
             grant_types: vec![GrantType::AuthorizationCode, GrantType::DeviceCode],
             id: "web".into(),
             display_name: Some("Web".into()),
@@ -456,7 +460,9 @@ mod tests {
             user_verified: false,
             device_bound,
         };
-        let location = complete_authorization(&h.server, &flow_cookie(&reply), auth).unwrap();
+        let location = complete_authorization(&h.server, &flow_cookie(&reply), auth)
+            .await
+            .unwrap();
         param(&location, "code").unwrap()
     }
 
@@ -583,7 +589,9 @@ mod tests {
             user_verified: false,
             device_bound: false,
         };
-        let location = complete_authorization(&h.server, &flow_cookie(&reply), auth).unwrap();
+        let location = complete_authorization(&h.server, &flow_cookie(&reply), auth)
+            .await
+            .unwrap();
         assert!(location.starts_with(KUBECTL_REDIRECT));
         assert_eq!(param(&location, "state").as_deref(), Some("state-1"));
         assert_eq!(param(&location, "iss").as_deref(), Some(ISSUER), "RFC 9207");
@@ -794,12 +802,11 @@ mod tests {
         assert_eq!(second.error(), "invalid_grant");
         // RFC 6749 §4.1.2: tokens issued from the reused code are revoked.
         assert_eq!(refresh(&h, &refresh_token).await.error(), "invalid_grant");
-        audit_outcomes(&h, "oauth.code_exchange", &["success", "failure"]);
+        let replay = audit_outcomes(&h, "oauth.code_exchange", &["success", "failure"]);
         audit_outcomes(&h, "oauth.refresh", &["failure"]);
-        let replay = audit_outcomes(&h, "oauth.replay", &["failure"]);
-        assert_eq!(replay[0].field("reason"), Some("code_reused"));
-        assert_eq!(replay[0].field("client"), Some("kubectl"));
-        assert!(!replay[0].fields.contains_key("user"));
+        assert_eq!(replay[1].field("reason"), Some("code_reused"));
+        assert_eq!(replay[1].field("client"), Some("kubectl"));
+        assert!(!replay[1].fields.contains_key("user"));
         assert_no_secrets(
             &h,
             &[
@@ -905,10 +912,8 @@ mod tests {
             ],
         );
         assert_eq!(events[5].field("client"), Some("web"));
-        let binding = audit_outcomes(&h, "oauth.client_binding", &["failure"]);
-        assert_eq!(binding[0].field("reason"), Some("client_mismatch"));
-        assert_eq!(binding[0].field("client"), Some("web"));
-        assert!(!binding[0].fields.contains_key("user"));
+        assert_eq!(events[5].field("reason"), Some("client_mismatch"));
+        assert!(!events[5].fields.contains_key("user"));
         assert_no_secrets(&h, &[&code, &late]);
     }
 
@@ -924,6 +929,10 @@ mod tests {
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store");
         let second = reply.tokens().refresh_token.unwrap();
+        assert_eq!(
+            first.rsplit_once('.').unwrap().0,
+            second.rsplit_once('.').unwrap().0
+        );
         assert_ne!(first, second);
         let (_, id) = verify(&h, &reply.tokens().id_token.unwrap(), "kubectl");
         assert_eq!(
@@ -939,14 +948,13 @@ mod tests {
         assert_eq!(refresh(&h, &second).await.error(), "invalid_grant");
         assert_eq!(refresh(&h, &third).await.error(), "invalid_grant");
         audit_outcomes(&h, "oauth.code_exchange", &["success"]);
-        audit_outcomes(
+        let detection = audit_outcomes(
             &h,
             "oauth.refresh",
             &["success", "success", "failure", "failure"],
         );
-        let detection = audit_outcomes(&h, "oauth.replay", &["failure"]);
-        assert_eq!(detection[0].field("reason"), Some("refresh_reused"));
-        assert_eq!(detection[0].field("client"), Some("kubectl"));
+        assert_eq!(detection[2].field("reason"), Some("refresh_reused"));
+        assert_eq!(detection[2].field("client"), Some("kubectl"));
         assert_no_secrets(
             &h,
             &[
@@ -1053,10 +1061,203 @@ mod tests {
             .unwrap();
         h.server.directory.remove_user("alice");
         assert_eq!(refresh(&h, &token).await.error(), "invalid_grant");
+    }
 
-        // A disabled user cannot redeem a code.
-        let code = sign_in(&h, "bob", &kubectl_authorize(&[])).await;
-        assert_eq!(exchange(&h, &code).await.error(), "invalid_grant");
+    #[tokio::test]
+    async fn codes_device_approvals_and_refresh_require_the_same_sign_in() {
+        for change in [
+            "disabled",
+            "user replaced",
+            "stricter rule",
+            "app replaced",
+            "audience removed",
+            "grant removed",
+        ] {
+            let h = harness().await;
+            let directory = &h.server.directory;
+            let mut user = stored_user(&h, "carol").await;
+            let mut app = directory.client("kubectl").await.unwrap().unwrap();
+            let code = sign_in_with(&h, "carol", &kubectl_authorize(&[]), PASSKEY).await;
+            let device = start_device(&h).await;
+            let ticket =
+                sign_in_for_device(&h, &device.user_code, passkey_auth(&h, "carol", PASSKEY)).await;
+            device_flow::decide(&h.server, &ticket, true).await.unwrap();
+            let tokens = sign_in_tokens(&h, "carol", PASSKEY, false).await;
+            let token = refresh_token(&tokens);
+            match change {
+                "disabled" => user.disabled = true,
+                "user replaced" => user.subject = "new-carol".into(),
+                "stricter rule" => directory.put_settings(Settings {
+                    admin_sign_in: AdminSignIn::DeviceBoundPasskey,
+                    ..Settings::default()
+                }),
+                "app replaced" => app.uid = "replacement".into(),
+                "audience removed" => app.audiences.clear(),
+                "grant removed" => app.grant_types.clear(),
+                _ => unreachable!(),
+            }
+            directory.put_user(user);
+            directory.put_client(app);
+            if change == "app replaced" {
+                let reply = post(
+                    &h.app,
+                    "/revoke",
+                    &[("client_id", "kubectl"), ("token", token)],
+                    None,
+                )
+                .await;
+                assert_eq!(reply.status, StatusCode::OK);
+                assert_eq!(h.server.grants.memory.stored().len(), 1);
+            }
+            for (step, reply) in [
+                ("code", exchange(&h, &code).await),
+                ("device", poll(&h, "kubectl", &device.device_code).await),
+                ("refresh", refresh(&h, token).await),
+            ] {
+                assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{change} at {step}");
+                assert_eq!(reply.error(), "invalid_grant", "{change} at {step}");
+            }
+            assert!(h.server.grants.memory.stored().is_empty(), "{change}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_sign_in_returns_only_to_a_registered_redirect_uri() {
+        let h = harness().await;
+        let flow = flow_cookie(&get(&h.app, &kubectl_authorize(&[])).await);
+        let auth = passkey_auth(&h, "alice", PASSKEY);
+        let location = complete_authorization(&h.server, &flow, auth.clone())
+            .await
+            .unwrap();
+        assert!(location.starts_with(KUBECTL_REDIRECT));
+        let flow = flow_cookie(&get(&h.app, &kubectl_authorize(&[])).await);
+        let mut app = h.server.directory.client("kubectl").await.unwrap().unwrap();
+        app.redirect_uris = vec!["https://other.example.com/".into()];
+        h.server.directory.put_client(app);
+        let refused = complete_authorization(&h.server, &flow, auth.clone()).await;
+        h.clock.advance(3600);
+        let expired = complete_authorization(&h.server, &flow, auth).await;
+        let refused = refused.unwrap_err();
+        let expired = expired.unwrap_err();
+        assert_eq!(refused.reason, Some("redirect_uri_removed"));
+        assert_eq!(
+            serde_json::to_value(refused).unwrap(),
+            serde_json::to_value(expired).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_used_refresh_token_ends_the_session_after_two_or_three_rotations() {
+        for rotations in [2, 3] {
+            let h = harness().await;
+            let first = sign_in_tokens(&h, "alice", PASSKEY, false).await;
+            let first = refresh_token(&first);
+            let mut current = first.to_owned();
+            for _ in 0..rotations {
+                current = refresh(&h, &current).await.tokens().refresh_token.unwrap();
+            }
+            assert_eq!(refresh(&h, first).await.error(), "invalid_grant");
+            assert_eq!(
+                refresh(&h, &current).await.error(),
+                "invalid_grant",
+                "{rotations} rotations"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn revocation_accepts_a_token_used_two_rotations_ago() {
+        let h = harness().await;
+        let first = sign_in_tokens(&h, "alice", PASSKEY, false).await;
+        let first = refresh_token(&first);
+        let second = refresh(&h, first).await.tokens();
+        let third = refresh(&h, refresh_token(&second)).await.tokens();
+        let reply = post(
+            &h.app,
+            "/revoke",
+            &[("client_id", "kubectl"), ("token", first)],
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(
+            refresh(&h, refresh_token(&third)).await.error(),
+            "invalid_grant"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wrong_session_secret_or_grant_name_leaves_the_session_open() {
+        let h = harness().await;
+        let tokens = sign_in_tokens(&h, "alice", PASSKEY, false).await;
+        let token = refresh_token(&tokens);
+        let parts: Vec<_> = token.split('.').collect();
+        assert_eq!(parts.len(), 3);
+        let wrong_session = format!("{}.{}.{}", parts[0], "A".repeat(43), parts[2]);
+        let guessed = format!("g-{}.{}.{}", "1".repeat(64), parts[1], parts[2]);
+        for wrong in [wrong_session, guessed] {
+            assert_eq!(refresh(&h, &wrong).await.error(), "invalid_grant");
+            assert_eq!(
+                post(
+                    &h.app,
+                    "/revoke",
+                    &[("client_id", "kubectl"), ("token", &wrong)],
+                    None
+                )
+                .await
+                .status,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(refresh(&h, token).await.status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_device_needs_its_grant_type_at_approval_and_refresh() {
+        let h = harness().await;
+        let mut app = h.server.directory.client("kubectl").await.unwrap().unwrap();
+        let ticket = async |device: &DeviceAuthorization| {
+            sign_in_for_device(&h, &device.user_code, passkey_auth(&h, "alice", PASSKEY)).await
+        };
+        let device = start_device(&h).await;
+        device_flow::decide(&h.server, &ticket(&device).await, true)
+            .await
+            .unwrap();
+        let tokens = poll(&h, "kubectl", &device.device_code).await.tokens();
+        let pending = start_device(&h).await;
+        let pending = ticket(&pending).await;
+        app.grant_types = vec![GrantType::AuthorizationCode];
+        h.server.directory.put_client(app);
+        let decision = device_flow::decide(&h.server, &pending, true).await;
+        let reply = refresh(&h, refresh_token(&tokens)).await;
+        assert_eq!(decision, Err(NotPending));
+        assert_eq!(reply.error(), "invalid_grant");
+        assert_eq!(h.server.grants.memory.stored(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_used_token_ends_the_session_even_with_an_invalid_scope() {
+        let h = harness().await;
+        let tokens = sign_in_tokens(&h, "alice", PASSKEY, false).await;
+        let first = refresh_token(&tokens);
+        let current = refresh(&h, first).await.tokens();
+        let replay = post(
+            &h.app,
+            "/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", "kubectl"),
+                ("scope", "extra"),
+                ("refresh_token", first),
+            ],
+            None,
+        )
+        .await;
+        assert_eq!(replay.error(), "invalid_grant");
+        assert_eq!(
+            refresh(&h, refresh_token(&current)).await.error(),
+            "invalid_grant"
+        );
     }
 
     async fn change_audiences(h: &Harness, audiences: &[&str]) {
@@ -1081,13 +1282,13 @@ mod tests {
             // Without the secret, the grant name ends nothing.
             change_audiences(&h, left).await;
             let (name, _) = token.split_once('.').unwrap();
-            let guessed = format!("{name}.{}", "A".repeat(43));
+            let guessed = format!("{name}.{0}.{0}", "A".repeat(43));
             assert_eq!(refresh(&h, &guessed).await.error(), "invalid_grant");
             assert!(h.server.grants.get(name).await.unwrap().is_some());
 
             assert_eq!(refresh(&h, &token).await.error(), "invalid_grant");
-            let audit = audit_outcomes(&h, "oauth.client_audience", &["failure", "failure"]);
-            assert_eq!(audit[1].field("reason"), Some("audience_removed"));
+            let audit = audit_outcomes(&h, "oauth.refresh", &["success", "failure", "failure"]);
+            assert_eq!(audit[2].field("reason"), Some("audience_removed"));
 
             // The session is over: giving the audience back does not revive it.
             change_audiences(&h, &["kubernetes"]).await;
@@ -1201,10 +1402,18 @@ mod tests {
             user_verified: false,
             device_bound: false,
         };
-        assert!(complete_authorization(&h.server, "forged", auth.clone()).is_err());
+        assert!(
+            complete_authorization(&h.server, "forged", auth.clone())
+                .await
+                .is_err()
+        );
         let reply = get(&h.app, &kubectl_authorize(&[])).await;
         h.clock.advance(601);
-        assert!(complete_authorization(&h.server, &flow_cookie(&reply), auth).is_err());
+        assert!(
+            complete_authorization(&h.server, &flow_cookie(&reply), auth)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1266,7 +1475,9 @@ mod tests {
             user_verified: false,
             device_bound: false,
         };
-        let location = complete_authorization(&h.server, &flow_cookie(&reply), auth).unwrap();
+        let location = complete_authorization(&h.server, &flow_cookie(&reply), auth)
+            .await
+            .unwrap();
         assert_eq!(param(&location, "state").as_deref(), Some("pushed"));
         assert_eq!(
             get(&h.app, &authorize("kubectl")).await.status,
@@ -1326,7 +1537,7 @@ mod tests {
                     first.clone()
                 };
                 let (grant, _) = first.split_once('.').unwrap();
-                let guessed = format!("{grant}.{}", "A".repeat(43));
+                let guessed = format!("{grant}.{0}.{0}", "A".repeat(43));
                 assert_ne!(guessed, first);
                 assert_ne!(guessed, current);
                 let reply = if wrong_client {
@@ -1359,9 +1570,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn current_and_previous_refresh_secrets_authorize_family_revocation() {
+    async fn current_and_used_tokens_prove_session_ownership() {
         for wrong_client in [false, true] {
-            for previous in [false, true] {
+            for used in [false, true] {
                 let h = harness().await;
                 let first = exchange(&h, &sign_in(&h, "alice", &kubectl_authorize(&[])).await)
                     .await
@@ -1369,7 +1580,7 @@ mod tests {
                     .refresh_token
                     .unwrap();
                 let current = refresh(&h, &first).await.tokens().refresh_token.unwrap();
-                let presented = if previous { &first } else { &current };
+                let presented = if used { &first } else { &current };
                 let reply = if wrong_client {
                     post(
                         &h.app,
@@ -1397,10 +1608,15 @@ mod tests {
                 }
                 assert_eq!(refresh(&h, &current).await.error(), "invalid_grant");
                 if wrong_client {
-                    let binding = audit_outcomes(&h, "oauth.client_binding", &["failure"]);
-                    assert_eq!(binding[0].field("reason"), Some("client_mismatch"));
-                    assert_eq!(binding[0].field("client"), Some("web"));
-                    audit_outcomes(&h, "oauth.refresh", &["success", "failure", "failure"]);
+                    let events =
+                        audit_outcomes(&h, "oauth.refresh", &["success", "failure", "failure"]);
+                    let reason = if used {
+                        "refresh_reused"
+                    } else {
+                        "client_mismatch"
+                    };
+                    assert_eq!(events[1].field("reason"), Some(reason));
+                    assert_eq!(events[1].field("client"), Some("web"));
                 } else {
                     let revocation = audit_outcomes(&h, "oauth.revocation_request", &["success"]);
                     assert_eq!(revocation[0].field("reason"), Some("accepted"));
@@ -1587,10 +1803,12 @@ mod tests {
         let h = harness().await;
         // A regular account may use GitHub or Google; by default an admin account may not.
         let upstream = sign_in_tokens(&h, "alice", &[], false).await;
+        set_account_type(&h, "carol", AccountType::Regular).await;
         let code = sign_in_with(&h, "carol", &kubectl_authorize(&[]), &[]).await;
+        set_account_type(&h, "carol", AccountType::Admin).await;
         assert_eq!(exchange(&h, &code).await.error(), "invalid_grant");
-        let events = audit_outcomes(&h, "oauth.account_policy", &["failure"]);
-        assert_eq!(events[0].field("reason"), Some("TwoFactor"));
+        let events = audit_outcomes(&h, "oauth.code_exchange", &["success", "failure"]);
+        assert_eq!(events[1].field("reason"), Some("TwoFactor"));
 
         // An upstream session ends when its account becomes an admin account.
         set_account_type(&h, "alice", AccountType::Admin).await;
@@ -1609,11 +1827,11 @@ mod tests {
         // device-bound one is.
         let synced = sign_in_tokens(&h, "carol", PASSKEY, false).await;
         let bound = sign_in_tokens(&h, "carol", PASSKEY, true).await;
+        let code = sign_in_with(&h, "carol", &kubectl_authorize(&[]), PASSKEY).await;
         h.server.directory.put_settings(Settings {
             admin_sign_in: AdminSignIn::DeviceBoundPasskey,
             ..Settings::default()
         });
-        let code = sign_in_with(&h, "carol", &kubectl_authorize(&[]), PASSKEY).await;
         assert_eq!(exchange(&h, &code).await.error(), "invalid_grant");
         assert_eq!(
             refresh(&h, refresh_token(&synced)).await.error(),
@@ -1637,7 +1855,9 @@ mod tests {
         tokens_of(&refresh(&h, refresh_token(&enforced)).await);
 
         for amr in [&[][..], &["MFA"], &["otp"], &["fed"], &["mfa "]] {
+            set_account_type(&h, "carol", AccountType::Regular).await;
             let code = sign_in_with(&h, "carol", &kubectl_authorize(&[]), amr).await;
+            set_account_type(&h, "carol", AccountType::Admin).await;
             assert_eq!(
                 exchange(&h, &code).await.error(),
                 "invalid_grant",
@@ -1651,11 +1871,12 @@ mod tests {
             (AdminSignIn::Passkey, false),
             (AdminSignIn::DeviceBoundPasskey, false),
         ] {
+            h.server.directory.put_settings(Settings::default());
+            let code = sign_in_with(&h, "carol", &kubectl_authorize(&[]), &["mfa"]).await;
             h.server.directory.put_settings(Settings {
                 admin_sign_in: level,
                 ..Settings::default()
             });
-            let code = sign_in_with(&h, "carol", &kubectl_authorize(&[]), &["mfa"]).await;
             let reply = exchange(&h, &code).await;
             if allowed {
                 tokens_of(&reply);
@@ -1939,8 +2160,7 @@ mod tests {
         assert_eq!(refresh(&h, token).await.error(), "invalid_grant");
         let events = audit_outcomes(&h, "oauth.refresh", &["failure", "failure"]);
         assert_eq!(events[0].field("reason"), Some("temporarily_unavailable"));
-        let replay = audit_outcomes(&h, "oauth.replay", &["failure"]);
-        assert_eq!(replay[0].field("reason"), Some("refresh_reused"));
+        assert_eq!(events[1].field("reason"), Some("refresh_reused"));
         assert_no_secrets(
             &h,
             &[
@@ -2004,24 +2224,20 @@ mod tests {
             };
             let events = audit_outcomes(&h, operation, &expected);
             let failed = events.last().unwrap();
-            assert_eq!(failed.field("reason"), Some("server_error"));
+            let reason = match detection {
+                "code" => "code_reused",
+                "refresh" => "refresh_reused",
+                "binding" => "client_mismatch",
+                "revoke" => "server_error",
+                _ => unreachable!(),
+            };
+            assert_eq!(failed.field("reason"), Some(reason));
+            assert!(!failed.fields.contains_key("user"));
             assert_eq!(failed.field("client"), Some(client));
             assert!(h.capture.records().iter().any(|record| {
                 record.target == "zeabur_identity_oauth::endpoints"
                     && record.field("reason") == Some("storage_failed")
             }));
-            if detection != "revoke" {
-                let (event, reason) = match detection {
-                    "code" => ("oauth.replay", "code_reused"),
-                    "refresh" => ("oauth.replay", "refresh_reused"),
-                    "binding" => ("oauth.client_binding", "client_mismatch"),
-                    _ => unreachable!(),
-                };
-                let detected = audit_outcomes(&h, event, &["failure"]);
-                assert_eq!(detected[0].field("reason"), Some(reason));
-                assert_eq!(detected[0].field("client"), Some(client));
-                assert!(!detected[0].fields.contains_key("user"));
-            }
             assert_no_secrets(&h, &secrets.iter().map(String::as_str).collect::<Vec<_>>());
             let family = zeabur_identity_oauth::refresh::RefreshToken::parse(token).unwrap();
             assert!(
@@ -2256,13 +2472,15 @@ mod tests {
 
     /// Enters `user_code` on the verification page and signs in as `auth`. Returns the approval
     /// ticket from the page's fragment.
-    fn sign_in_for_device(h: &Harness, user_code: &str, auth: Authentication) -> String {
+    async fn sign_in_for_device(h: &Harness, user_code: &str, auth: Authentication) -> String {
         let Begin::SignIn { sealed_flow, .. } =
             device_flow::begin(&h.server, user_code, None).unwrap()
         else {
             panic!("the user code was not found");
         };
-        let location = complete_authorization(&h.server, &sealed_flow, auth).unwrap();
+        let location = complete_authorization(&h.server, &sealed_flow, auth)
+            .await
+            .unwrap();
         location
             .strip_prefix("/device#approval=")
             .expect("the ticket goes in the fragment")
@@ -2288,15 +2506,15 @@ mod tests {
 
         // §6.1: the user may type the code in lower case and without the dash.
         let typed = device.user_code.replace('-', "").to_lowercase();
-        let ticket = sign_in_for_device(&h, &typed, passkey_auth(&h, "alice", PASSKEY));
+        let ticket = sign_in_for_device(&h, &typed, passkey_auth(&h, "alice", PASSKEY)).await;
         let (approval, grant) = device_flow::open(&h.server, &ticket).unwrap();
         assert_eq!(approval.authentication.user, "alice");
         assert_eq!(grant.request.client_id, "kubectl");
         assert_eq!(grant.request.audience, "kubernetes");
         assert_eq!(grant.user_code, device.user_code);
-        device_flow::decide(&h.server, &ticket, true).unwrap();
+        device_flow::decide(&h.server, &ticket, true).await.unwrap();
         assert_eq!(
-            device_flow::decide(&h.server, &ticket, false),
+            device_flow::decide(&h.server, &ticket, false).await,
             Err(NotPending),
             "only the first decision counts"
         );
@@ -2333,8 +2551,11 @@ mod tests {
     async fn the_device_grant_reports_denial_and_expiry() {
         let h = harness().await;
         let denied = start_device(&h).await;
-        let ticket = sign_in_for_device(&h, &denied.user_code, passkey_auth(&h, "alice", PASSKEY));
-        device_flow::decide(&h.server, &ticket, false).unwrap();
+        let ticket =
+            sign_in_for_device(&h, &denied.user_code, passkey_auth(&h, "alice", PASSKEY)).await;
+        device_flow::decide(&h.server, &ticket, false)
+            .await
+            .unwrap();
         assert_eq!(
             poll(&h, "kubectl", &denied.device_code).await.error(),
             "access_denied"
@@ -2346,14 +2567,15 @@ mod tests {
         );
 
         let expired = start_device(&h).await;
-        let ticket = sign_in_for_device(&h, &expired.user_code, passkey_auth(&h, "alice", PASSKEY));
+        let ticket =
+            sign_in_for_device(&h, &expired.user_code, passkey_auth(&h, "alice", PASSKEY)).await;
         h.clock.advance(expired.expires_in);
         assert!(
             device_flow::open(&h.server, &ticket).is_none(),
             "an expired grant is not shown"
         );
         assert_eq!(
-            device_flow::decide(&h.server, &ticket, true),
+            device_flow::decide(&h.server, &ticket, true).await,
             Err(NotPending),
             "an expired grant cannot be approved"
         );
@@ -2371,8 +2593,9 @@ mod tests {
     async fn a_device_code_is_bound_to_its_client() {
         let h = harness().await;
         let device = start_device(&h).await;
-        let ticket = sign_in_for_device(&h, &device.user_code, passkey_auth(&h, "alice", PASSKEY));
-        device_flow::decide(&h.server, &ticket, true).unwrap();
+        let ticket =
+            sign_in_for_device(&h, &device.user_code, passkey_auth(&h, "alice", PASSKEY)).await;
+        device_flow::decide(&h.server, &ticket, true).await.unwrap();
         let reply = post(
             &h.app,
             "/token",
@@ -2428,8 +2651,9 @@ mod tests {
     async fn concurrent_polls_redeem_an_approval_once() {
         let h = harness().await;
         let device = start_device(&h).await;
-        let ticket = sign_in_for_device(&h, &device.user_code, passkey_auth(&h, "alice", PASSKEY));
-        device_flow::decide(&h.server, &ticket, true).unwrap();
+        let ticket =
+            sign_in_for_device(&h, &device.user_code, passkey_auth(&h, "alice", PASSKEY)).await;
+        device_flow::decide(&h.server, &ticket, true).await.unwrap();
         let barrier = Arc::new(Barrier::new(64));
         let tasks: Vec<_> = (0..64)
             .map(|_| {
@@ -2501,14 +2725,17 @@ mod tests {
     #[tokio::test]
     async fn an_admin_approval_follows_the_admin_sign_in_level() {
         let h = harness().await;
+        set_account_type(&h, "carol", AccountType::Regular).await;
         let device = start_device(&h).await;
-        let ticket = sign_in_for_device(&h, &device.user_code, passkey_auth(&h, "carol", &["pwd"]));
-        device_flow::decide(&h.server, &ticket, true).unwrap();
+        let ticket =
+            sign_in_for_device(&h, &device.user_code, passkey_auth(&h, "carol", &["pwd"])).await;
+        device_flow::decide(&h.server, &ticket, true).await.unwrap();
+        set_account_type(&h, "carol", AccountType::Admin).await;
         assert_eq!(
             poll(&h, "kubectl", &device.device_code).await.error(),
             "invalid_grant"
         );
-        let events = audit_outcomes(&h, "oauth.account_policy", &["failure"]);
+        let events = audit_outcomes(&h, "oauth.device_code", &["failure"]);
         assert_eq!(events[0].field("reason"), Some("TwoFactor"));
     }
 
@@ -2527,7 +2754,9 @@ mod tests {
             });
             let reply = get(&h.app, &kubectl_authorize(&[])).await;
             let auth = passkey_auth(&h, user, &["swk"]);
-            let location = complete_authorization(&h.server, &flow_cookie(&reply), auth).unwrap();
+            let location = complete_authorization(&h.server, &flow_cookie(&reply), auth)
+                .await
+                .unwrap();
             let code = param(&location, "code").unwrap();
             let body = exchange(&h, &code).await.tokens();
             let (_, at) = verify(&h, body.access_token.as_str(), "kubernetes");
@@ -2540,6 +2769,7 @@ mod tests {
     async fn only_registered_clients_use_the_device_grant() {
         let h = harness().await;
         h.server.directory.put_client(Client {
+            uid: "uid-browser".into(),
             grant_types: vec![GrantType::AuthorizationCode],
             id: "browser-only".into(),
             display_name: None,
@@ -2556,7 +2786,7 @@ mod tests {
         let device = start_device(&h).await;
         assert_eq!(
             poll(&h, "browser-only", &device.device_code).await.error(),
-            "unauthorized_client"
+            "invalid_grant"
         );
         assert_eq!(
             device_authorization(&h, &[("client_id", "nobody")])
