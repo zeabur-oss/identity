@@ -524,6 +524,8 @@ kubectl -n default delete configmap zeabur-identity-permission-check
 
 同时登录多个应用时，请在各自的标签页中完成登录。如果确认页面没能加载设备信息，只要验证码还没过期，就可以点击“重试”。
 
+请等待页面加载设备信息。加载失败时，键盘焦点会移到“重试”按钮。加载成功后，焦点会移到确认页面的标题。
+
 在服务器上让 `kubectl` 客户端可以使用设备授权。`client create` 会生成客户端资源清单。请写明所有要保留的选项，再用 `kubectl apply` 更新客户端：
 
 ```sh

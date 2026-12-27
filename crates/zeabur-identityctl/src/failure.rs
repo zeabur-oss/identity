@@ -61,8 +61,8 @@ impl Failure {
     }
 
     /// Classifies an error by the Kubernetes client error in its chain: no connection is
-    /// `unreachable`; no usable kubeconfig or a `403` is `cannot_check`; every other error is
-    /// `failed`.
+    /// `unreachable`; no usable kubeconfig or an HTTP `401` or `403` is `cannot_check`; every other
+    /// error is `failed`.
     pub(crate) fn from_error(error: &(dyn Error + 'static)) -> Self {
         let mut current = Some(error);
         while let Some(error) = current {
@@ -91,13 +91,15 @@ impl Failure {
 
     /// Writes the failure to stderr in `format`.
     pub(crate) fn report(&self, format: OutputFormat) -> ExitCode {
-        match format {
+        let diagnostic = match format {
             OutputFormat::Text => crate::output::stderr(&format!("error: {}", self.detail)),
             OutputFormat::Json => match serde_json::to_string(self) {
                 Ok(json) => crate::output::stderr(&json),
                 Err(error) => crate::output::stderr(&format!("error: {error}")),
             },
-        }
+        };
+        // No other diagnostic channel is available if stderr fails.
+        drop(diagnostic);
         ExitCode::from(self.kind.exit_code())
     }
 }
@@ -106,10 +108,10 @@ const fn is_unreachable(error: &kube::Error) -> bool {
     matches!(error, kube::Error::HyperError(_) | kube::Error::Service(_))
 }
 
-/// A kubeconfig that cannot be used, or a `403` on a read.
+/// A kubeconfig that cannot be used, or an API authentication or authorization refusal.
 fn is_cannot_check(error: &kube::Error) -> bool {
     matches!(error, kube::Error::InferConfig(_) | kube::Error::Auth(_))
-        || matches!(error, kube::Error::Api(status) if status.code == 403)
+        || matches!(error, kube::Error::Api(status) if matches!(status.code, 401 | 403))
 }
 
 fn error_text(error: &(dyn Error + 'static)) -> String {
@@ -145,6 +147,11 @@ mod tests {
         let failure = Failure::from_error(&refused);
         assert_eq!(failure.kind, Kind::Unreachable);
         assert_eq!(failure.next, ["kubectl cluster-info"]);
+
+        let unauthorized = kube::Error::Api(Box::new(
+            kube::core::Status::failure("authentication required", "Unauthorized").with_code(401),
+        ));
+        assert_eq!(Failure::from_error(&unauthorized).kind, Kind::CannotCheck);
 
         let forbidden = kube::Error::Api(Box::new(
             kube::core::Status::failure("pods is forbidden", "Forbidden").with_code(403),

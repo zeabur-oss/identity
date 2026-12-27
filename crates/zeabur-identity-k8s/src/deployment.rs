@@ -37,9 +37,9 @@ use super::manifest::{Manifest, ManifestList};
 use super::rbac::NAME;
 
 /// Port of the public HTTP listener (TLS is terminated in front of it).
-pub const HTTP_PORT: i32 = 8080;
+pub const HTTP_PORT: i32 = super::config::LISTEN.port() as i32;
 /// Port of the internal TLS listener kube-apiserver uses.
-pub const INTERNAL_PORT: i32 = 8443;
+pub const INTERNAL_PORT: i32 = super::config::INTERNAL_LISTEN.port() as i32;
 /// Non-root user and group the container runs as.
 pub const RUN_AS: i64 = 65532;
 

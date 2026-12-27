@@ -770,13 +770,8 @@ mod tests {
             let manager = KeyManager::new(store(), SystemClock, RotationPolicy::DEFAULT);
             tasks.push(tokio::spawn(async move {
                 barrier.wait().await;
-                // Losers see a conflict and succeed on the retry, reading the winner's keys.
-                for _ in 0..5 {
-                    if manager.reconcile().await.is_ok() {
-                        return manager;
-                    }
-                }
-                panic!("reconcile kept failing");
+                manager.reconcile().await.unwrap();
+                manager
             }));
         }
         let mut managers = Vec::new();
@@ -1002,12 +997,12 @@ mod tests {
             async move { gc::run::<Grant, _>(client, &namespace, SystemClock, shutdown).await }
         });
 
-        // A refresh extends "extended" before it expires; the collector must notice.
+        // The expiry of "extended" moves before it passes; the collector must notice.
         let mut extended = grants.get("extended").await.unwrap();
         extended
             .annotations_mut()
             .insert(EXPIRES_AT_ANNOTATION.to_owned(), (t0 + 3600).to_string());
-        grants
+        env.admin_api::<Grant>()
             .replace("extended", &PostParams::default(), &extended)
             .await
             .unwrap();
@@ -2497,7 +2492,6 @@ mod tests {
 
         // Zeabur Identity reads providers and their one Secret, and writes neither.
         let as_identity: Api<UpstreamProvider> = env.zeabur_identity_api();
-        assert!(as_identity.get("keycloak").await.is_ok());
         assert!(as_identity.list(&ListParams::default()).await.is_ok());
         let new = UpstreamProvider::new("other", github.clone());
         assert_eq!(

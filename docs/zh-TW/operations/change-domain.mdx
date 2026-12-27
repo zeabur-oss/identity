@@ -27,6 +27,8 @@ description: 確認新的 issuer，先救援既有管理員帳號，再協助使
 
 將新網域指向叢集的 Ingress，並備妥 HTTPS 憑證後，請依安裝方式設定新的 issuer。單獨安裝 Identity 時，請修改 Identity chart 的 `issuer`。隨 Zeabur 開源版一起安裝時，則修改 Zeabur 開源版的 Helm chart 的 `identity.issuer`。兩者都要填入完整的 HTTPS 網址，不含路徑。如果當初是用 manifest 安裝，請改好 `ZEABUR_IDENTITY_ISSUER`，沿用原本的選項重新產生並套用 manifest。
 
+公開網址若有指定連接埠，例如 `:9443`，請在 issuer 保留連接埠，並確認外部能透過該連接埠連線。Chart 只會把主機名稱填入 Ingress 規則和 TLS 憑證的網域欄位。
+
 套用設定後，將下方的 `https://login.example.com` 換成你的新網址，檢查 Identity 對外公布的 OIDC 設定。
 
 ```sh

@@ -48,8 +48,7 @@ group {{ ds::plain_row() }} w-full text-left
   <div data-slot="backup" class="flex flex-col gap-2 type-body text-pretty text-secondary">
     <p class="text-sm leading-5 font-medium text-main">{{ m.backup_title }}</p>
     <p>{{ m.backup_body }}</p>
-    <p>{{ m.backup_new_link }}</p>
-    {{ ui::command(invite_command) }}
+    <a href="/account?lang={{ lang.tag() }}" class="{{ ds::button("secondary") }} w-full">{{ m.add_passkey }}</a>
   </div>
 </div>
 <form id="setup" method="post" class="noscript:hidden flex flex-col gap-4" novalidate

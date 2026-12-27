@@ -499,11 +499,13 @@ zeabur-identityctl invite --namespace "$NS" \
 
 如果 Secret `zeabur-identity-signing-keys` 为空，Zeabur Identity 会在启动时创建新密钥。如果 Secret 已不存在，Zeabur Identity 无法自行创建。检查所有备份后，再以集群管理员身份，用当初安装 Zeabur Identity 的方式重建空的 Secret。
 
+只有 Secret 为空时，服务器才会自动生成密钥。如果 Secret 中已有数据，签名密钥必须包含 `keyset.json`，密码密钥必须包含 `key`。缺少字段时，服务器无法启动，原有数据会保留。请运行 `kubectl describe secret` 检查字段名，再恢复正确的备份。更新签名密钥时如果发生冲突，Identity 会重新读取已保存的密钥再重试。
+
 如果怀疑密钥遭窃，恢复旧密钥无法排除风险。应视为密钥泄露，改用新密钥。
 
 ### 密码密钥
 
-其他数据都无法重建 Secret `zeabur-identity-password-key` 里的密钥。密钥丢失又没有备份时，Zeabur Identity 会用新密钥启动：
+如果找不到 `zeabur-identity-password-key`，服务器会停止启动。请从备份中恢复这个 Secret。如果密钥确实丢失，请先了解更换密钥的影响，再创建类型为 `identity.zeabur.com/password-key` 的空 Secret。
 
 - 原来的密码、身份验证器应用的验证码和恢复码都会失效。
 - 通行密钥、已关联的账号和会话不受影响。
@@ -572,6 +574,8 @@ kubectl -n zeabur-identity wait certificate/zeabur-identity-internal-tls --for=c
 能读取 `zeabur-identity` Namespace 中 Secret 的人，也能读取 CA 私钥，并为内部地址签发证书。如果对方还能在 Service 的 ClusterIP 响应请求，就能将自己的签名密钥交给 kube-apiserver。
 
 这个 Namespace 的 Secret 读取权限只能授予集群管理员。Zeabur Identity 自己的 ServiceAccount 只能访问这几个 Secret：读取和更新 `zeabur-identity-signing-keys`、`zeabur-identity-password-key`，读取和删除 `zeabur-identity-setup`，以及读取 `zeabur-identity-internal-tls`、`zeabur-identity-upstream`。
+
+服务器会列出登录提供商并监听变化。它可以按名称读取登录凭据，也可以获取凭据列表。服务器通过 `grants/status` 更新会话，逐个删除会话。
 
 </Callout>
 

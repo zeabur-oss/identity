@@ -135,6 +135,8 @@ kubectl -n zeabur-identity rollout status deploy/zeabur-identity
 
 ### 确认用户未停用
 
+账号停用后，`invite` 和 `setup-link` 都会停止执行，已有链接和登录凭据保持不变。重新启用账号前，请先核实停用原因。
+
 用户停用期间，邀请链接无法使用。重新启用用户后，只要链接尚未到期，同一个链接就能继续使用：
 
 ```sh
@@ -201,6 +203,8 @@ kubectl -n zeabur-identity get events --field-selector involvedObject.name=alice
 ### 添加通行密钥或设备
 
 大多数通行密钥会随平台账号同步，例如 iCloud Keychain 或 Google Password Manager，因此换新手机通常不需要额外设置。要使用独立的安全密钥，用户可以到账号页面添加。
+
+设置完成后，点击“添加通行密钥”进入账号页面。用刚创建的通行密钥登录，再选择“添加通行密钥”来设置备用通行密钥。
 
 普通账号也能在账号页面关联 GitHub 等外部账号。同一个外部账号不能同时关联到不同用户；要改为关联到其他用户，先在原来的账号页面取消关联。账号页面每个提供方只关联一个账号；要改为关联同一提供方的其他账号，先取消当前的关联。默认情况下，管理员账号只能通过标记为 `mfa: Enforced` 的 OpenID 提供方关联外部账号。
 

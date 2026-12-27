@@ -15,6 +15,7 @@ use kube::api::{Api, PostParams};
 use zeabur_identity_core::crypto::random;
 use zeabur_identity_store::{StoreError, retry_on_conflict};
 
+use crate::keys::{key_data, key_secret};
 use crate::objects::status_code;
 
 /// Name of the Secret.
@@ -33,20 +34,8 @@ pub const KEY_LEN: usize = 32;
 /// The Secret is missing, has another type or a malformed key, or the API server fails.
 pub async fn load_or_init(api: &Api<Secret>) -> Result<[u8; KEY_LEN], StoreError> {
     retry_on_conflict(|| async {
-        let mut secret = api
-            .get_opt(SECRET)
-            .await
-            .map_err(StoreError::backend)?
-            .ok_or_else(|| {
-                StoreError::Backend(format!("Secret {SECRET} does not exist; run the installer"))
-            })?;
-        if secret.type_.as_deref() != Some(SECRET_TYPE) {
-            return Err(StoreError::Backend(format!(
-                "Secret {SECRET} has type {:?}, expected {SECRET_TYPE}; refusing to use it",
-                secret.type_
-            )));
-        }
-        if let Some(stored) = secret.data.as_ref().and_then(|data| data.get(DATA_KEY)) {
+        let mut secret = key_secret(api, SECRET).await?;
+        if let Some(stored) = key_data(&secret, SECRET, SECRET_TYPE, DATA_KEY)? {
             return <[u8; KEY_LEN]>::try_from(stored.0.as_slice())
                 .map(Some)
                 .map_err(|_wrong_length| {

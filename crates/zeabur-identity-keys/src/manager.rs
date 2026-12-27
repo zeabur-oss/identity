@@ -4,7 +4,7 @@
 //! time, writes the result back with compare-and-swap, and only then publishes it. A key is
 //! never used for signing before it has been stored, so a restart cannot lose a key that signed
 //! live tokens, and two writers (for example two replicas) cannot both install different
-//! successors. After a conflict nothing new is published; the next interval retries.
+//! successors. A conflict restarts the read before publication.
 //!
 //! Each [`Published`] snapshot is immutable and carries the pre-serialized JWK set, so request
 //! handlers serve bytes without locking or serializing. If reconciliation keeps failing, the last
@@ -19,6 +19,7 @@ use thiserror::Error;
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 use zeabur_identity_core::clock::{Clock, UnixTime};
+use zeabur_identity_core::store::retry_on_conflict;
 
 use super::Algorithm;
 use super::jwk::JwkSet;
@@ -156,13 +157,21 @@ impl<S: KeyStore, C: Clock> KeyManager<S, C> {
         self.sender.subscribe()
     }
 
-    /// Loads, advances, stores and publishes the keys once.
+    /// Loads, advances, stores and publishes the keys. Retries concurrent writes.
     ///
     /// # Errors
     ///
     /// Returns [`ManagerError`] if storage, decoding or key generation fails, or if another
     /// writer changed the keys concurrently. Nothing new is published in that case.
     pub async fn reconcile(&self) -> Result<(), ManagerError> {
+        retry_on_conflict(async || match self.reconcile_once().await {
+            Err(ManagerError::Store(StoreError::Conflict)) => Ok(None),
+            result => result.map(Some),
+        })
+        .await
+    }
+
+    async fn reconcile_once(&self) -> Result<(), ManagerError> {
         let loaded = self.store.load().await?;
         let (mut rings, revision) = match loaded {
             Some(loaded) => (store::decode(&loaded.keyset)?, Some(loaded.revision)),
@@ -393,6 +402,46 @@ pub(crate) mod tests {
         assert!(
             kids(&snapshot).contains(&successor.kid().to_owned()),
             "the successor is published before it signs"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_initialization_publishes_the_stored_keys() {
+        struct ConcurrentInit(KeyManager<MemoryKeyStore, SystemClockForTest>);
+
+        impl KeyStore for ConcurrentInit {
+            async fn load(&self) -> Result<Option<Loaded>, StoreError> {
+                let snapshot = self.0.store.load().await?;
+                if snapshot.is_none() {
+                    self.0.reconcile().await.unwrap();
+                }
+                Ok(snapshot)
+            }
+
+            async fn save(
+                &self,
+                keys: &StoredKeyset,
+                expected: Option<&Revision>,
+            ) -> Result<Revision, StoreError> {
+                self.0.store.save(keys, expected).await
+            }
+        }
+
+        let first = KeyManager::new(
+            MemoryKeyStore::default(),
+            SystemClockForTest,
+            RotationPolicy::DEFAULT,
+        );
+        let stored = first.subscribe();
+        let second = KeyManager::new(
+            ConcurrentInit(first),
+            SystemClockForTest,
+            RotationPolicy::DEFAULT,
+        );
+        second.reconcile().await.unwrap();
+        assert_eq!(
+            kids(second.subscribe().borrow().as_ref().unwrap()),
+            kids(stored.borrow().as_ref().unwrap())
         );
     }
 

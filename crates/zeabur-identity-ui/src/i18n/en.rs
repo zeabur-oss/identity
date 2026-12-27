@@ -92,8 +92,7 @@ pub(super) const MESSAGES: Messages = Messages {
     no_request_apps_body: "Open an app. It brings you here when you need to sign in.",
     open_app: |app| format!("Open {app}"),
     backup_title: "Add a backup passkey",
-    backup_body: "Unless this passkey syncs to your other devices, add a second one on another device, such as your phone, so losing one device doesn’t lock you out.",
-    backup_new_link: "This link works only once. To get another, ask an administrator to create an invitation in Zeabur OSS, under Members, or ask whoever runs the server to run this command on the server:",
+    backup_body: "If this passkey doesn’t sync, sign in to your account with it and add a second passkey on another device or security key.",
     only_way_title: "You have only one way to sign in",
     only_way_body: "If it stops working, you can’t sign in. To create a passkey, ask an administrator to reset how you sign in and send you a setup link. The reset removes your current way to sign in.",
     only_passkey_body: |name| {
@@ -277,6 +276,7 @@ pub(super) const MESSAGES: Messages = Messages {
         cause: "Something failed on the server, for example Kubernetes didn’t answer in time.",
         next: "Try again in a minute. If it keeps failing, whoever runs the server can check Zeabur Identity’s logs:",
     },
+    device_loading: "Loading device details…",
     device_retry: "Try again",
     device_title: "Connect a device",
     device_body: "Enter the code that your device shows.",

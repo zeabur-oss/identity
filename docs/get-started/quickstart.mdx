@@ -524,6 +524,8 @@ On a machine without a browser, such as a server you reach over SSH, kubelogin c
 
 You can sign in to different applications in separate tabs. Finish each request in the tab that opened it. If the approval page cannot load the device details, select **Try again** while the code is still valid.
 
+While the page loads the device details, wait for the approval prompt. If loading fails, keyboard focus moves to **Try again**. When the details arrive, focus moves to the approval heading.
+
 On the server, let the `kubectl` client use the device authorization grant. `client create` prints the client manifest. Include every option you want to keep when you update the client with `kubectl apply`:
 
 ```sh

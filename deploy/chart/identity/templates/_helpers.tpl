@@ -43,7 +43,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- end }}
 
 {{- define "identity.host" -}}
-{{ include "identity.issuer" . | trimPrefix "https://" }}
+{{ regexReplaceAll ":[0-9]+$" (include "identity.issuer" . | trimPrefix "https://") "" }}
 {{- end }}
 
 {{/* The setup token, made once per render and shared by the hook Job and NOTES. */}}

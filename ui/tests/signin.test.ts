@@ -4,6 +4,10 @@ class Element extends EventTarget {
   dataset: Record<string, string> = {}
   hidden = true
   textContent = ""
+  focused = false
+  focus() {
+    this.focused = true
+  }
   toggleAttribute(_name: string, hidden: boolean) {
     this.hidden = hidden
   }
@@ -34,9 +38,10 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 test("retry loads the same device approval after a failed read", async () => {
   const element = page("#approval=ticket")
   element("device").dataset.msgWorking = "Working"
-  let failed = true
+  let online = false
+  const request = Promise.withResolvers<Response>()
   globalThis.fetch = async (_url, init) => {
-    if (failed) throw new Error("offline")
+    if (!online) return request.promise
     expect(JSON.parse(String(init?.body))).toEqual({ approval: "ticket" })
     return Response.json({
       client: "Terminal",
@@ -46,14 +51,19 @@ test("retry loads the same device approval after a failed read", async () => {
     })
   }
   await import("../src/device")
+  expect(element("status").textContent).toBe("Working")
+  expect(element("retry").hidden).toBe(true)
+  request.reject(new Error("offline"))
   await settle()
   expect(element("status").textContent).toBe("")
   expect(element("retry").hidden).toBe(false)
-  failed = false
+  expect(element("retry").focused).toBe(true)
+  online = true
   element("retry").dispatchEvent(new Event("click"))
   await settle()
   expect(element("confirm-client").textContent).toBe("Terminal")
   expect(element("confirm").hidden).toBe(false)
+  expect(element("confirm-header").focused).toBe(true)
   expect(element("retry").hidden).toBe(true)
 })
 

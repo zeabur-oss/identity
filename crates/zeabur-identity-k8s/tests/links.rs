@@ -371,6 +371,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disabled_users_leave_pending_links_unchanged() {
+        for link in [Link::Setup, Link::Invitation] {
+            let (client, state) = fake(Vec::new()).await;
+            {
+                let mut state = state.lock().unwrap();
+                state.users.first_mut().unwrap().spec.disabled = true;
+                state.setup = Some(setup_secret("uid-root", "1"));
+            }
+            let result = issue(client, link, Duration::from_hours(1), false).await;
+            assert!(
+                matches!(result, Err(LinkError::Disabled { .. })),
+                "{link:?}"
+            );
+            assert_eq!(state.lock().unwrap().writes, []);
+        }
+    }
+
+    #[tokio::test]
     async fn a_user_who_can_sign_in_gets_a_link_only_with_reset() {
         for link in [Link::Setup, Link::Invitation] {
             let (client, state) = fake(vec![credential("uid-alice")]).await;

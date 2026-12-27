@@ -524,6 +524,8 @@ kubectl -n default delete configmap zeabur-identity-permission-check
 
 可以在不同分頁登入不同的應用程式，回到各自的分頁完成登入即可。如果核准頁面讀不到裝置資料，趁代碼還有效時按一下「再試一次」。
 
+頁面正在讀取裝置資料時，請稍候。讀取失敗時，鍵盤焦點會移到「再試一次」。資料載入後，焦點會移到核准頁面的標題。
+
 在伺服器上讓 `kubectl` 用戶端可以使用裝置授權。`client create` 會輸出用戶端的資源清單。請列出所有要保留的選項，再用 `kubectl apply` 更新用戶端：
 
 ```sh

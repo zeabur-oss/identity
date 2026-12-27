@@ -5,12 +5,12 @@
 //! service account through impersonation. They show that it cannot list Secrets, read or create
 //! other Secrets, bind `cluster-admin`, create `User`s, or read grants in another namespace.
 //!
-//! - **Secrets by name only.** `get` and `update` on the signing keys, `get` and `delete` on the
-//!   setup token (redeeming is deleting), `get` on the internal certificate and on the upstream
-//!   client secrets ([`upstream_provider::SECRET`]). RBAC cannot limit `create` or
+//! - **Secrets by name only.** `get` and `update` on the signing and password keys, `get` and
+//!   `delete` on the setup token (redeeming is deleting), `get` on the internal certificate and on
+//!   the upstream client secrets ([`upstream_provider::SECRET`]). RBAC cannot limit `create` or
 //!   `deletecollection` to a name, and `list` or `watch` on Secrets reveals their contents ([RBAC],
 //!   [RBAC good practices]). Zeabur Identity has none of these on Secrets. The installer creates
-//!   the empty key Secret. The cluster admin's `zeabur-identityctl` writes the other two.
+//!   the empty key Secrets.
 //! - **Configuration is read-only.** Zeabur Identity reads users, credentials, clients and upstream
 //!   providers. It creates or deletes credentials when a passkey is enrolled or removed or an
 //!   account is linked. On credentials it writes `status` (the label of a passkey and when it was
@@ -18,8 +18,8 @@
 //! - **Account settings.** It reads one `ConfigMap`, [`SETTINGS_CONFIG_MAP`], by name.
 //! - **Account events.** It creates core `Event`s about users who change their own passkeys or
 //!   sessions or redeem a setup link or invitation. It cannot read, change or delete events.
-//! - **Runtime state.** Full access to grants. It reads and redeems (`delete`) invitations but does
-//!   not create them.
+//! - **Runtime state.** It creates, reads and deletes grants and updates their status. It reads and
+//!   redeems (`delete`) invitations but does not create them.
 //! - **Nothing else.** No cluster-scoped rights, nothing in other namespaces, no RBAC objects, no
 //!   `impersonate`. The admin binding ([`ADMINS_BINDING`]) is applied at install with the cluster
 //!   admin's rights. Zeabur Identity cannot change it.
@@ -93,31 +93,24 @@ pub fn rules() -> Vec<PolicyRule> {
         // Configuration and identities, written by admins or GitOps.
         rule(
             &[GROUP],
-            &["users", "credentials", "oauthclients", "upstreamproviders"],
+            &["users", "oauthclients"],
             &[],
             &["get", "list", "watch"],
         ),
+        rule(&[GROUP], &["upstreamproviders"], &[], &["list", "watch"]),
         // Runtime state Zeabur Identity owns.
         rule(
             &[GROUP],
             &["credentials"],
             &[],
-            &["create", "update", "delete"],
+            &["get", "list", "create", "update", "delete"],
         ),
         rule(&[GROUP], &["credentials/status"], &[], &["update", "patch"]),
         rule(
             &[GROUP],
             &["grants"],
             &[],
-            &[
-                "get",
-                "list",
-                "watch",
-                "create",
-                "update",
-                "delete",
-                "deletecollection",
-            ],
+            &["get", "list", "watch", "create", "delete"],
         ),
         rule(&[GROUP], &["grants/status"], &[], &["update"]),
         // Invitations: the admin creates them; Zeabur Identity redeems (deletes) and collects
@@ -245,6 +238,32 @@ mod tests {
                 && parse(committed) == parse(&manifests_json(DEFAULT_NAMESPACE).unwrap()),
             "deploy/chart/identity/files/rbac.json is stale: run `cargo run -q -- rbac > deploy/chart/identity/files/rbac.json`"
         );
+    }
+
+    #[test]
+    fn storage_permissions_match_the_api_operations() {
+        let verbs = |resource: &str| {
+            rules()
+                .into_iter()
+                .filter(|rule| rule.resources.iter().flatten().any(|r| r == resource))
+                .flat_map(|rule| rule.verbs)
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        for (resource, expected) in [
+            ("grants", &["get", "list", "watch", "create", "delete"][..]),
+            ("grants/status", &["update"]),
+            (
+                "credentials",
+                &["get", "list", "create", "update", "delete"],
+            ),
+            ("upstreamproviders", &["list", "watch"]),
+        ] {
+            assert_eq!(
+                verbs(resource),
+                expected.iter().copied().map(String::from).collect(),
+                "{resource}"
+            );
+        }
     }
 
     #[test]

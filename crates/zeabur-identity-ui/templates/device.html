@@ -9,7 +9,7 @@
 {%- block head %}<script type="module" src="{{ crate::assets::url("device.js") }}"></script>{% endblock -%}
 {%- block heading %}
 <div id="enter-header">{{ ui::heading(m.device_title, m.device_body) }}</div>
-<div id="confirm-header" hidden>{{ ui::heading(m.device_confirm_title, m.device_confirm_body) }}</div>
+<div id="confirm-header" hidden tabindex="-1">{{ ui::heading(m.device_confirm_title, m.device_confirm_body) }}</div>
 <div id="done-header" hidden tabindex="-1" data-alone class="flex flex-col gap-2">
   <h1 id="done-title" class="{{ ui::title() }}"></h1>
   <p id="done-body" class="{{ ui::subtitle() }}"></p>
@@ -19,7 +19,7 @@
 {{ ui::status() }}
 <noscript>{% call ui::alert(m.noscript_title, live = "") %}{{ m.noscript_body }}{% endcall %}</noscript>
 <form id="device" method="post" class="noscript:hidden flex flex-col gap-5" novalidate
-      data-msg-error="{{ m.generic_error }}" data-msg-working="{{ m.working }}"
+      data-msg-error="{{ m.generic_error }}" data-msg-working="{{ m.device_loading }}"
       data-msg-approved-title="{{ m.device_approved_title }}" data-msg-approved-body="{{ m.device_approved_body }}"
       data-msg-denied-title="{{ m.device_denied_title }}" data-msg-denied-body="{{ m.device_denied_body }}">
   {% call ui::field("user-code", m.device_code_label) %}

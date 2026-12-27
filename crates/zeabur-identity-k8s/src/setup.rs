@@ -324,7 +324,7 @@ pub enum LinkError {
     },
     /// The user can already sign in; a link would let its holder add another passkey.
     #[error(
-        "user {user} can already sign in (passkeys and linked accounts: {count}); pass --reset to remove them, their sessions, and pending invitations"
+        "user {user} already has sign-in credentials ({count}). For account recovery, --reset removes passkeys, passwords, authenticator settings, recovery codes, linked accounts, sessions and pending links."
     )]
     HasCredentials {
         /// User object name.
@@ -334,7 +334,7 @@ pub enum LinkError {
     },
     /// A disabled user cannot redeem the new link.
     #[error(
-        "user {user} is disabled, so nothing was reset. Check the account before enabling it and trying again."
+        "user {user} is disabled. No link was issued and nothing was reset. Check the account before enabling it."
     )]
     Disabled {
         /// User object name.
@@ -449,7 +449,7 @@ where
     Ok(objects)
 }
 
-/// Refuses a link for `user` if the user can already sign in, unless `reset` is true. With
+/// Disabled users cannot receive links. Other users with credentials require a reset. With
 /// `reset`, deletes the user's setup Secret and invitations, then credentials, then grants.
 pub(crate) async fn prepare_enrolment(
     client: &Client,
@@ -458,6 +458,9 @@ pub(crate) async fn prepare_enrolment(
     reset: bool,
 ) -> Result<(), LinkError> {
     let username = user.name_any();
+    if user.spec.disabled {
+        return Err(LinkError::Disabled { user: username });
+    }
     let subject = user.uid().unwrap_or_default();
     let selector = ListParams::default().labels(&format!("{USER_LABEL}={username}"));
     let credentials: Api<Credential> = Api::namespaced(client.clone(), namespace);
@@ -471,9 +474,6 @@ pub(crate) async fn prepare_enrolment(
                 count,
             })
         };
-    }
-    if user.spec.disabled {
-        return Err(LinkError::Disabled { user: username });
     }
     // Pending links first: each could enrol a passkey into the recovered account.
     delete_setup_secret(client, namespace, &subject).await?;

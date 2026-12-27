@@ -499,11 +499,13 @@ zeabur-identityctl invite --namespace "$NS" \
 
 如果 Secret `zeabur-identity-signing-keys` 是空的，Zeabur Identity 會在啟動時建立新金鑰。如果 Secret 已不存在，Zeabur Identity 無法自行建立。檢查所有備份後，再以叢集管理員身分，用當初安裝 Zeabur Identity 的方式重建空的 Secret。
 
+只有空白 Secret 才會自動產生金鑰。已有資料的簽署金鑰 Secret 須有 `keyset.json`，密碼金鑰 Secret 須有 `key`。缺少欄位時，伺服器會停止啟動並保留原有資料。請用 `kubectl describe secret` 核對欄位名稱，再還原正確的備份。更新簽署金鑰遇到衝突時，Identity 會先讀取最新的金鑰再試一次。
+
 如果你懷疑金鑰遭竊，還原舊金鑰無法排除風險。請視為金鑰外洩，改用新金鑰。
 
 ### 密碼金鑰
 
-其他資料都無法重建 Secret `zeabur-identity-password-key` 裡的金鑰。金鑰遺失又沒有備份時，Zeabur Identity 會用新金鑰啟動：
+缺少 `zeabur-identity-password-key` 時，伺服器無法啟動。請從備份還原這個 Secret。如果找不回金鑰，請先了解換用新金鑰的影響，再重建類型為 `identity.zeabur.com/password-key` 的空白 Secret。
 
 - 原有的密碼、驗證器 App 的驗證碼和備援碼都會失效。
 - 通行密鑰、已連結的帳號和工作階段不受影響。
@@ -572,6 +574,8 @@ kubectl -n zeabur-identity wait certificate/zeabur-identity-internal-tls --for=c
 能讀取 `zeabur-identity` Namespace 中 Secret 的人，也能讀取 CA 私密金鑰，並為內部位址簽發憑證。如果對方還能在 Service 的 ClusterIP 回應請求，就能將自己的簽署金鑰交給 kube-apiserver。
 
 這個 Namespace 的 Secret 讀取權限只能授予叢集管理員。Zeabur Identity 自己的 ServiceAccount 只能存取這幾個 Secret：讀取和更新 `zeabur-identity-signing-keys`、`zeabur-identity-password-key`，讀取和刪除 `zeabur-identity-setup`，以及讀取 `zeabur-identity-internal-tls`、`zeabur-identity-upstream`。
+
+伺服器會列出登入服務提供者並監看變動。它會依名稱讀取登入憑證或列出清單，透過 `grants/status` 更新工作階段，並逐一刪除工作階段。
 
 </Callout>
 

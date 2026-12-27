@@ -53,7 +53,7 @@ zeabur-identityctl invite --username alice --reset
 kubectl -n zeabur-identity patch zbuser alice --type=merge -p '{"spec":{"disabled":true}}'
 ```
 
-移除使用者前，先停用帳號。停用後，使用者無法登入，工作階段也無法再更新權杖，設定連結與邀請也會失效。
+移除帳號前請先停用。停用期間無法登入、更新工作階段或使用設定連結和邀請連結。重新啟用後，仍有效的連結可以繼續使用。
 
 停用帳號本身不會刪除任何資料。停用期間，應用程式只要嘗試更新某個工作階段的權杖，那個工作階段就會結束。把 `disabled` 改回 `false` 就能還原帳號。
 

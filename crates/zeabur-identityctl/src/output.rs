@@ -3,14 +3,18 @@
 //! Server diagnostics go through `tracing`. CLI subcommands print their results here, so that a
 //! review of this module covers every byte the binary writes outside structured logs.
 
-/// Writes one line of command output to stdout.
-#[expect(clippy::print_stdout, reason = "the audited CLI output path")]
-pub(crate) fn stdout(line: &str) {
-    println!("{line}");
+use std::io::{self, Write as _};
+
+use crate::failure::Failure;
+
+pub(crate) fn stdout(line: &str) -> Result<(), Failure> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{line}")
+        .and_then(|()| out.flush())
+        .map_err(|error| Failure::failed(format!("writing stdout: {error}")))
 }
 
-/// Writes one line of user-facing error text to stderr.
-#[expect(clippy::print_stderr, reason = "the audited CLI output path")]
-pub(crate) fn stderr(line: &str) {
-    eprintln!("{line}");
+pub(crate) fn stderr(line: &str) -> Result<(), Failure> {
+    writeln!(io::stderr().lock(), "{line}")
+        .map_err(|error| Failure::failed(format!("writing stderr: {error}")))
 }

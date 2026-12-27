@@ -7,7 +7,11 @@ description: zeabur-identityctl 如何區分結果與訊息、以 JSON 回報錯
 
 `crds`、`rbac` 和 `manifests` 輸出的 JSON 可以直接交給 `kubectl apply -f -`。`client create` 在文字模式下也可以。`resources` 則以 JSON 輸出記憶體需求。`kube-config` 在 stdout 輸出 `AuthenticationConfiguration`，在 stderr 輸出安裝步驟。`setup-link` 和 `invite` 在 stdout 輸出一次性連結。
 
+磁碟空間不足或接收結果的程式提前關閉管線時，指令可能因寫入失敗而回傳結束碼 2。請捨棄不完整的輸出，先確認叢集已套用哪些變更再重試。若 stderr 也無法寫入，可能只會看到結束碼。
+
 `manifests` 會和伺服器一樣，將所有 `--serve-arg` 設定放在一起檢查。舉例來說，若閒置時間比工作階段的最長有效時間還長，請先調整時間，再套用設定。
+
+請直接在 `manifests` 指定 `--issuer` 和 `--namespace`。伺服器須在所有網路介面上監聽預設連接埠。若 `--serve-arg` 與這些設定衝突，指令會停止，不會輸出任何資源清單。
 
 ## 輸出格式
 
@@ -22,7 +26,7 @@ description: zeabur-identityctl 如何區分結果與訊息、以 JSON 回報錯
 | `failed` | 指令執行了，但失敗。 | 閱讀 `detail`。 |
 | `invalid_command_line` | 旗標或值不正確。 | 閱讀 `detail`，修正指令。 |
 | `unreachable` | 連不到叢集。 | 檢查 `kubectl cluster-info`。 |
-| `cannot_check` | Kubernetes 用戶端無法載入設定或通過身分驗證，或 API 回傳 HTTP 403。 | 檢查 kubeconfig、認證資訊和權限。 |
+| `cannot_check` | Kubernetes 用戶端無法載入設定或通過身分驗證，或 API 回傳 HTTP 401 或 403。 | 檢查 kubeconfig、認證資訊和權限。 |
 | `needs_input` | 缺少必要的值。 | 向使用者詢問。 |
 
 `next` 列出接下來該讀或該執行的內容：Markdown 文件的網址，以及 `kubectl cluster-info` 這類指令。它不會包含密鑰、權杖或一次性連結。

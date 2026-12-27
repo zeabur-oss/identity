@@ -135,6 +135,8 @@ kubectl -n zeabur-identity rollout status deploy/zeabur-identity
 
 ### 確認使用者未停用
 
+帳號停用時，`invite` 和 `setup-link` 會直接停止，保留原有的連結和登入憑證。重新啟用前，請先查明停用原因。
+
 使用者停用期間，無法使用邀請連結。重新啟用使用者後，只要連結尚未到期，就能繼續使用同一個連結：
 
 ```sh
@@ -201,6 +203,8 @@ kubectl -n zeabur-identity get events --field-selector involvedObject.name=alice
 ### 新增通行密鑰或裝置
 
 多數通行密鑰會隨平台帳號同步，例如 iCloud Keychain 或 Google Password Manager，因此換新手機通常不需要額外設定。要使用獨立的安全金鑰，使用者可以到帳號頁新增。
+
+設定完成後，按「新增通行密鑰」開啟帳號頁。用第一個通行密鑰登入，再按「新增通行密鑰」建立備用的通行密鑰。
 
 一般帳號也能在帳號頁連結 GitHub 等外部帳號。同一個外部帳號不能同時連結到不同使用者。要改連結到其他使用者，請先在原本的帳號頁取消連結。帳號頁每個提供者只會連結一個帳號，要改連結同一個提供者的其他帳號，請先取消目前的連結。管理員帳號預設只能透過標示為 `mfa: Enforced` 的 OpenID 提供者連結外部帳號。
 

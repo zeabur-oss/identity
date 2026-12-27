@@ -1,6 +1,6 @@
 //! Validated configuration of `zeabur-identity`.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use clap::ValueEnum;
@@ -97,6 +97,11 @@ pub enum LogFormat {
     Text,
 }
 
+/// Public listener used by the Deployment and its probes.
+pub const LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080);
+/// Internal listener used by the Service.
+pub const INTERNAL_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8443);
+
 /// The server's flags.
 #[derive(Debug, clap::Parser)]
 #[command(name = "zeabur-identity")]
@@ -107,7 +112,7 @@ pub struct ServeArgs {
     pub issuer: Option<BaseUrl>,
 
     /// Address of the public HTTP listener. TLS is terminated in front of it.
-    #[arg(long, env = "ZEABUR_IDENTITY_LISTEN", default_value = "0.0.0.0:8080")]
+    #[arg(long, env = "ZEABUR_IDENTITY_LISTEN", default_value_t = LISTEN)]
     pub listen: SocketAddr,
 
     /// Log format.
@@ -159,7 +164,7 @@ pub struct ServeArgs {
     #[arg(
         long,
         env = "ZEABUR_IDENTITY_INTERNAL_LISTEN",
-        default_value = "0.0.0.0:8443"
+        default_value_t = INTERNAL_LISTEN
     )]
     pub internal_listen: SocketAddr,
 
