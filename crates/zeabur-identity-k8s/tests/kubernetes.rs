@@ -2719,7 +2719,8 @@ mod tests {
         };
         let created_only = rule("variables.wasManaged");
         let keeps_label = rule("variables.managed");
-        let name_is_username = rule("object.spec.username == object.metadata.name");
+        // The User schema refuses it before the policy does.
+        let name_is_username = "metadata.name must be the same as spec.username".to_owned();
         let allowlisted = rule("\"!has(object.spec.groups)");
         let admin = rule("variables.admin == variables.wasAdmin");
 
