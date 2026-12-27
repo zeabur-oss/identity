@@ -52,13 +52,15 @@ page). Used by `zeabur-identity` (the server), `zeabur-identity-signin` (which c
 ## Event logs
 
 Token and revocation outcomes use the `zeabur_identity::audit` tracing target. `oauth.code_exchange`
-and `oauth.refresh` succeed only after all requested tokens have been signed. These operations are not fresh sign-ins. Failures are
-emitted at the handler's final result boundary with a fixed OAuth reason, or `not_form`.
-Only an authenticated client is recorded; issuance success uses the already-verified local
-user name and subject.
+and `oauth.refresh` succeed only after all requested tokens have been signed. The request's
+failure record gives the reason, including `code_reused`, `refresh_reused` or `client_mismatch`.
+These reasons identify what the server detected even if deletion fails. Only an authenticated
+client is recorded. Issuance success includes the user name and subject.
 
-`oauth.replay` and `oauth.client_binding` describe detection before attempted deletion, not
-proof that deletion succeeded. `oauth.revocation_request` with `outcome=success` and
+When a sign-in no longer holds, `standing::check` also logs a warning with the reason, the user and
+the client.
+
+`oauth.revocation_request` with `outcome=success` and
 `reason=accepted` means the request was accepted, including RFC 7009's invalid-token no-op.
 Storage and signing diagnostics retain their module targets and fixed categorical reasons,
 and include full error details. Audit records omit tokens, codes, credentials, groups and raw

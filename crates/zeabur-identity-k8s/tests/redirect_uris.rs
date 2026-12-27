@@ -91,6 +91,7 @@ mod tests {
             let mut requested = Url::parse(&uri).unwrap();
             requested.set_port(Some(port)).unwrap();
             let client = Client {
+                uid: "uid-client".into(),
                 grant_types: GrantType::DEFAULT.to_vec(),
                 id: "native".into(),
                 display_name: None,

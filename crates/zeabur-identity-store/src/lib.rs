@@ -19,6 +19,8 @@ pub use zeabur_identity_core::store::{StoreError, WRITE_ATTEMPTS, retry_on_confl
 /// A registered client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Client {
+    /// UID of the `OAuthClient`.
+    pub uid: String,
     /// `client_id` (the `OAuthClient` object name).
     pub id: String,
     /// Shown on the login page.
@@ -41,6 +43,12 @@ pub struct Client {
 }
 
 impl Client {
+    /// Whether the name and UID identify this registration.
+    #[must_use]
+    pub fn matches(&self, name: &str, uid: Option<&str>) -> bool {
+        self.id == name && uid == Some(self.uid.as_str())
+    }
+
     /// The name people see: the display name, or the `client_id` without one.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -167,6 +175,12 @@ pub struct NewGrant {
     pub user: String,
     /// `client_id`.
     pub client: String,
+    /// UID of the client at sign-in.
+    pub client_uid: Option<String>,
+    /// The grant type that opened this session.
+    pub grant_type: Option<GrantType>,
+    /// Hash of the session secret.
+    pub session_hash: String,
     /// Access-token audience.
     pub audience: String,
     /// Granted scopes.
@@ -183,7 +197,7 @@ pub struct NewGrant {
     pub subject: Option<String>,
     /// `Credential` object name the user signed in with.
     pub credential: Option<String>,
-    /// [`StoredCredential::version`] of that credential at sign-in.
+    /// Version of the credential at sign-in.
     pub credential_version: Option<String>,
     /// Whether the authenticator verified the user (WebAuthn UV) at sign-in.
     pub user_verified: bool,
@@ -199,23 +213,14 @@ pub struct Verification {
     pub at: UnixTime,
     /// `Credential` object name used.
     pub credential: Option<String>,
-    /// [`StoredCredential::version`] of that credential when it was used.
+    /// Version of the credential when it was used.
     pub credential_version: Option<String>,
     /// Whether the authenticator verified the user.
     pub user_verified: bool,
 }
 
-/// What a grant's last proof is compared with: a credential as it is stored now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoredCredential {
-    /// `<uid>/<generation>`: another one after the credential changed, and after it was removed
-    /// and made again under the same name.
-    pub version: String,
-    /// How often it changed, counted from 1.
-    pub generation: i64,
-    /// When it was made.
-    pub created_at: Option<UnixTime>,
-}
+/// `client` of account sessions. Not a valid object name, so no `OAuthClient` has it.
+pub const ACCOUNT_CLIENT: &str = "zeabur_identity";
 
 /// A stored refresh-token family.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,13 +231,6 @@ pub struct Grant {
     pub rotation: u64,
     /// Hash of the valid refresh token.
     pub current_hash: String,
-    /// Hash of the previous token, kept so that its reuse is recognised as a replay rather than
-    /// as an unknown token. Deleting old tokens instead makes a replay indistinguishable from an
-    /// unknown token, as in Pinniped and Rauthy ([Pinniped], [Rauthy]).
-    ///
-    /// [Pinniped]: https://github.com/vmware/pinniped/tree/e635a39cf793b5b915220a846de91e089ab431c9
-    /// [Rauthy]: https://github.com/sebadob/rauthy/tree/abd24b6d189b473178c7797787d6cbddd65df3d3
-    pub previous_hash: Option<String>,
     /// Idle expiry: a family unused this long dies. Enforced when the family is read
     /// ([`classify`]); deleting it is only reclaiming space.
     pub idle_expires_at: UnixTime,
@@ -253,34 +251,18 @@ impl Grant {
     }
 
     /// Whether the grant's last proof still holds: the credential of [`Grant::verification`]
-    /// exists, unchanged. `credential` is that credential as it is stored now, `created_at` is
-    /// when the grant was stored. Shared by every backend, as [`classify`] is.
+    /// exists, unchanged. `version` is that credential's version as it is stored now. Shared by
+    /// every backend, as [`classify`] is.
     ///
-    /// A grant without the name of a credential does not say what proved the user, so it is not
-    /// valid. Every sign-in of every release records the name.
-    ///
-    /// Releases before v0.4 recorded no version. Such a grant holds while the credential never
-    /// changed and is not newer than the proof. Times are in whole seconds: a credential removed
-    /// and made again within the second of the proof counts as the same one.
+    /// A grant that lacks what a sign-in records, stored by an earlier release, is not valid.
     #[must_use]
-    pub fn proof_holds(
-        &self,
-        created_at: Option<UnixTime>,
-        credential: Option<&StoredCredential>,
-    ) -> bool {
-        let proof = self.verification();
-        let (Some(_), Some(credential)) = (proof.credential, credential) else {
-            return false;
-        };
-        if let Some(version) = proof.credential_version {
-            return version == credential.version;
-        }
-        let proved_at = self.reauth.as_ref().map(|r| r.at).or(created_at);
-        credential.generation == 1
-            && credential
-                .created_at
-                .zip(proved_at)
-                .is_some_and(|(made, proved)| made <= proved)
+    pub fn proof_holds(&self, version: Option<&str>) -> bool {
+        let app = self.spec.client != ACCOUNT_CLIENT;
+        self.spec.client_uid.is_some() == app
+            && self.spec.grant_type.is_some() == app
+            && !self.spec.session_hash.is_empty()
+            && version.is_some()
+            && self.verification().credential_version.as_deref() == version
     }
 
     /// Whether the grant belongs to `user`: the same object name and the same UID. A grant
@@ -307,11 +289,9 @@ pub enum CreateGrant {
 pub enum Rotation {
     /// The presented token was current; it is now replaced.
     Rotated(Box<Grant>),
-    /// The presented token was the previous one: someone used a rotated token. The caller must
-    /// revoke the family (RFC 9700 §4.14.2).
+    /// The token was used. The caller revokes the session (RFC 9700 §4.14.2).
     Replay,
-    /// The token does not belong to this family. The caller must not revoke: a guess at a
-    /// known grant name would otherwise end someone else's session.
+    /// The session secret does not match.
     Invalid,
     /// The family expired.
     Expired,
@@ -341,11 +321,12 @@ pub trait GrantStore: Send + Sync + 'static {
     /// Replaces the current token hash with `next_hash` if `presented_hash` is current, as one
     /// compare-and-swap. A concurrent rotation that wins first turns this call into
     /// [`Rotation::Replay`]: an adapter whose swap loses re-reads the family and classifies the
-    /// presented hash again, and it is now the previous one.
+    /// presented hash again.
     fn rotate(
         &self,
         name: &str,
         presented_hash: &str,
+        session_hash: &str,
         next_hash: &str,
         now: UnixTime,
         idle_expires_at: UnixTime,
@@ -395,17 +376,22 @@ pub trait GrantStore: Send + Sync + 'static {
 /// Classifies a presented hash against a stored family. Shared by every backend so the security
 /// outcome is identical. Hashes are compared in constant time.
 #[must_use]
-pub fn classify(grant: &Grant, presented_hash: &str, now: UnixTime) -> Classification {
-    if now >= grant.spec.expires_at || now >= grant.idle_expires_at {
-        Classification::Expired
-    } else if ct_eq(presented_hash.as_bytes(), grant.current_hash.as_bytes()) {
-        Classification::Current
-    } else if grant
-        .previous_hash
-        .as_ref()
-        .is_some_and(|previous| ct_eq(presented_hash.as_bytes(), previous.as_bytes()))
-    {
-        Classification::Previous
+pub fn classify(
+    grant: &Grant,
+    presented_hash: &str,
+    session_hash: &str,
+    now: UnixTime,
+) -> Classification {
+    let current = ct_eq(presented_hash.as_bytes(), grant.current_hash.as_bytes());
+    let known = ct_eq(session_hash.as_bytes(), grant.spec.session_hash.as_bytes());
+    if current {
+        if now >= grant.spec.expires_at || now >= grant.idle_expires_at {
+            Classification::Expired
+        } else {
+            Classification::Current
+        }
+    } else if known {
+        Classification::Used
     } else {
         Classification::Unknown
     }
@@ -418,8 +404,8 @@ pub enum Classification {
     Expired,
     /// The presented token is the valid one.
     Current,
-    /// The presented token was valid before the last rotation.
-    Previous,
+    /// The token belongs to the session and has already rotated.
+    Used,
     /// The presented token is not from this family.
     Unknown,
 }
@@ -430,7 +416,6 @@ pub fn rotated(grant: &Grant, next_hash: &str, idle_expires_at: UnixTime) -> Gra
     Grant {
         spec: grant.spec.clone(),
         rotation: grant.rotation + 1,
-        previous_hash: Some(grant.current_hash.clone()),
         current_hash: next_hash.to_owned(),
         idle_expires_at,
         reauth: grant.reauth.clone(),
@@ -515,8 +500,7 @@ impl Directory for MemoryDirectory {
     }
 }
 
-/// In-memory grant store, for tests. It knows no creation times, so a grant without a
-/// credential version is not valid here.
+/// In-memory grant store for tests.
 #[derive(Debug)]
 pub struct MemoryGrantStore {
     grants: Mutex<HashMap<String, Grant>>,
@@ -549,8 +533,8 @@ impl MemoryGrantStore {
 
     fn holds(&self, grant: &Grant) -> bool {
         let proof = grant.verification().credential;
-        let credential = proof.and_then(|name| self.credentials.stored(&name));
-        grant.proof_holds(None, credential.as_ref())
+        let credential = proof.and_then(|name| self.credentials.credential_version(&name));
+        grant.proof_holds(credential.as_deref())
     }
 
     fn create_now(&self, grant: &NewGrant, idle_expires_at: UnixTime) -> CreateGrant {
@@ -558,7 +542,6 @@ impl MemoryGrantStore {
             spec: grant.clone(),
             rotation: 0,
             current_hash: grant.initial_hash.clone(),
-            previous_hash: None,
             idle_expires_at,
             reauth: None,
         };
@@ -579,6 +562,7 @@ impl MemoryGrantStore {
         &self,
         name: &str,
         presented_hash: &str,
+        session_hash: &str,
         next_hash: &str,
         now: UnixTime,
         idle_expires_at: UnixTime,
@@ -587,11 +571,11 @@ impl MemoryGrantStore {
         let outcome = match grants
             .get(name)
             .filter(|g| self.holds(g))
-            .map(|g| (classify(g, presented_hash, now), g.clone()))
+            .map(|g| (classify(g, presented_hash, session_hash, now), g.clone()))
         {
             None => Rotation::NotFound,
             Some((Classification::Expired, _)) => Rotation::Expired,
-            Some((Classification::Previous, _)) => Rotation::Replay,
+            Some((Classification::Used, _)) => Rotation::Replay,
             Some((Classification::Unknown, _)) => Rotation::Invalid,
             Some((Classification::Current, grant)) => {
                 let next = rotated(&grant, next_hash, idle_expires_at);
@@ -622,6 +606,7 @@ impl GrantStore for MemoryGrantStore {
         &self,
         name: &str,
         presented_hash: &str,
+        session_hash: &str,
         next_hash: &str,
         now: UnixTime,
         idle_expires_at: UnixTime,
@@ -629,6 +614,7 @@ impl GrantStore for MemoryGrantStore {
         future::ready(Ok(self.rotate_now(
             name,
             presented_hash,
+            session_hash,
             next_hash,
             now,
             idle_expires_at,
@@ -840,7 +826,7 @@ impl NewExternal {
 /// The user an upstream account is linked to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedAccount {
-    /// Its [`StoredCredential::version`].
+    /// Its credential version.
     pub version: String,
     /// `User` object name.
     pub user: String,
@@ -894,7 +880,7 @@ pub fn external_credential_name(id: &ExternalId) -> String {
 /// A stored passkey.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredPasskey {
-    /// Its [`StoredCredential::version`].
+    /// Its credential version.
     pub version: String,
     /// `User` object name.
     pub user: String,
@@ -930,7 +916,7 @@ pub struct StoredPassword {
     /// The stored version that [`CredentialStore::save_state`] and
     /// [`CredentialStore::set_password`] compare against.
     pub version: String,
-    /// Its [`StoredCredential::version`], which stays the same when only `state` changes.
+    /// Its credential version, which stays the same when only `state` changes.
     pub credential_version: String,
 }
 
@@ -984,7 +970,7 @@ pub enum Saved {
 /// Outcome of [`CredentialStore::set_password`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SetPassword {
-    /// Written. The password's new [`StoredCredential::version`].
+    /// Written. The password's new credential version.
     Saved(String),
     /// The stored password is not what the caller may write over; nothing was written.
     Conflict,
@@ -1207,7 +1193,7 @@ impl MemoryCredentialStore {
 
     /// The credential `name` as it is now.
     #[must_use]
-    pub fn stored(&self, name: &str) -> Option<StoredCredential> {
+    pub fn credential_version(&self, name: &str) -> Option<String> {
         let passkey = || {
             let passkeys = self.passkeys.lock().unwrap_or_else(PoisonError::into_inner);
             passkeys.get(name).map(|stored| stored.version.clone())
@@ -1224,12 +1210,7 @@ impl MemoryCredentialStore {
             let passwords = passwords.lock().unwrap_or_else(PoisonError::into_inner);
             passwords.get(name).map(|p| p.credential_version.clone())
         };
-        let version = passkey().or_else(external).or_else(password)?;
-        Some(StoredCredential {
-            version,
-            generation: 1,
-            created_at: None,
-        })
+        passkey().or_else(external).or_else(password)
     }
 
     /// Deletes a passkey as an administrator would, without the last-passkey check.
@@ -1711,6 +1692,7 @@ mod tests {
 
     fn client(id: &str, display_name: Option<&str>, home_url: Option<&str>) -> Client {
         Client {
+            uid: format!("uid-{id}"),
             id: id.into(),
             display_name: display_name.map(Into::into),
             kind: ClientType::Public,

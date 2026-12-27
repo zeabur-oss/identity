@@ -283,6 +283,9 @@ mod tests {
             GrantSpec {
                 user: "alice".into(),
                 client: "kubectl".into(),
+                client_uid: None,
+                grant_type: None,
+                session_hash: None,
                 audience: "kubernetes".into(),
                 auth_time: 1_700_000_000,
                 amr: vec!["hwk".into()],
@@ -894,7 +897,6 @@ mod tests {
                     object.status = Some(GrantStatus {
                         rotation: 1,
                         current_hash: format!("sha256:{i:064x}"),
-                        previous_hash: None,
                         idle_expires_at: 0,
                         reauth: None,
                     });
@@ -1086,6 +1088,9 @@ mod tests {
             name: name.to_owned(),
             user: "alice".into(),
             client: "kubectl".into(),
+            client_uid: Some("uid-client".into()),
+            grant_type: Some(zeabur_identity_api::client::GrantType::AuthorizationCode),
+            session_hash: zeabur_identity_api::token_hash(b"session"),
             audience: "kubernetes".into(),
             scopes: vec!["openid".into()],
             auth_time: zeabur_identity_core::clock::UnixTime::from_secs(now),
@@ -1145,6 +1150,7 @@ mod tests {
                         .rotate(
                             &name,
                             &token_hash(b"token-0"),
+                            &token_hash(b"session"),
                             &next,
                             UnixTime::from_secs(t0),
                             idle,
@@ -1169,15 +1175,13 @@ mod tests {
 
         let grant = store.get(&name).await.unwrap().unwrap();
         assert_eq!(grant.rotation, 1);
-        assert_eq!(
-            grant.previous_hash.as_deref(),
-            Some(token_hash(b"token-0").as_str())
-        );
+        assert_eq!(grant.spec.session_hash, token_hash(b"session"));
         let presented = grant.current_hash.clone();
         assert!(matches!(
             store
                 .rotate(
                     &name,
+                    "sha256:unknown",
                     "sha256:unknown",
                     &presented,
                     UnixTime::from_secs(t0),
@@ -1192,6 +1196,7 @@ mod tests {
                 .rotate(
                     &name,
                     &grant.current_hash,
+                    &token_hash(b"session"),
                     &token_hash(b"late"),
                     UnixTime::from_secs(t0 + 7200),
                     idle
@@ -1358,7 +1363,7 @@ mod tests {
                 user_verified: false,
                 device_bound: false,
             };
-            let location = complete_authorization(&server, flow, auth).unwrap();
+            let location = complete_authorization(&server, flow, auth).await.unwrap();
             let code = form_urlencoded::parse(location.split_once('?').unwrap().1.as_bytes())
                 .find(|(k, _)| k == "code")
                 .unwrap()
@@ -1382,47 +1387,37 @@ mod tests {
             stored.status.is_none(),
             "creating a family is a single write"
         );
-        assert!(
-            !serde_json::to_string(&stored)
-                .unwrap()
-                .contains(first.split('.').nth(1).unwrap()),
-            "only hashes are stored"
+        let json = serde_json::to_string(&stored).unwrap();
+        for secret in first.split('.').skip(1) {
+            assert!(!json.contains(secret), "only hashes are stored");
+        }
+        let refresh = async |token: &str| {
+            let (_, _, body) = call(form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", token),
+                ("client_id", "kubectl"),
+            ]))
+            .await;
+            serde_json::from_slice::<TokenReply>(&body).unwrap()
+        };
+        let ends_session = async |token: &str| {
+            assert_eq!(refresh(token).await.error.as_deref(), Some("invalid_grant"));
+            let name = token.split_once('.').unwrap().0;
+            assert!(
+                env.admin_api::<Grant>()
+                    .get_opt(name)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        };
+        let second = refresh(&first).await.refresh_token.unwrap();
+        let third = refresh(&second).await.refresh_token.unwrap();
+        ends_session(&first).await;
+        assert_eq!(
+            refresh(&third).await.error.as_deref(),
+            Some("invalid_grant")
         );
-
-        let (status, _, body) = call(form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &first),
-            ("client_id", "kubectl"),
-        ]))
-        .await;
-        assert_eq!(status, 200);
-        let second = serde_json::from_slice::<TokenReply>(&body)
-            .unwrap()
-            .refresh_token
-            .unwrap();
-
-        // Replay of the first token deletes the Grant object.
-        let (status, ..) = call(form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &first),
-            ("client_id", "kubectl"),
-        ]))
-        .await;
-        assert_eq!(status, 400);
-        assert!(
-            env.admin_api::<Grant>()
-                .get_opt(&grant_name)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let (status, ..) = call(form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &second),
-            ("client_id", "kubectl"),
-        ]))
-        .await;
-        assert_eq!(status, 400);
 
         // A session ends at the next refresh once the client no longer has its audience, whether
         // `zeabur-identityctl client create` replaced the client or a patch changed the object.
@@ -1461,24 +1456,41 @@ mod tests {
                     .await
                     .unwrap();
             }
-            let (status, _, body) = call(form(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", &token),
-                ("client_id", "kubectl"),
-            ]))
-            .await;
-            assert_eq!(status, 400, "replaced: {replaced}");
-            let refused: TokenReply = serde_json::from_slice(&body).unwrap();
-            assert_eq!(refused.error.as_deref(), Some("invalid_grant"));
-            let (name, _) = token.split_once('.').unwrap();
-            assert!(
-                env.admin_api::<Grant>()
-                    .get_opt(name)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
+            ends_session(&token).await;
         }
+
+        apply_kubectl_client(vec!["kubernetes".into()]);
+        let token = sign_in().await;
+        let original = clients.get("kubectl").await.unwrap();
+        clients
+            .delete("kubectl", &DeleteParams::default())
+            .await
+            .unwrap();
+        let replacement = clients
+            .create(&pp, &OAuthClient::new("kubectl", original.spec.clone()))
+            .await
+            .unwrap();
+        assert_ne!(original.uid(), replacement.uid());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            use zeabur_identity_store::Directory as _;
+            while server.directory.client("kubectl").await.unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        ends_session(&token).await;
+
+        let token = sign_in().await;
+        clients
+            .patch(
+                "kubectl",
+                &PatchParams::default(),
+                &Patch::Merge(json!({"spec":{"grantTypes":["DeviceCode"],"redirectUris":null}})),
+            )
+            .await
+            .unwrap();
+        ends_session(&token).await;
 
         // It authenticates with the printed secret; a wrong secret is `invalid_client`.
         let secret = registration.secret.unwrap();
@@ -2829,7 +2841,7 @@ mod tests {
             .touch(&passkey, UnixTime::from_secs(t0))
             .await
             .unwrap();
-        assert_eq!(valid().await, [true, true, true]);
+        assert_eq!(valid().await, [true, true, false]);
 
         let proof = store
             .get(by_password)
@@ -2846,14 +2858,8 @@ mod tests {
         assert!(renewed.unwrap());
         assert_eq!(valid().await, [true, true, false]);
 
-        // Creation times are in seconds, so the password is made again in a later one.
         let second = credentials.password(&alice).await.unwrap().unwrap();
         credentials.remove_password(&alice, &second).await.unwrap();
-        let created = grants.get(unversioned).await.unwrap().creation_timestamp();
-        let created = u64::try_from(created.unwrap().0.as_second()).unwrap();
-        while now() <= created + 1 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
         set("third", PasswordWrite::Add).await;
         assert_eq!(valid().await, [true, false, false]);
 

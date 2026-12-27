@@ -51,7 +51,7 @@ kubectl -n zeabur-identity patch zbuser alice --type merge -p '{"spec":{"account
 kubectl -n zeabur-identity get zbuser            # the Type column shows the account type
 ```
 
-更改会在用户下次登录或刷新令牌时生效。已签发的访问令牌在到期前仍然有效，默认有效期取决于签发时的账号类型。管理员为 5 分钟，普通账号为 10 分钟，两者最长都可设为 1 小时。账号升级为管理员后，如果会话记录的登录方式不符合管理员登录策略，该会话会在下次刷新令牌时结束。按照默认策略，这包括没有多因素验证记录的外部账号登录。
+更改会在下次登录、刷新令牌或向账号页发出请求时生效。已签发的访问令牌在到期前仍然有效，默认有效期取决于签发时的账号类型。管理员为 5 分钟，普通账号为 10 分钟，两者最长都可设为 1 小时。账号升级为管理员后，如果会话记录的登录方式不符合管理员登录策略，该会话会在下次刷新令牌时结束。按照默认策略，这包括没有多因素验证记录的外部账号登录。
 
 目录同步不会更改账号的管理员身份，详见[从目录同步用户](./provisioning.mdx)。
 
@@ -123,7 +123,7 @@ kubectl -n zeabur-identity create configmap zeabur-identity-settings --from-lite
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"teams":"single"}}'
 ```
 
-Zeabur 开源版的 **Settings** 页面也会写入同一个 ConfigMap。Zeabur Identity 在每次登录和刷新令牌时读取配置，无需重启。
+Zeabur 开源版的 **Settings** 页面也会写入同一个 ConfigMap。Zeabur Identity 每次登录、刷新令牌或收到账号页的请求时都会读取配置，无需重启。
 
 ConfigMap 或配置键不存在时，Zeabur Identity 会使用默认值。值不在可用值之内时，Zeabur Identity 会采用更严格的配置：`teams` 用 `multiple`，`admin-sign-in` 用 `device-bound-passkey`。
 
@@ -144,7 +144,7 @@ ConfigMap 或配置键不存在时，Zeabur Identity 会使用默认值。值不
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"admin-sign-in":"passkey"}}'
 ```
 
-Zeabur Identity 会在下次登录或刷新令牌时应用配置，无需重启。新配置不允许的会话，会在下次刷新令牌时结束。
+如果新规则不再允许管理员当初使用的登录方式，应用的会话会在下次刷新令牌时结束。已打开的账号页会在下次发出请求时要求管理员重新登录，保存更改时也一样。
 
 ### 用密码加身份验证器应用登录
 
@@ -200,7 +200,7 @@ zeabur-identityctl setup-link --username "${ADMIN_USER:?}" --reset
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"admin-sign-in":"device-bound-passkey"}}'
 ```
 
-Zeabur Identity 会在下次登录或刷新令牌时应用限制，无需重启。
+Zeabur Identity 在登录、刷新令牌及每次收到账号页的请求时都会检查这项限制，无需重启。
 
 </Step>
 

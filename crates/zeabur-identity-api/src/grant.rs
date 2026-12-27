@@ -47,6 +47,18 @@ pub struct GrantSpec {
     /// Name of the `OAuthClient` object (the `client_id`).
     #[schemars(length(min = 1, max = 253))]
     pub client: String,
+    // Optional fields let the API list stored grants that lack these values.
+    /// UID of the `OAuthClient`. Account sessions have no client UID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    pub client_uid: Option<String>,
+    /// Grant type that opened the session. Account sessions have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_type: Option<crate::client::GrantType>,
+    /// Hash of the session secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^sha256:[0-9a-f]{64}$"))]
+    pub session_hash: Option<String>,
     /// Audience of the tokens issued from this grant.
     #[schemars(length(min = 1, max = 256))]
     pub audience: String,
@@ -80,8 +92,7 @@ pub struct GrantSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 253))]
     pub credential: Option<String>,
-    /// `<uid>/<generation>` of that `Credential` at sign-in. Without it, the credential must be
-    /// of generation 1 and not newer than the grant.
+    /// `<uid>/<generation>` of the credential at sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 256))]
     pub credential_version: Option<String>,
@@ -104,10 +115,6 @@ pub struct GrantStatus {
     /// `sha256:<hex>` of the refresh token that is currently valid.
     #[schemars(regex(pattern = r"^sha256:[0-9a-f]{64}$"))]
     pub current_hash: String,
-    /// `sha256:<hex>` of the previous token, kept to tell a replay from a forgery.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(regex(pattern = r"^sha256:[0-9a-f]{64}$"))]
-    pub previous_hash: Option<String>,
     /// Idle expiry, in Unix seconds; pushed forward by each rotation.
     #[serde(default)]
     #[schemars(range(min = 0))]

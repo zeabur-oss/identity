@@ -127,6 +127,7 @@ mod tests {
         manager.reconcile().await.unwrap();
         let directory = MemoryDirectory::default();
         directory.put_client(Client {
+            uid: "uid-client".into(),
             grant_types: [
                 zeabur_identity_api::client::GrantType::DEFAULT.as_slice(),
                 &[zeabur_identity_api::client::GrantType::DeviceCode],
@@ -1607,7 +1608,7 @@ mod tests {
 
     #[tokio::test]
     async fn verified_passkey_does_not_succeed_with_invalid_or_expired_authorization() {
-        for expired in [false, true] {
+        for case in ["invalid", "expired", "removed"] {
             let h = harness().await;
             let mut device = device();
             enrol(&h, &mut device).await;
@@ -1618,7 +1619,13 @@ mod tests {
                 .await
                 .cookie(FLOW_COOKIE)
                 .unwrap();
-            let rejected_flow = if expired {
+            let rejected_flow = if case == "removed" {
+                let directory = &h.service.oauth.directory;
+                let mut client = directory.client("kubectl").await.unwrap().unwrap();
+                client.redirect_uris.clear();
+                directory.put_client(client);
+                flow
+            } else if case == "expired" {
                 h.clock
                     .0
                     .fetch_add(h.service.oauth.lifetimes.flow.as_secs(), Ordering::SeqCst);
@@ -2486,6 +2493,34 @@ mod tests {
             assert_eq!(reply.status, StatusCode::OK);
             let left = h.service.oauth.grants.list(&admin).await.unwrap();
             assert_eq!(left.len(), 0);
+        }
+
+        #[tokio::test]
+        async fn a_stricter_admin_rule_ends_an_open_account_session() {
+            let (h, mut device, session) = signed_in().await;
+            let other = sign_in_to_account(&h, &mut device).await;
+            let third = sign_in_to_account(&h, &mut device).await;
+            assert!(
+                !page(&h, Some(&session.cookie))
+                    .await
+                    .contains(SIGNED_OUT_MARK)
+            );
+            require_device_bound_passkeys(&h);
+            let signed_out = page(&h, Some(&session.cookie))
+                .await
+                .contains(SIGNED_OUT_MARK);
+            let remove = delete(&h.app, "/account/sessions", &other.cookies()).await;
+            let confirm = post(
+                &h.app,
+                "/account/reauth/options",
+                &Empty {},
+                &third.cookies(),
+            )
+            .await;
+            assert_eq!(
+                (signed_out, remove.status, confirm.status),
+                (true, StatusCode::UNAUTHORIZED, StatusCode::UNAUTHORIZED)
+            );
         }
 
         #[tokio::test]

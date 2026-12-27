@@ -165,6 +165,7 @@ pub(crate) async fn decide<B: Backend>(
 ) -> Result<Response, Problem> {
     let Body(SameOrigin, request) = request?;
     let approval = device_flow::decide(&service.oauth, &request.approval, request.approve)
+        .await
         .map_err(|_ended| REQUEST_ENDED)?;
     tracing::info!(
         target: "zeabur_identity::audit",

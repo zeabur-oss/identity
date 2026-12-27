@@ -488,6 +488,9 @@ mod tests {
             GrantSpec {
                 user: "alice".into(),
                 client: "zeabur_identity".into(),
+                client_uid: None,
+                grant_type: None,
+                session_hash: Some("hash-1".into()),
                 audience: "https://login.example.com".into(),
                 auth_time: 1_800_000_000,
                 scopes: Vec::new(),
@@ -1071,7 +1074,7 @@ mod tests {
 
     async fn rotate(store: &KubeGrantStore, presented: &str) -> Rotation {
         store
-            .rotate("s-1", presented, "hash-2", NOW, NOW)
+            .rotate("s-1", presented, presented, "hash-2", NOW, NOW)
             .await
             .unwrap()
     }
@@ -1156,34 +1159,36 @@ mod tests {
         assert!(!mock.state.lock().await.grants.contains_key("s-3"));
     }
 
-    /// Sessions of releases that recorded no version, and one without a credential.
     #[tokio::test]
-    async fn a_session_without_a_version_needs_a_credential_that_is_not_newer() {
-        let cases = [
-            ("older", "2026-10-01T00:00:00Z", 1, true),
-            ("the same second", "2026-10-02T00:00:00Z", 1, true),
-            ("made again", "2026-10-02T00:00:01Z", 1, false),
-            ("changed", "2026-10-01T00:00:00Z", 2, false),
-        ];
-        for (name, created, generation, valid) in cases {
+    async fn a_session_needs_a_credential_and_its_version() {
+        for missing in [
+            "version",
+            "credential",
+            "session hash",
+            "client UID",
+            "grant type",
+        ] {
             let mut backend = two_passkeys();
-            let a = backend.credentials.get_mut("a").unwrap();
-            a.metadata.creation_timestamp = Some(at(created));
-            a.metadata.generation = Some(generation);
             let mut session = grant("s-1", Some(ALICE_UID));
-            session.spec.credential_version = None;
+            match missing {
+                "version" => session.spec.credential_version = None,
+                "credential" => session.spec.credential = None,
+                "session hash" => session.spec.session_hash = None,
+                "client UID" => {
+                    session.spec.client = "kubectl".into();
+                    session.spec.grant_type =
+                        Some(zeabur_identity_api::client::GrantType::AuthorizationCode);
+                }
+                "grant type" => {
+                    session.spec.client = "kubectl".into();
+                    session.spec.client_uid = Some("uid-kubectl".into());
+                }
+                _ => unreachable!(),
+            }
             backend.insert(session);
             let mock = mock(backend).await;
-            assert_eq!(known(&grants(&mock)).await, [valid; 5], "{name}");
+            assert_eq!(known(&grants(&mock)).await, [false; 5], "{missing}");
         }
-
-        let mut backend = two_passkeys();
-        let mut session = grant("s-1", Some(ALICE_UID));
-        session.spec.credential = None;
-        session.spec.credential_version = None;
-        backend.insert(session);
-        let mock = mock(backend).await;
-        assert_eq!(known(&grants(&mock)).await, [false; 5]);
     }
 
     #[tokio::test]
@@ -1197,17 +1202,17 @@ mod tests {
         mock.state.lock().await.credentials.remove("a");
         assert!(store.get("s-1").await.unwrap().is_some());
 
-        // Without a version, `b` is compared with the time of the confirmation.
-        let confirmed = |backend: &mut Backend, time: i64| {
-            let session = backend.grants.get_mut("s-1").unwrap();
-            let reauth = session.status.as_mut().unwrap().reauth.as_mut().unwrap();
-            reauth.credential_version = None;
-            reauth.auth_time = time;
-        };
-        let made = at("2026-10-01T00:00:00Z").0.as_second();
-        confirmed(&mut *mock.state.lock().await, made);
-        assert!(store.get("s-1").await.unwrap().is_some());
-        confirmed(&mut *mock.state.lock().await, made - 1);
+        let mut state = mock.state.lock().await;
+        let session = state.grants.get_mut("s-1").unwrap();
+        session
+            .status
+            .as_mut()
+            .unwrap()
+            .reauth
+            .as_mut()
+            .unwrap()
+            .credential_version = None;
+        drop(state);
         assert!(store.get("s-1").await.unwrap().is_none());
     }
 

@@ -38,27 +38,8 @@ pub struct CodeClaims {
     pub id: String,
     /// The request the user approved.
     pub request: AuthorizationRequest,
-    /// `User` object name.
-    pub user: String,
-    /// UID of that `User` at sign-in. A new `User` with the same name has a new UID and does not
-    /// get the code.
-    pub subject: String,
-    /// When the user authenticated.
-    pub auth_time: UnixTime,
-    /// Authentication methods.
-    pub amr: Vec<String>,
-    /// `Credential` object name used.
-    #[serde(default)]
-    pub credential: Option<String>,
-    /// That credential's version (see [`Authentication::credential_version`]).
-    #[serde(default)]
-    pub credential_version: Option<String>,
-    /// Whether the authenticator verified the user.
-    #[serde(default)]
-    pub user_verified: bool,
-    /// Whether the passkey used is device-bound (BE unset).
-    #[serde(default)]
-    pub device_bound: bool,
+    /// The sign-in that approved this request.
+    pub authentication: Authentication,
     /// Expiry.
     pub expires_at: UnixTime,
 }
@@ -77,14 +58,7 @@ pub fn issue(
     let claims = CodeClaims {
         id: hex(&random::<16>()?),
         request,
-        user: authentication.user,
-        subject: authentication.subject,
-        auth_time: authentication.auth_time,
-        amr: authentication.amr,
-        credential: authentication.credential,
-        credential_version: authentication.credential_version,
-        user_verified: authentication.user_verified,
-        device_bound: authentication.device_bound,
+        authentication,
         expires_at,
     };
     let json = serde_json::to_vec(&claims).map_err(|_serialize| CryptoError)?;
@@ -115,6 +89,7 @@ mod tests {
 
     fn request() -> AuthorizationRequest {
         AuthorizationRequest {
+            client_uid: "uid-client".into(),
             client_id: "kubectl".into(),
             redirect_uri: "http://127.0.0.1:8000/".into(),
             scopes: vec!["openid".into()],

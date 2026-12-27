@@ -51,7 +51,7 @@ kubectl -n zeabur-identity patch zbuser alice --type merge -p '{"spec":{"account
 kubectl -n zeabur-identity get zbuser            # the Type column shows the account type
 ```
 
-Changes take effect the next time the user signs in or refreshes their token. Previously issued access tokens remain valid until they expire, for up to 5 minutes for admins or 10 minutes for regular accounts by default. Either lifetime can be set to 1 hour. After promotion, the next refresh ends sessions whose recorded sign-in method fails the admin policy. By default, this includes upstream sign-ins without recorded MFA.
+Changes take effect at the next sign-in, token refresh or account page request. Previously issued access tokens remain valid until they expire, for up to 5 minutes for admins or 10 minutes for regular accounts by default. Either lifetime can be set to 1 hour. After promotion, the next refresh ends sessions whose recorded sign-in method fails the admin policy. By default, this includes upstream sign-ins without recorded MFA.
 
 Directory sync doesn't change an account's admin status. See [Sync users from a directory](./provisioning.mdx).
 
@@ -123,7 +123,7 @@ To switch back to a single team later, update the configuration:
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"teams":"single"}}'
 ```
 
-The **Settings** page in Zeabur OSS also writes to this ConfigMap. Zeabur Identity reads the settings at each sign-in and token refresh. No restart is required.
+The **Settings** page in Zeabur OSS also writes to this ConfigMap. Zeabur Identity reads the settings at each sign-in, token refresh and account page request. No restart is required.
 
 If the ConfigMap or a setting key doesn't exist, Zeabur Identity uses the default value. If a value isn't one of the accepted values, Zeabur Identity uses the stricter choice: `multiple` for `teams` and `device-bound-passkey` for `admin-sign-in`.
 
@@ -144,7 +144,7 @@ Before running either `admin-sign-in` patch below, create the ConfigMap if it do
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"admin-sign-in":"passkey"}}'
 ```
 
-Zeabur Identity applies the setting at the next sign-in or token refresh. No restart is required. Sessions that the new setting doesn't allow end at their next token refresh.
+If the new rule excludes the method an admin used, their app session ends at the next token refresh. An open account page asks the admin to sign in again on the next request, including when they try to save a change.
 
 ### Passwords with an authenticator app
 
@@ -200,7 +200,7 @@ Update the site-wide settings:
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"admin-sign-in":"device-bound-passkey"}}'
 ```
 
-Zeabur Identity applies the restriction at the next sign-in or token refresh. No restart is required.
+Zeabur Identity checks this rule at sign-in, at token refresh and on every account page request. No restart is required.
 
 </Step>
 
