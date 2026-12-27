@@ -28,7 +28,7 @@ Browsers use the authorization code flow, with several extra restrictions. A cli
 - PKCE is required, and only S256 is accepted[^pkce].
 - A redirect URI must match exactly. Only `http://127.0.0.1` and `http://[::1]` may use a different port. The host, path and query must still match. If the client or redirect URI cannot be trusted, the server shows an error page without redirecting. Other authorization errors can redirect to the validated URI[^redirect].
 - An authorization code works once. When the server detects code reuse, it revokes the associated refresh grant. Previously issued access and ID tokens remain valid until they expire[^code].
-- Each refresh replaces the refresh token. Reusing any refresh token from the session ends that session. This also happens when two requests use the same token at once[^refresh].
+- Each refresh replaces the refresh token. If a refresh token that was already used is sent again, its session ends, however long ago it was used. This also happens when two requests use the same token at once[^refresh].
 - Authorization responses carry `iss`, which stops mix-up attacks[^iss].
 - Pushed authorization requests and token revocation are supported[^par].
 - Every authorization request asks for a new sign-in, because there is no SSO session. `max_age` and `prompt=login` are therefore always met[^core].

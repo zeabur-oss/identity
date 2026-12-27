@@ -144,7 +144,7 @@ Before running either `admin-sign-in` patch below, create the ConfigMap if it do
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"admin-sign-in":"passkey"}}'
 ```
 
-If the new rule excludes the method an admin used, their app session ends at the next token refresh. An open account page asks the admin to sign in again on the next request, including when they try to save a change.
+The setting applies from the next sign-in, without a restart. If the new rule excludes the method an admin used, their app session ends at the next token refresh. An open account page asks the admin to sign in again on the next request, including when they try to save a change.
 
 ### Passwords with an authenticator app
 

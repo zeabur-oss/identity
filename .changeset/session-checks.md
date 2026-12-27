@@ -9,5 +9,5 @@ Sessions from earlier versions end with this update. Everyone signs in again onc
 A session now also ends in these cases:
 
 - An app sends a refresh token it already used, however long ago.
-- You remove the grant type the session started with, or delete the client and create it again under the same name. The session ends at its next token refresh.
-- A stricter sign-in rule for administrators no longer allows the method an administrator used. An open account page asks them to sign in again.
+- You remove the grant type (`grantTypes`) that the session started with, or you delete the client and create it again under the same name. The session ends at its next token refresh.
+- You set a stricter sign-in rule for administrators (`admin-sign-in`), and it no longer allows the method an administrator used. An open account page then asks them to sign in again.

@@ -166,9 +166,9 @@ Edit the object with `kubectl -n zeabur-identity edit oauthclient grafana`, or r
 
 If you remove the audience a user signed in for, their session with this client ends at the next token refresh and they need to sign in again. The same happens when you add the first audience to a client that had none. Access tokens issued before the change stay valid until they expire, after 10 minutes at most by default.
 
-Removing a grant type ends sessions that started with it at their next refresh. Deleting a client and creating it again under the same name ends all its existing sessions at their next refresh. In both cases, affected authorization codes and device approvals no longer work.
+If you remove a grant type (`grantTypes`), sessions that started with it end at their next token refresh. If you delete a client and create it again under the same name, all its earlier sessions end in the same way. In both cases, anyone who is still in the middle of such a sign-in has to start again.
 
-If you remove a redirect URI during sign-in, the user sees an expired request and stays on the sign-in page.
+If you remove a redirect URI while someone is signing in with it, they see **This sign-in expired** and have to sign in again from the app.
 
 List clients or remove the Grafana client:
 

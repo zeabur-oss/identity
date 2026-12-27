@@ -144,7 +144,7 @@ ConfigMap 或配置键不存在时，Zeabur Identity 会使用默认值。值不
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"admin-sign-in":"passkey"}}'
 ```
 
-如果新规则不再允许管理员当初使用的登录方式，应用的会话会在下次刷新令牌时结束。已打开的账号页会在下次发出请求时要求管理员重新登录，保存更改时也一样。
+设置从下次登录开始生效，无需重启。如果新规则不再允许管理员当初使用的登录方式，应用的会话会在下次刷新令牌时结束。已打开的账号页会在下次发出请求时要求管理员重新登录，保存更改时也一样。
 
 ### 用密码加身份验证器应用登录
 

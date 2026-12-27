@@ -51,7 +51,7 @@ kubectl -n zeabur-identity patch zbuser alice --type=merge -p '{"spec":{"disable
 
 Disable the account before you remove the user. Once disabled, the user can't sign in, sessions can no longer refresh tokens, and setup links and invitations become invalid.
 
-Disabling an account doesn't delete any data. If an application tries to refresh with any refresh token from the session while the account is disabled, that session ends. Set `disabled` back to `false` to restore the account.
+Disabling an account doesn't delete any data. If an application tries to refresh a session while the account is disabled, that session ends. Set `disabled` back to `false` to restore the account.
 
 Run this command to check the status:
 

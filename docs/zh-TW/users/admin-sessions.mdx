@@ -144,7 +144,7 @@ Zeabur 開源版的 **Settings** 頁面也會將設定寫入同一個 ConfigMap�
 kubectl -n zeabur-identity patch configmap zeabur-identity-settings --type merge -p '{"data":{"admin-sign-in":"passkey"}}'
 ```
 
-如果新規則不再允許管理員當初使用的登入方式，應用程式的工作階段會在下次更新權杖時結束。已開啟的帳號頁會在下次發出請求時要求管理員重新登入，儲存變更時也一樣。
+設定從下次登入開始生效，不需要重新啟動。如果新規則不再允許管理員當初使用的登入方式，應用程式的工作階段會在下次更新權杖時結束。已開啟的帳號頁會在下次發出請求時要求管理員重新登入，儲存變更時也一樣。
 
 ### 用密碼加驗證器 App 登入
 
