@@ -803,10 +803,10 @@ mod tests {
     ) -> (CreatedPublicKeyCredential, String) {
         let reply = post(&h.app, "/setup/options", &Token { token }, &[]).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-        let (user, subject) = if token == INVITATION {
-            ("dana", DANA_UID)
-        } else {
+        let (user, subject) = if token == SETUP_TOKEN {
             ("admin", ADMIN_UID)
+        } else {
+            ("dana", DANA_UID)
         };
         assert_eq!(reply.audit().fields["user"], user);
         assert_eq!(reply.audit().fields["subject"], subject);
@@ -2613,6 +2613,96 @@ mod tests {
                 set_password(&h, INVITATION, GOOD).await.status,
                 StatusCode::UNAUTHORIZED
             );
+        }
+
+        const DEVICE_LINK: &str = "inv-2.another-link-for-the-same-person";
+
+        fn another_link(h: &Harness, name: &str, subject: &str) {
+            let user = User {
+                name: name.into(),
+                subject: subject.into(),
+                ..User::default()
+            };
+            let expires_at = UnixTime::from_secs(START + 3600);
+            let hash = token_hash(DEVICE_LINK.as_bytes());
+            h.service
+                .setup
+                .put_invitation("inv-2", &user, &hash, expires_at);
+        }
+
+        #[tokio::test]
+        async fn using_a_link_ends_the_persons_other_links() {
+            let h = harness().await;
+            another_link(&h, "dana", DANA_UID);
+            dana_with_password(&h).await;
+            let reply = set_password(&h, DEVICE_LINK, "another long pass phrase").await;
+            assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+            assert!(reply.kind().ends_with(":setup-invalid"));
+
+            let h = harness().await;
+            another_link(&h, "dana", DANA_UID);
+            account::enrol_dana(&h).await;
+            let reply = options(&h, DEVICE_LINK).await;
+            assert!(reply.kind().ends_with(":setup-invalid"));
+            // The link of another person still works.
+            assert_ne!(
+                options(&h, SETUP_TOKEN).await.status,
+                StatusCode::UNAUTHORIZED
+            );
+
+            // The setup link counts as one of the person's links too.
+            let h = harness().await;
+            another_link(&h, "admin", ADMIN_UID);
+            enrol(&h, &mut device()).await;
+            let reply = options(&h, DEVICE_LINK).await;
+            assert!(reply.kind().ends_with(":setup-invalid"));
+        }
+
+        #[tokio::test]
+        async fn a_link_adds_a_passkey_but_keeps_the_password() {
+            let h = harness().await;
+            let device_cookie = dana_with_password(&h).await;
+            another_link(&h, "dana", DANA_UID);
+            let reply = options(&h, DEVICE_LINK).await;
+            assert!(reply.kind().ends_with(":password-exists"), "{}", reply.body);
+            let reply = set_password(&h, DEVICE_LINK, "another long pass phrase").await;
+            assert_eq!(reply.status, StatusCode::CONFLICT);
+            assert!(reply.kind().ends_with(":password-exists"));
+            let reply = sign_in(&h, "dana", GOOD, Some(&device_cookie)).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+
+            // The refusal leaves the link usable for a passkey, and both then sign in.
+            let mut added = add_device(&h).await;
+            let reply = super::sign_in(&h, &mut added).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            let reply = sign_in(&h, "dana", GOOD, Some(&device_cookie)).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        }
+
+        /// Adds a passkey on another device with `DEVICE_LINK`.
+        async fn add_device(h: &Harness) -> Device {
+            let mut added = device();
+            let (credential, ceremony) = start_enrolment(h, &mut added, DEVICE_LINK).await;
+            let body = Enrol {
+                token: DEVICE_LINK,
+                credential: &credential,
+                label: None,
+            };
+            let reply = post(&h.app, "/setup", &body, &[(CEREMONY_COOKIE, &ceremony)]).await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+            added
+        }
+
+        #[tokio::test]
+        async fn a_link_adds_another_device_for_someone_who_can_sign_in() {
+            let h = harness().await;
+            let mut first = account::enrol_dana(&h).await;
+            another_link(&h, "dana", DANA_UID);
+            let mut added = add_device(&h).await;
+            for device in [&mut first, &mut added] {
+                let reply = super::sign_in(&h, device).await;
+                assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            }
         }
 
         #[tokio::test]

@@ -997,8 +997,6 @@ pub enum PasswordWrite<'a> {
     Add,
     /// Replaces this stored password; [`SetPassword::Conflict`] if it changed since it was read.
     Replace(&'a StoredPassword),
-    /// Adds a password, or replaces any the user has.
-    Overwrite,
 }
 
 /// Outcome of [`CredentialStore::create`].
@@ -1164,9 +1162,10 @@ pub trait SetupStore: Send + Sync + 'static {
         &self,
         presented: &str,
     ) -> impl Future<Output = Result<Option<SetupToken>, StoreError>> + Send;
-    /// Consumes `token` if it is still the stored version. Exactly one concurrent caller wins,
-    /// so two simultaneous redemptions cannot both enrol a passkey. Pocket ID once let
-    /// concurrent setup requests create several administrators (GHSA-x6w5-6mr5-mxrx).
+    /// Consumes `token` if it is still the stored version, and first deletes the other tokens of
+    /// the same user. Exactly one concurrent caller wins, so two simultaneous redemptions cannot
+    /// both enrol a passkey. Pocket ID once let concurrent setup requests create several
+    /// administrators (GHSA-x6w5-6mr5-mxrx). A token that is no longer stored deletes nothing.
     fn consume(
         &self,
         token: &SetupToken,
@@ -1500,7 +1499,6 @@ impl CredentialStore for MemoryCredentialStore {
         let allowed = match write {
             PasswordWrite::Add => current.is_none(),
             PasswordWrite::Replace(read) => current.as_deref() == Some(read.version.as_str()),
-            PasswordWrite::Overwrite => true,
         };
         let outcome = if allowed {
             let credential_version = self.next_version();
@@ -1653,27 +1651,22 @@ impl SetupStore for MemorySetupStore {
         &self,
         token: &SetupToken,
     ) -> impl Future<Output = Result<Consume, StoreError>> + Send {
-        if let Some(name) = token.version.strip_prefix("invitation/") {
-            let mut invitations = self
-                .invitations
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let outcome = if invitations.remove(name).is_some() {
-                Consume::Consumed
-            } else {
-                Consume::AlreadyUsed
-            };
-            drop(invitations);
-            return future::ready(Ok(outcome));
-        }
+        let own = token.version.strip_prefix("invitation/");
+        let mut invitations = self
+            .invitations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut slot = self.token.lock().unwrap_or_else(PoisonError::into_inner);
-        let outcome = if slot.as_ref().is_some_and(|t| t.version == token.version) {
-            *slot = None;
+        let stored = own.map_or(slot.as_ref(), |name| invitations.get(name));
+        let outcome = if stored.is_some_and(|stored| stored.version == token.version) {
+            invitations.retain(|_, link| link.user != token.user);
+            slot.take_if(|setup| setup.user == token.user);
             Consume::Consumed
         } else {
             Consume::AlreadyUsed
         };
         drop(slot);
+        drop(invitations);
         future::ready(Ok(outcome))
     }
 }

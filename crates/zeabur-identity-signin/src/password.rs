@@ -937,6 +937,20 @@ async fn new_password<B: Backend>(
     })
 }
 
+/// A setup link adds a way to sign in. It does not replace a password that `user` has.
+async fn require_no_password<B: Backend>(service: &SignIn<B>, user: &User) -> Result<(), Problem> {
+    let stored = service
+        .credentials
+        .password(user)
+        .await
+        .map_err(Problem::internal)?;
+    if stored.is_some() {
+        Err(PASSWORD_EXISTS)
+    } else {
+        Ok(())
+    }
+}
+
 /// `POST /setup/password/options`: what setting a password with this setup link asks for.
 pub(crate) async fn set_up_options<B: Backend>(
     State(service): State<Shared<B>>,
@@ -947,6 +961,7 @@ pub(crate) async fn set_up_options<B: Backend>(
         let now = service.oauth.now();
         let directory = &service.oauth.directory;
         let (_, owner) = valid_setup_token(&service.setup, directory, &request.token, now).await?;
+        require_no_password(&service, &owner).await?;
         let options = offer(&service, &owner, Offer::Setup(&request.token)).await?;
         Ok(json(StatusCode::OK, &options))
     }
@@ -991,6 +1006,7 @@ async fn set_up_with<B: Backend>(
     )
     .await?;
     *user = Some(token.user.clone());
+    require_no_password(service, &owner).await?;
     let offered = Offer::Setup(&request.token);
     let new = new_password(
         service,
@@ -1011,18 +1027,13 @@ async fn set_up_with<B: Backend>(
     {
         return Err(SETUP_INVALID.into());
     }
-    // Another setup of this user can write between the read and the write; the later one wins.
-    {
-        let (owner, hash, totp) = (&owner, &new.hash, new.totp.as_ref());
-        retry_on_conflict(|| async move {
-            let saved = service
-                .credentials
-                .set_password(owner, hash, totp, PasswordWrite::Overwrite)
-                .await?;
-            Ok::<_, StoreError>(matches!(saved, SetPassword::Saved(_)).then_some(()))
-        })
+    let saved = service
+        .credentials
+        .set_password(&owner, &new.hash, new.totp.as_ref(), PasswordWrite::Add)
         .await
         .map_err(Problem::internal)?;
+    if saved == SetPassword::Conflict {
+        return Err(PASSWORD_EXISTS.into());
     }
     let audit = Audit {
         credential: Some(password_credential_name(&owner.subject)),
@@ -1157,7 +1168,7 @@ async fn save<B: Backend>(
             account.proved_with(&name) && !renew(service, account, &version).await
         }
         (SetPassword::Conflict, PasswordWrite::Add) => return Err(PASSWORD_EXISTS.into()),
-        (SetPassword::Conflict, PasswordWrite::Replace(_) | PasswordWrite::Overwrite) => {
+        (SetPassword::Conflict, PasswordWrite::Replace(_)) => {
             return Err(PASSWORD_CONFLICT.into());
         }
     };

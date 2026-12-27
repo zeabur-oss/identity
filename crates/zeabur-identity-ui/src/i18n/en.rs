@@ -66,7 +66,7 @@ pub(super) const MESSAGES: Messages = Messages {
     setup_done_title: "You’re all set",
     setup_done_body: "Sign in from your app or kubectl. You can close this page.",
     setup_done_continue_body: "Continue to finish signing in.",
-    setup_invalid: "This setup link is invalid, already used, or expired.",
+    setup_invalid: "This setup link no longer works. It may have expired or been used, or you used another setup link.",
     setup_missing_token: "This setup link is incomplete. Open the full link, including the part after “#”.",
     error_title: "Unable to continue sign-in",
     error_body: "Go back to the app and start again. If this keeps happening, contact your administrator.",
@@ -263,7 +263,7 @@ pub(super) const MESSAGES: Messages = Messages {
     },
     err_setup_link: ErrorText {
         title: "This setup link no longer works",
-        cause: "The link is invalid, already used, or expired.",
+        cause: "It may have expired or been used, or you used another setup link.",
         next: "",
     },
     err_server: ErrorText {

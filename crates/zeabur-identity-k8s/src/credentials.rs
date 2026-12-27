@@ -689,7 +689,7 @@ impl CredentialStore for KubeCredentialStore {
         let adding = matches!(write, PasswordWrite::Add);
         let replacing = match write {
             PasswordWrite::Replace(read) => Some(read.version.clone()),
-            PasswordWrite::Add | PasswordWrite::Overwrite => None,
+            PasswordWrite::Add => None,
         };
         let mut object = Credential {
             metadata: ObjectMeta {
