@@ -166,7 +166,7 @@ pub(crate) const BAD_REQUEST: Problem = Problem::new(
 pub(crate) const SETUP_INVALID: Problem = Problem::new(
     StatusCode::UNAUTHORIZED,
     "setup-invalid",
-    "This setup link is invalid, already used, or expired. Ask your cluster administrator for a new link.",
+    "This setup link no longer works. It may have expired or been used, or the user used another setup link. Ask your cluster administrator for a new link.",
 ).detail(|m| m.setup_invalid).next(Step::NewLink);
 pub(crate) const ACCOUNT_DISABLED: Problem = Problem::new(
     StatusCode::FORBIDDEN,

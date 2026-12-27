@@ -64,7 +64,7 @@ pub(super) const MESSAGES: Messages = Messages {
     setup_done_title: "设置完成",
     setup_done_body: "现在可以关闭这个页面，再用应用或 kubectl 登录。",
     setup_done_continue_body: "继续完成登录。",
-    setup_invalid: "这个设置链接无效、已使用或已过期。",
+    setup_invalid: "这个设置链接已失效。它可能已过期或已使用过，或者你用了另一个设置链接。",
     setup_missing_token: "这个设置链接不完整。请打开完整的链接，包括“#”之后的部分。",
     error_title: "无法继续登录",
     error_body: "请返回应用重新开始。如果问题持续出现，请联系管理员。",
@@ -259,7 +259,7 @@ pub(super) const MESSAGES: Messages = Messages {
     },
     err_setup_link: ErrorText {
         title: "这个设置链接已失效",
-        cause: "链接无效、已使用过或已过期。",
+        cause: "它可能已过期或已使用过，或者你用了另一个设置链接。",
         next: "",
     },
     err_server: ErrorText {
