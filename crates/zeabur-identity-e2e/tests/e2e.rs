@@ -751,16 +751,18 @@ mod tests {
             .unwrap()
             .address;
         let address = format!("{node_ip}:{node_port}");
+        accepts_connections(&address).await;
+        (address, node_name)
+    }
+
+    /// Waits for the node to route the `NodePort`, which it does a moment after a pod is ready.
+    async fn accepts_connections(address: &str) {
         wait_for(
             "the NodePort to accept connections",
             Duration::from_secs(60),
-            || {
-                let address = address.clone();
-                async move { TcpStream::connect(&address).await.is_ok() }
-            },
+            || async { TcpStream::connect(address).await.is_ok() },
         )
         .await;
-        (address, node_name)
     }
 
     /// Issues a setup link for the user `admin` and enrols a passkey from it. Returns the device
@@ -2211,6 +2213,7 @@ mod tests {
         )
         .await;
         rolled_out(&deployments, rbac::NAME, "the upgraded issuer").await;
+        accepts_connections(address).await;
         let pending = sign_in(address, device, "openid").await;
         assert_eq!(kid(&pending.access), old);
         assert_eq!(kid(pending.id.as_deref().unwrap()), old);

@@ -25,6 +25,14 @@ mod tests {
     ];
     const RELEASE: &str = "chart-test";
     const NAMESPACE: &str = "zeabur-identity";
+    /// How `docs/operations/upgrade.mdx` removes the keys that the released version can't read.
+    const REMOVE_NEW_KEYS: &str = r#"set -eu
+kubectl -n "$NS" scale deployment/zeabur-identity --replicas=0
+kubectl -n "$NS" wait --for=delete pod -l app.kubernetes.io/name=zeabur-identity --timeout=180s
+kubectl -n "$NS" get secret "$KEYS" -o json |
+  jq -e '.data["keyset.json"] |= (@base64d | fromjson |
+      .keys |= map(select(.alg != "ES384")) | tojson | @base64)' |
+  kubectl -n "$NS" replace -f -"#;
 
     fn run(program: &str, args: &[&str]) {
         let output = Command::new(program).args(args).output().unwrap();
@@ -92,6 +100,9 @@ mod tests {
         );
         assert_eq!(stored(&api).await, current);
 
+        let names = format!("NS={NAMESPACE} KEYS=zeabur-identity-signing-keys");
+        let script = format!("export {names}\n{REMOVE_NEW_KEYS}");
+        run("bash", &["-o", "pipefail", "-c", &script]);
         helm(&["rollback", RELEASE, "1"]);
         assert_eq!(stored(&api).await, current);
         helm(&["uninstall", RELEASE]);
