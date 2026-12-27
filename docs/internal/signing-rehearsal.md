@@ -104,8 +104,7 @@ minutes on this cluster, keeping the real five-minute cache. The first ES384 acc
 must work without a retry, alongside the last ES256 token. After ten minutes the old key must
 leave the JWK set and another sign-in must work. The normal rehearsal follows.
 
-These are expected results. Record the image digests, k3s version and test output for both
-runs before claiming upgrade coverage. The test does not cover replacing old CRDs or a
+These are expected results. The test does not cover replacing old CRDs or a
 24-hour soak. For a full upgrade, follow the [upgrade guide](../operations/upgrade.mdx)
 with the previous manifests and leave the Secret untouched. Repeat the same sign-in and
 `kubectl auth whoami` checks immediately after rollout, just before and after 24 hours,
@@ -116,8 +115,8 @@ and after the longest signed token lifetime.
 `scripts/signing-rehearsal.sh` runs it: k3s with the CI's version, Zeabur Identity, kube-apiserver
 configured with `zeabur-identityctl kube-config --discovery internal`, and oauth2-proxy v7.15.6 as
 the OIDC client, reading the JWK set from the same internal listener. The scenario is the test
-`signing_rehearsal` in `crates/zeabur-identity-e2e/tests/e2e.rs`; the test takes about 13 minutes
-and is not part of CI.
+`signing_rehearsal` in `crates/zeabur-identity-e2e/tests/e2e.rs`; the test takes about 13 minutes.
+CI runs it in the merge queue with an upgrade from each version in `ci.yml`.
 
 The schedule cannot be shortened by a flag, so the rehearsal edits the signing-key Secret, as an
 operator who restores a backup would: it adds keys with a near `activates_at`, moves
