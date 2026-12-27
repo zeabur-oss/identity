@@ -16,15 +16,9 @@ pub enum CertificateError {
     /// The private key is not supported.
     #[error("the private key cannot be used: {0}")]
     Key(rustls::Error),
-    /// The leaf certificate cannot be read.
-    #[error("the certificate cannot be used: {0}")]
-    Certificate(rustls::Error),
-    /// The certificate and private key do not match.
-    #[error("the private key does not match the certificate")]
-    Mismatch,
-    /// The signing key does not expose its public key.
-    #[error("the public key cannot be read from the private key")]
-    UnknownPublicKey,
+    /// The certificate cannot be read, or the private key does not match it.
+    #[error("the private key does not match the certificate: {0}")]
+    Pair(rustls::Error),
 }
 
 /// Loads a PEM certificate chain and PKCS #8 (or SEC1 / PKCS #1) key for rustls.
@@ -50,15 +44,7 @@ pub fn certified_key(
         .load_private_key(key)
         .map_err(CertificateError::Key)?;
     let certified = CertifiedKey::new(chain, signing_key);
-    certified.keys_match().map_err(|error| match error {
-        rustls::Error::InconsistentKeys(rustls::InconsistentKeys::KeyMismatch) => {
-            CertificateError::Mismatch
-        }
-        rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown) => {
-            CertificateError::UnknownPublicKey
-        }
-        error => CertificateError::Certificate(error),
-    })?;
+    certified.keys_match().map_err(CertificateError::Pair)?;
     Ok(Arc::new(certified))
 }
 
@@ -75,10 +61,7 @@ mod tests {
         let other = ca.issue(&["localhost"]).unwrap();
         let chain = format!("{}{}", first.cert_pem, ca.pem());
         let error = certified_key(chain.as_bytes(), other.key_pem.as_bytes()).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "the private key does not match the certificate"
-        );
+        assert!(matches!(error, CertificateError::Pair(_)), "{error}");
     }
 
     #[test]

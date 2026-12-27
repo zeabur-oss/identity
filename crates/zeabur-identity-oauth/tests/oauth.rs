@@ -830,13 +830,14 @@ mod tests {
         let h = harness().await;
         let code = sign_in(&h, "alice", &kubectl_authorize(&[])).await;
         let gate = h.server.grants.create_gate.get_or_init(|| Barrier::new(2));
-        let (first, second) = tokio::join!(exchange(&h, &code), async {
+        let replies: [_; 2] = tokio::join!(exchange(&h, &code), async {
             gate.wait().await;
             let reply = exchange(&h, &code).await;
             gate.wait().await;
             reply
-        });
-        for reply in [first, second] {
+        })
+        .into();
+        for reply in replies {
             assert_eq!(reply.status, StatusCode::BAD_REQUEST);
             assert_eq!(reply.error(), "invalid_grant");
         }
