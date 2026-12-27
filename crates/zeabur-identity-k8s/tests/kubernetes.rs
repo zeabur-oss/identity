@@ -1878,6 +1878,109 @@ mod tests {
             "--reset left eve's invitation alone"
         );
 
+        // Using a link ends the user's other links, whichever of the two kinds is used.
+        for use_invitation in [true, false] {
+            let link = issue_setup_link(
+                env.admin.clone(),
+                &env.namespace,
+                &issuer,
+                "root",
+                Duration::from_mins(60),
+                false,
+                t0,
+            )
+            .await
+            .unwrap();
+            let mut links = vec![link.url.split("#token=").nth(1).unwrap().to_owned()];
+            for _ in 0..2 {
+                let invited = zeabur_identity_k8s::invitations::invite(
+                    env.admin.clone(),
+                    &env.namespace,
+                    &issuer,
+                    &pending("root"),
+                    Duration::from_hours(1),
+                    false,
+                    t0,
+                )
+                .await
+                .unwrap();
+                links.push(invited.url.split("#token=").nth(1).unwrap().to_owned());
+            }
+            let redeemed = with_invitations
+                .load(&links[usize::from(use_invitation)])
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                with_invitations.consume(&redeemed).await.unwrap(),
+                Consume::Consumed
+            );
+            for link in &links {
+                assert!(with_invitations.load(link).await.unwrap().is_none());
+            }
+        }
+        // Of two links used at the same moment, at most one is consumed.
+        let mut pair = Vec::new();
+        for _ in 0..2 {
+            let invited = zeabur_identity_k8s::invitations::invite(
+                env.admin.clone(),
+                &env.namespace,
+                &issuer,
+                &pending("root"),
+                Duration::from_hours(1),
+                false,
+                t0,
+            )
+            .await
+            .unwrap();
+            let link = invited.url.split("#token=").nth(1).unwrap().to_owned();
+            pair.push(with_invitations.load(&link).await.unwrap().unwrap());
+        }
+        let (one, other) = tokio::join!(
+            with_invitations.consume(&pair[0]),
+            with_invitations.consume(&pair[1])
+        );
+        assert!(
+            [one.unwrap(), other.unwrap()] != [Consume::Consumed, Consume::Consumed],
+            "both links were consumed"
+        );
+        assert!(
+            with_invitations.load(&tokens[1]).await.unwrap().is_some(),
+            "eve's link stays"
+        );
+
+        // A link that a reset revoked can't end the link that the reset issued.
+        let revoked = zeabur_identity_k8s::invitations::invite(
+            env.admin.clone(),
+            &env.namespace,
+            &issuer,
+            &pending("root"),
+            Duration::from_hours(1),
+            false,
+            t0,
+        )
+        .await
+        .unwrap();
+        let revoked = revoked.url.split("#token=").nth(1).unwrap();
+        let revoked = with_invitations.load(revoked).await.unwrap().unwrap();
+        let fresh = issue_setup_link(
+            env.admin.clone(),
+            &env.namespace,
+            &issuer,
+            "root",
+            Duration::from_mins(60),
+            true,
+            t0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            with_invitations.consume(&revoked).await.unwrap(),
+            Consume::AlreadyUsed
+        );
+        let fresh = fresh.url.split("#token=").nth(1).unwrap();
+        assert!(with_invitations.load(fresh).await.unwrap().is_some());
+
         // root's setup link survives a reset of eve, and ends with one of root.
         for (username, stays) in [("eve", true), ("root", false)] {
             zeabur_identity_k8s::invitations::invite(
@@ -2849,7 +2952,8 @@ mod tests {
             .unwrap()
             .unwrap()
             .verification();
-        let version = set("second", PasswordWrite::Overwrite).await;
+        let first = credentials.password(&alice).await.unwrap().unwrap();
+        let version = set("second", PasswordWrite::Replace(&first)).await;
         assert_eq!(valid().await, [true, false, false]);
         let hash = zeabur_identity_api::token_hash(b"token-0");
         let renewed = store

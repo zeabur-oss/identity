@@ -61,6 +61,7 @@ mod tests {
     const GITHUB_ID: u64 = 583_231;
     const GOOGLE_SUB: &str = "110169484474386276334";
     const INVITATION: &str = "inv-1.invitation-secret-with-plenty-of-entropy";
+    const OTHER_LINK: &str = "inv-2.another-link-for-the-same-person";
 
     const SECRET_ERROR: &str = "secret-bearing-upstream-http-error-sentinel";
     /// What the fake providers know about the current attempt.
@@ -554,12 +555,14 @@ mod tests {
         });
         let setup = MemorySetupStore::default();
         let dana = oauth.directory.user("dana").await.unwrap().unwrap();
-        setup.put_invitation(
-            "inv-1",
-            &dana,
-            &token_hash(INVITATION.as_bytes()),
-            UnixTime::from_secs(SystemClock.now().as_secs() + 3600),
-        );
+        for (name, link) in [("inv-1", INVITATION), ("inv-2", OTHER_LINK)] {
+            setup.put_invitation(
+                name,
+                &dana,
+                &token_hash(link.as_bytes()),
+                UnixTime::from_secs(SystemClock.now().as_secs() + 3600),
+            );
+        }
         let mut providers = Vec::new();
         for id in configured {
             let provider = match *id {
@@ -1354,7 +1357,9 @@ mod tests {
                 .any(|event| event.reason == "InvitationRedeemed" && event.user == "dana"),
             "{events:?}"
         );
-        // The invitation is used up.
+        // The invitation is used up, and so is any other link of the same person.
+        let other = h.service.sign_in.setup.load(OTHER_LINK).await.unwrap();
+        assert!(other.is_none());
         let again = start(&h, "google", &Token { token: INVITATION }, "").await;
         assert_eq!(again.status, StatusCode::UNAUTHORIZED);
 
