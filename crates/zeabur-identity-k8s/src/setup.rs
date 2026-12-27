@@ -13,8 +13,8 @@
 //!
 //! Redeeming is a delete with `uid` and `resourceVersion` preconditions. Exactly one of any number
 //! of concurrent redemptions succeeds. Issuing a new link (which replaces the Secret) invalidates
-//! every earlier one. The token travels in the URL fragment, which browsers do not send to servers
-//! or proxies.
+//! every earlier one. Redeeming a link first deletes the user's other links. The token travels in
+//! the URL fragment, which browsers do not send to servers or proxies.
 //!
 //! A user who already has passkeys or linked accounts gets a setup link or an invitation only with
 //! `--reset`, which also deletes the user's credentials and grants. Otherwise the link's holder
@@ -201,15 +201,18 @@ impl SetupStore for KubeSetupStore {
     ) -> impl Future<Output = Result<Consume, StoreError>> + Send {
         let api = self.api.clone();
         let invitations = self.invitations.clone();
-        let version = token.version.clone();
+        let token = token.clone();
         async move {
+            let version = &token.version;
             let malformed = || StoreError::Backend("malformed enrolment token version".to_owned());
             let (name, rest) = version.split_once('/').ok_or_else(malformed)?;
             let (uid, rv) = rest.split_once('/').ok_or_else(malformed)?;
             // The delete is the single-use gate: with uid and resourceVersion preconditions,
             // exactly one concurrent redemption succeeds, and a regenerated token is never
             // consumed by a redemption that read the old one.
-            let outcome = match name.strip_prefix(INVITATION_VERSION) {
+            let own = name.strip_prefix(INVITATION_VERSION);
+            end_other_links(&api, invitations.as_ref(), &token, own).await?;
+            let outcome = match own {
                 Some(invitation) => {
                     let api = invitations.ok_or_else(malformed)?;
                     delete_if_unchanged(&api, invitation, uid, rv).await
@@ -225,6 +228,39 @@ impl SetupStore for KubeSetupStore {
             }
         }
     }
+}
+
+/// Deletes the links of the user of `token` other than `token` itself, which is the invitation
+/// `own` or else the setup Secret.
+///
+/// This comes before the token is consumed. Thus of two links redeemed at the same time, at most
+/// one is consumed, and a failure here leaves the link in use for another try.
+async fn end_other_links(
+    secrets: &Api<Secret>,
+    invitations: Option<&Api<Invitation>>,
+    token: &SetupToken,
+    own: Option<&str>,
+) -> Result<(), StoreError> {
+    if let Some(invitations) = invitations {
+        let of_user = ListParams::default().fields(&format!("spec.user={}", token.user));
+        let links = list_all(invitations, of_user)
+            .await
+            .map_err(StoreError::backend)?;
+        for link in links
+            .iter()
+            .filter(|link| Some(link.name_any().as_str()) != own)
+        {
+            delete_same(invitations, link)
+                .await
+                .map_err(StoreError::backend)?;
+        }
+    }
+    if let (Some(_), Some(subject)) = (own, &token.user_subject) {
+        delete_setup_secret(secrets, subject)
+            .await
+            .map_err(StoreError::backend)?;
+    }
+    Ok(())
 }
 
 /// Why a setup link or an invitation could not be issued.
@@ -306,12 +342,7 @@ pub(crate) fn issued_note(link: Option<&str>, expires_at: UnixTime, reset: bool)
 
 /// Deletes the setup Secret if it belongs to the `User` with UID `subject`. A Secret that changed
 /// since it was read can hold a new link of another user, so its owner is read again.
-async fn delete_setup_secret(
-    client: &Client,
-    namespace: &str,
-    subject: &str,
-) -> Result<(), LinkError> {
-    let secrets: Api<Secret> = Api::namespaced(client.clone(), namespace);
+async fn delete_setup_secret(secrets: &Api<Secret>, subject: &str) -> Result<(), LinkError> {
     retry_on_conflict(async || {
         let Some(secret) = secrets.get_opt(SETUP_SECRET).await? else {
             return Ok(Some(()));
@@ -321,7 +352,7 @@ async fn delete_setup_secret(
         }
         let uid = secret.metadata.uid.as_deref().unwrap_or_default();
         let version = secret.metadata.resource_version.as_deref();
-        match delete_if_unchanged(&secrets, SETUP_SECRET, uid, version.unwrap_or_default()).await? {
+        match delete_if_unchanged(secrets, SETUP_SECRET, uid, version.unwrap_or_default()).await? {
             DeleteOutcome::Deleted | DeleteOutcome::NotFound => Ok(Some(())),
             DeleteOutcome::Changed => Ok(None),
         }
@@ -366,7 +397,8 @@ pub(crate) async fn prepare_enrolment(
         };
     }
     // Pending links first: each could enrol a passkey into the recovered account.
-    delete_setup_secret(client, namespace, &subject).await?;
+    let secrets: Api<Secret> = Api::namespaced(client.clone(), namespace);
+    delete_setup_secret(&secrets, &subject).await?;
     let invitations: Api<Invitation> = Api::namespaced(client.clone(), namespace);
     invitations
         .delete_collection(&DeleteParams::default(), &selector)
