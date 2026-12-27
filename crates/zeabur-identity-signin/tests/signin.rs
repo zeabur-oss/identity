@@ -3447,14 +3447,17 @@ mod tests {
             let issuer = Issuer::new("https://idp.example.com").unwrap();
             h.service
                 .credentials
-                .link(&NewExternal {
-                    id: ExternalId {
-                        issuer: issuer.clone(),
-                        subject: Subject::new("alice").unwrap(),
+                .link(
+                    &NewExternal {
+                        id: ExternalId {
+                            issuer: issuer.clone(),
+                            subject: Subject::new("alice").unwrap(),
+                        },
+                        user: "admin".into(),
+                        user_subject: ADMIN_UID.into(),
                     },
-                    user: "admin".into(),
-                    user_subject: ADMIN_UID.into(),
-                })
+                    false,
+                )
                 .await
                 .unwrap();
             let provider = || {

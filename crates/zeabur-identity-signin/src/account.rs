@@ -107,7 +107,7 @@ const NOT_FOUND: Problem = Problem::new(
 const LAST_PASSKEY: Problem = Problem::new(
     StatusCode::CONFLICT,
     "last-passkey",
-    "This is your only passkey. Add another before removing it.",
+    "This is the only passkey you can still sign in with. Add another one first.",
 )
 .detail(|m| m.last_passkey_error)
 .refresh();
@@ -127,7 +127,7 @@ const PASSKEY_EXISTS: Problem = Problem::new(
 pub(crate) const LAST_CREDENTIAL: Problem = Problem::new(
     StatusCode::CONFLICT,
     "last-credential",
-    "This is your only way to sign in. Add a passkey before you remove it.",
+    "This is the only way you can still sign in. Set up another one first.",
 )
 .detail(|m| m.last_credential_error);
 
