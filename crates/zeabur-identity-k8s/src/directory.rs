@@ -347,8 +347,14 @@ fn client(object: OAuthClient) -> Option<Client> {
     })
 }
 
-/// An object without a UID was never stored; it is treated as absent.
+/// An object without a UID was never stored; it is treated as absent. So is one that is being
+/// deleted: it stays until its [finalizers] are gone, but the removal ends its access at once.
+///
+/// [finalizers]: https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/
 fn convert(object: UserObject) -> Option<User> {
+    if object.metadata.deletion_timestamp.is_some() {
+        return None;
+    }
     let subject = object.uid()?;
     Some(User {
         name: object.name_any(),
