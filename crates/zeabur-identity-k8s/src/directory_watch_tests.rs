@@ -14,8 +14,9 @@ use axum::response::{IntoResponse as _, Response};
 use axum::{Json, Router};
 use futures_util::stream;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{
-    ListMeta, ManagedFieldsEntry, OwnerReference,
+    ListMeta, ManagedFieldsEntry, OwnerReference, Time,
 };
+use k8s_openapi::jiff::Timestamp;
 use kube::ResourceExt as _;
 use kube::api::ObjectMeta;
 use kube::core::{ObjectList, PartialObjectMeta, Status, TypeMeta};
@@ -955,17 +956,16 @@ async fn check_access(directory: &KubeDirectory, name: &str, allowed: bool) {
             assert_eq!(result.unwrap().0.username, "alice");
         } else {
             assert!(
-                matches!(result, Err(Failure::Refused("user_disabled"))),
+                matches!(
+                    result,
+                    Err(Failure::Refused("user_disabled" | "user_missing"))
+                ),
                 "{name}"
             );
         }
     }
-    let found = directory
-        .user_by_subject(&auth.subject)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(found.disabled, !allowed);
+    let found = directory.user_by_subject(&auth.subject).await.unwrap();
+    assert_eq!(found.is_some_and(|user| !user.disabled), allowed);
 }
 
 #[tokio::test]
@@ -1006,6 +1006,18 @@ async fn another_users_object_name_also_reserves_the_username() {
     other.spec.username = "bob".into();
     mock.put_user(other).await;
     check_access(&directory, "old", false).await;
+}
+
+#[tokio::test]
+async fn a_user_that_a_finalizer_keeps_after_its_deletion_is_gone() {
+    let mut alice = user("alice", "uid-alice");
+    let (mock, directory) = Mock::new(vec![client("app")], vec![alice.clone()]).await;
+    check_access(&directory, "alice", true).await;
+    alice.metadata.finalizers = Some(vec!["example.com/audit".into()]);
+    alice.metadata.deletion_timestamp = Some(Time(Timestamp::from_second(100).unwrap()));
+    mock.put_user(alice).await;
+    assert!(directory.user("alice").await.unwrap().is_none());
+    check_access(&directory, "alice", false).await;
 }
 
 #[tokio::test]
