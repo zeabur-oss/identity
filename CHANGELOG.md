@@ -2,6 +2,106 @@
 
 All notable changes to Zeabur Identity. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (docs/internal/releasing.md).
 
+## 0.5.0 (2027-01-02)
+
+### Breaking Changes
+
+#### Allow ES384 before upgrading Zeabur Identity
+
+New installations sign access tokens and default ID tokens with ES384. Before upgrading, allow both ES256 and ES384 in your applications and remove explicit `idTokenSigningAlg: ES256` settings. The server publishes the new key for 24 hours before switching. Keep accepting ES256 until the old tokens expire. Clients that request RS256 still get RS256 ID tokens.
+
+Within 24 hours after the upgrade, restart applications that sign in through Zeabur Identity and read their settings from discovery.
+
+To roll back, stop the Deployment and remove the ES384 keys as described in the upgrade guide. If no ES256 key remains, delete the signing Secret and recreate it empty before starting the earlier version. Sessions survive. Applications must refresh access tokens signed by removed keys.
+
+### Fixes
+
+#### Removing an audience from a client ends its sessions at the next token refresh
+
+If you remove an audience from a client, for example `kubernetes`, sessions that use it end at their next token refresh and the users need to sign in again. Access tokens issued before that keep working until they expire, after 10 minutes at most by default.
+
+Adding the first audience to a client that had none ends its earlier sessions in the same way.
+
+#### Deleting a user ends their access at once, even when a finalizer keeps the `User`
+
+A `User` with a finalizer stays in the cluster for a while after you delete it. Zeabur Identity now treats it as removed from the moment you delete it. The user can't sign in, use a setup or invitation link, or refresh a session. Tokens already issued still work until they expire.
+
+#### A setup link stays valid when your new sign-in method can't be saved
+
+If Zeabur Identity can't save your new passkey, password or linked account, you can try again with the same setup link. If the cluster stops answering just after the link was used, ask an administrator for a new one.
+
+The account page keeps your last passkey that works, and your last way to sign in that works. A passkey or linked account that can't sign you in any more doesn't count, so you can always remove it.
+
+#### Correct a password or code without starting over
+
+On a small screen, or with the on-screen keyboard open, the fields of a dialog on the account page scroll and its buttons stay in view. If a password or code is refused, the dialog stays open and says what to fix, next to the field.
+
+Before you remove a password, the account page tells you where you'll be signed out and how to get back in. If the password is your only way to sign in, the page explains why you can't remove it.
+
+If your browser can't use passkeys or your setup link no longer works, the page explains what to do next.
+
+#### Resets stop before deleting sign-in methods on a disabled account
+
+Check why the account was disabled before enabling it and trying again.
+
+A shorter idle limit applies at the next refresh, measured from sign-in or the last refresh. After this upgrade, people who signed in longer ago than the idle limit sign in once more.
+
+When a renewal of the internal discovery certificate fails or does not cover the discovery host, the server keeps the working pair and reports the problem once.
+
+#### Consistent sign-in and account pages
+
+The sign-in, setup, device and account pages now use the same buttons, fields and cards.
+
+The account page hides Remove for your last working passkey and for your password when it is your only working way to sign in.
+
+#### Each username belongs to one person
+
+New accounts use the username as the `User` object name, and existing users can keep signing in unless their username conflicts with another account.
+
+#### Identity checks restored keys before starting
+
+Identity initializes empty key Secrets. If a Secret is missing or its data lacks the expected field, startup stops and names the Secret to check. Signing key updates preserve other fields and reload the stored keys after a write conflict.
+
+Setup links and invitations are issued only for enabled users. After adding a passkey, you can open your account page to add a backup. Device approval announces when it loads the details and offers a retry if loading fails.
+
+`zeabur-identityctl manifests` reports settings that conflict with the Deployment. The CLI reports output failures and treats HTTP 401 as a reason to check your kubeconfig. The chart keeps the public port in the issuer and uses the hostname in Ingress rules and TLS settings.
+
+#### The server's Role lists only the operations it uses
+
+The Helm chart and `zeabur-identityctl rbac` write a shorter Role for the server. Apply it with the upgrade, as usual.
+
+#### Everyone signs in again once after this update
+
+Sessions from earlier versions end with this update. Everyone signs in again once, in each app, on the account page, and for `kubectl`.
+
+A session now also ends in these cases:
+
+- An app sends a refresh token it already used, however long ago.
+- You remove the grant type (`grantTypes`) that the session started with, or you delete the client and create it again under the same name. The session ends at its next token refresh.
+- You set a stricter sign-in rule for administrators (`admin-sign-in`), and it no longer allows the method an administrator used. An open account page then asks them to sign in again.
+
+#### Shorter session limits take effect at the next refresh
+
+If you shorten the session limit, sessions that have reached the new limit end at their next refresh. Apps stay signed in if token signing fails briefly, and a certificate that does not match its private key no longer replaces the one in use.
+
+#### Using a setup link turns off the person's other setup links
+
+When someone uses a setup link or an invitation, all their other ones stop working, whether they came from `setup-link`, `invite` or the **Members** page of Zeabur OSS. To add a backup passkey later, sign in at `/account` with the first passkey and select **Add a passkey**.
+
+A link adds a way to sign in. If the person already has a password, it stays as it is, and they can use the link to add a passkey or link an account. To change the password, they use the account page. If they can't sign in, an administrator resets their sign-in methods with `--reset`.
+
+#### Sign in to two applications in separate tabs
+
+Each sign-in returns to the application that started it, even when you use an outside provider or choose a passkey while the browser offers autofill. If the device approval page cannot load the request, you can try again without entering the code again.
+
+The CLI reports invalid server settings before it prints manifests. Unusable client names, ports and requests too large for the browser are refused before you sign in.
+
+Helm installs and upgrades keep sign-in traffic on the server pods. The setup Job follows the same placement rules as the server.
+
+#### The account page warns people when only one way to sign in still works
+
+If you require passkeys for administrators, an administrator with one passkey and an old password now sees a reminder to add another passkey. If you remove a sign-in provider, the account page still lists linked accounts from that provider but no longer treats them as a way to sign in.
+
 ## 0.4.0 (2026-12-25)
 
 ### Breaking Changes
